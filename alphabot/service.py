@@ -512,7 +512,7 @@ class AlphaBotService:
                       "beta_sens_computed": 0, "beta_sens_failures": 0, "yf_rate_limited": 0,
                       "activity_failures": 0, "ohlc_failures": 0, "chain_archive_failures": 0, "zg_decompose_failures": 0,
                       "minute_fetches": 0, "minute_cache_hits": 0, "minute_failures": 0,
-                      "thesis_fetches": 0, "thesis_cache_hits": 0, "thesis_failures": 0,
+                      "thesis_fetches": 0, "thesis_cache_hits": 0, "thesis_failures": 0, "thesis_incomplete": 0,
                       "sector_quote_fetches": 0, "sector_cache_hits": 0, "sector_failures": 0,
                       "sector_holdings_fetches": 0, "sector_etf_fetches": 0, "sector_etf_gaps": 0, "sector_quote_fallbacks": 0,
                       "flow_stock_fetches": 0, "flow_etf_fetches": 0, "flow_cache_hits": 0, "flow_failures": 0,
@@ -925,7 +925,13 @@ class AlphaBotService:
             if meta["reason"] == "rate_limited" and isinstance(meta.get("retry_after_sec"), (int, float)):
                 ttl = float(meta["retry_after_sec"])
         else:
-            ttl = TA.RULES["cache_ttl_sec"]
+            # 数据返回了但不完整（`incomplete`：income 的 SEC 补数没补上）⇒ 只留短 TTL，别把一次瞬时失败当「季报一季才变一次」
+            # 缓存 6 小时（v0.45.806）；短 TTL 同时是「核对不上」这类稳定失败的节流
+            if meta.get("incomplete"):
+                self.stats["thesis_incomplete"] += 1
+                ttl = TA.RULES["fail_ttl_sec"]
+            else:
+                ttl = TA.RULES["cache_ttl_sec"]
             meta["fetched_at"] = self.now_fn().isoformat(timespec="minutes")
         self._thesis_cache[key] = (self.clock() + ttl, data, meta)
         return data, meta

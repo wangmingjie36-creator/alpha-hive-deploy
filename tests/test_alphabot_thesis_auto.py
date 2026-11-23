@@ -767,3 +767,91 @@ class YahooBlank:
                 "Gross Profit": {"2026-10-31": nan, "2026-07-31": 72142e6, "2025-10-31": 41849e6},
                 "Total Revenue": {"2026-10-31": nan, "2026-07-31": 96221e6, "2025-10-31": 57006e6}})
         return T()
+
+
+# ───────────────────────────── v0.45.806 SEC 补数没补上 ⇒ 不按「完整数据」缓存 6 小时
+
+class TestIncompleteIncomeIsShortLived:
+    """2026-11-23 实测：SEC 取数瞬时抛 URLError，`fetch_part` 仍回 `{"reason": None}`，service 按 6 小时缓存，
+    页面一直写「数据不够」，而此时 SEC 早已取得通。缓存时长要跟「结果完整不完整」走。"""
+
+    DAY = date(2026, 11, 20)
+
+    def _flaky_svc(self, tmp_path, *, yahoo=None, fail_times=1):
+        import urllib.error
+        sec_calls, fetches, failed = [], [], [0]
+        ok = sec_fake(calls=sec_calls)
+
+        def sec(url):
+            if "submissions" in url and failed[0] < fail_times:      # 前 fail_times 次取提交列表抛 URLError，之后正常
+                failed[0] += 1
+                sec_calls.append(url)
+                raise urllib.error.URLError("temporary failure")
+            return ok(url)
+
+        def fetch(part, t, today):
+            fetches.append(part)
+            if part == "income":
+                return TA.fetch_part(part, t, today=self.DAY, yf_module=yahoo or YahooBlank(), sec_get=sec)
+            if part == "eps":
+                return [{"quarter": "2026-07-31", "actual": 2.22, "estimate": 2.09}], {"reason": None}
+            raise AssertionError(part)
+
+        s, clock = _svc(tmp_path, fetch)
+        return s, clock, sec_calls, fetches
+
+    @staticmethod
+    def _margin(s):
+        return next(c for c in s.thesis_auto("NVDA")["checks"] if c["id"] == "margin_compression")
+
+    def test_fetch_part_marks_unfilled_income_incomplete_but_keeps_rows(self):
+        import urllib.error
+
+        def boom(url):
+            raise urllib.error.URLError("x")
+        rows, meta = TA.fetch_part("income", "NVDA", today=self.DAY, yf_module=YahooBlank(), sec_get=boom)
+        assert meta == {"reason": None, "incomplete": True}
+        assert len(rows) == 3 and "URLError" in rows[0]["fill_note"]      # 其余季度照常返回，页面要靠它写原因
+
+    def test_filled_or_complete_income_is_not_incomplete(self):
+        rows, meta = TA.fetch_part("income", "NVDA", today=self.DAY, yf_module=YahooBlank(), sec_get=sec_fake())
+        assert meta == {"reason": None} and "source" in rows[0]
+        calls = []
+        _, meta = TA.fetch_part("income", "NVDA", today=TODAY, yf_module=FakeYF(), sec_get=sec_fake(calls=calls))
+        assert meta == {"reason": None} and calls == []
+
+    def test_transient_sec_failure_short_cached_then_refetched_then_long_cached(self, tmp_path):
+        s, clock, sec_calls, fetches = self._flaky_svc(tmp_path)
+        v = self._margin(s)["verdict"]
+        assert v["status"] == "unjudgeable" and "URLError" in v["reason_zh"]
+        n = fetches.count("income")
+        clock[0] += TA.RULES["fail_ttl_sec"] - 1                           # 短 TTL 内：命中缓存、不去撞 SEC
+        self._margin(s)
+        assert fetches.count("income") == n and s.stats["thesis_incomplete"] == 1
+        clock[0] += 2                                                      # 过了短 TTL：重取并补上
+        v = self._margin(s)["verdict"]
+        assert fetches.count("income") == n + 1 and v["status"] == "not_fired" and "SEC 8-K" in v["facts"]
+        m = len(fetches)
+        clock[0] += TA.RULES["fail_ttl_sec"] + 1                           # 补上之后改用 6 小时
+        self._margin(s)
+        assert len(fetches) == m
+        clock[0] += TA.RULES["cache_ttl_sec"]
+        self._margin(s)
+        assert fetches.count("income") == n + 2
+
+    def test_stable_unfilled_keeps_retrying_every_short_ttl_not_every_open(self, tmp_path):
+        """「核对不上」之类稳定失败：不每次开页都撞（短 TTL 节流），也不被缓成 6 小时。"""
+        s, clock, sec_calls, fetches = self._flaky_svc(tmp_path, fail_times=99)
+        for _ in range(5):
+            self._margin(s)
+        assert fetches.count("income") == 1
+        clock[0] += TA.RULES["fail_ttl_sec"] + 1
+        self._margin(s)
+        assert fetches.count("income") == 2
+
+    def test_complete_yahoo_never_asks_sec_and_stays_long_cached(self, tmp_path):
+        s, clock, sec_calls, fetches = self._flaky_svc(tmp_path, yahoo=FakeYF())
+        self._margin(s)
+        clock[0] += TA.RULES["fail_ttl_sec"] + 1
+        self._margin(s)
+        assert sec_calls == [] and fetches.count("income") == 1 and s.stats["thesis_incomplete"] == 0
