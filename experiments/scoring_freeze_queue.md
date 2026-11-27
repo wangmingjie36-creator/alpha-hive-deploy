@@ -30,9 +30,13 @@
 
 ### 收盘后读到 CBOE 盘中陈旧文件的票，期权链改用 Yahoo（登记日 2026-11-24，登记者 session 07f3aaaf / main；用户当日定「登记冻结队列，解冻后合入」）
 - 改什么、动哪些文件：`cboe_stale_intraday`（`cboe_options.official_price` 判出、`data_pipeline` 已拒收其标的价改取 yfinance）的票，其期权链派生量（P/C、`total_oi`、Max Pain、`options_score`、IV 期限结构、`quote_set`）目前仍读同一份陈旧 CBOE 文件。方案：这类票改取 Yahoo 链，OracleBee 与 BearBee 的 `options_bear` 随之变。预计动 `cboe_options.py`、`options_analyzer.py`、`data_pipeline.py`；**只限日报主流程，卖权账本 / 溢价页 / Alpha Bot 账本路径仍只认 CBOE**（预注册数据源，见 auto-memory `alpha-hive-alphabot-yf-fallback.md`）。
-- 为什么不能证明作废 0 条：改的是 Oracle 的输入，11-20 起陈旧票每个扫描日 9~16 只（共 30 只），输出的 `options_score` ⇒ `final_score` 与 `agent.OracleBeeEcho.*` / `bear.options_bear` 信号都会变。旧 CBOE 链并非「错」（与同一份文件里的价格是同一时刻），只是不是收盘口径，所以不满足「真 bug 例外」的「当前数据是错的」。
+- **适用范围（2026-11-27 更正）**：本条只管「**当天**盘中生成、收盘后读到」的陈旧文件（`price_stale_intraday`）。文件隔了一个交易日以上就是另一条路径（`stale_vintage`）：整条 CBOE 链被弃，扫描**现有降级链已经改用 Yahoo**（`chain_source=yfinance`、`quote_set.source=none`），不需要本条改动。实测当天盘中陈旧 / 走 Yahoo 链的票数：11-20 = 9 / 2，11-23 = 16 / 2，11-24 = 0 / 17，11-25 = 0 / 18。
+- 为什么不能证明作废 0 条：改的是 Oracle 的输入；上述范围在 11-20、11-23 分别有 9、16 只（共 30 只），输出的 `options_score` ⇒ `final_score` 与 `agent.OracleBeeEcho.*` / `bear.options_bear` 信号都会变。旧 CBOE 链并非「错」（与同一份文件里的价格是同一时刻），只是不是收盘口径，所以不满足「真 bug 例外」的「当前数据是错的」。
 - 预期影响：`signal_archive.COHORT_SIGNAL_SCOPE` 需新增一代，范围同 v0.45.765（`agent.OracleBeeEcho.*` + `bear.options_bear`）；这些探索信号的分信号世代起点后移到合入首跑日。
-- 开工前必须先核实的风险（均**待验证**）：① Yahoo 链在扫描里受 429 限流（11-03 走代理仍在 281 次后被掐），16 只票约多 25 秒/只 ≈ 7 分钟；② Yahoo OI / IV 口径与 CBOE 不同，同一只票序列前后不可比，需要用 `oi_staleness.assess_frames` 的 Alpha Bot 同款护栏；③ 另一条路是「次日补取 CBOE」（不换源），先看今晚 20:05 ET 后源站是否补刷再比较。
+- 解冻时要核实的事（2026-11-27 更新）：
+  - ① 限流与耗时：11-24 / 11-25 各 17 / 18 只走 Yahoo 链，两轮扫描内日志无 429；并行阶段 1872 / 2067 秒，此前四个扫描日 847~921 秒（是否全由 Yahoo 链造成**待验证**；Step 2 超时为 30 只 × 180 = 5400 秒）。11-03 手工连取在 281 次后被掐的记录仍有效。
+  - ② OI 护栏：生产的 yfinance 链路已带 `oi_check`（`oi_staleness`，v0.45.512 / 542），11-24 / 11-25 这批票全部 `judgeable=True`、`stale=False`，原先「需要加护栏」一句作废。Yahoo 与 CBOE 的 OI / IV 口径差异、同一只票序列是否可比仍**待验证**。
+  - ③「等源站夜里补刷 / 次日补取 CBOE」：11-27 实测，11-23 停在盘中的 16 只里 13 只仍停在 11-23；JNJ、VZ 补过后又停，NEE 恢复。不能指望夜间补刷；这些停住的文件里没有收盘链可补取。
 - 分支 / 草稿位置：无，未写代码。证据与成因见 auto-memory `alpha-hive-cboe-stale-intraday.md`。
 
 ## IC 重跑时须处理的已知口径混合（不是待合入的改动，不开世代）
