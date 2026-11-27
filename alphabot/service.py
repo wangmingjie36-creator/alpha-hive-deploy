@@ -84,15 +84,22 @@ CHAIN_ARCHIVE_SUFFIX = ".chain.json.gz"
 #: BILI（2026-10-27）：CBOE 文件盘中不更新（一个时点实测：12:47 ET 时文件还是昨天 23:22 ET 生成的；刷新时刻待验证），
 #: 卖权账本约 20 个扫描日里 15 个记 `stale_vintage`。⚠️ BILI 的 Yahoo 链出过坏数据（10-12 OI 清零、put/call 298.46），
 #: 所以备用源对**每一张**链先过 `oi_staleness`、OI 陈旧 / 判不了就拒收（见 `yf_chain` docstring）。要加票改这里；
-#: **只对 Alpha Bot 的页面生效**——卖权账本 / 溢价页 / 日报仍只认 CBOE（BILI 在账本里仍会记不可得，这是预注册的数据源，不换）。
-#: CBOE 一恢复就自动改回 CBOE。
+#: **只对 Alpha Bot 里现取链的地方生效**（标的页各子页、接货筛选「取链」、跨式页盘中水平）——总览读账本、溢价页、
+#: 卖权账本与日报仍只认 CBOE（BILI 在账本里仍会记不可得，这是预注册的数据源，不换）。CBOE 一恢复就自动改回 CBOE。
 #: 2026-11-24（用户定「Alpha Bot 陈旧的卖权也改成对的」）：CBOE 自 11-20 起收盘后只刷新一部分票，其余的文件停在当日
 #: 盘中（11-23 有 16 只，美东 10:09–11:53 之后再没更新，11-24 收盘后仍是原样）⇒ 次日现算页一律 `stale_vintage`。
 #: 这批票 + VKTX（文件停在 11-20）加进名单：CBOE 一恢复正常自动改回，备用源每张链仍先过 `oi_staleness`。
 #: 取证与成因见 auto-memory `alpha-hive-cboe-stale-intraday.md`；名单是「近期出现过」的票，下一批陈旧的票要再加。
 _CBOE_STALE_2026_11 = ("ABBV", "BRK-B", "COST", "CRCL", "CRM", "CVX", "DE", "ENPH", "JNJ", "NEE", "QCOM", "SNOW",
                        "T", "TMO", "TMUS", "VZ", "VKTX")
-YF_FALLBACK_TICKERS = frozenset({"NVDL", "BILI", *_CBOE_STALE_2026_11})
+#: 常年陈旧的票（盘中几乎必走 Yahoo）：一直不盯盘。其余名单票只是偶尔陈旧——盯不盯看**最近一次实际取链走了哪个源**
+#: （`AlphaBotService.watch_needs_yahoo`）。名单管「谁可以兜底」，别拿整张名单当盯盘禁令（817 这么做过，
+#: 把 CBOE 当时正常的票也一起禁了）。
+YF_NO_WATCH_TICKERS = frozenset({"NVDL", "BILI"})
+YF_FALLBACK_TICKERS = frozenset({*YF_NO_WATCH_TICKERS, *_CBOE_STALE_2026_11})
+#: 「最近一次取链见到 CBOE 陈旧」这个判断管多久（秒）：过了就放盯盘再试一次（否则盯盘一被拒就没人再取链、CBOE 恢复了
+#: 也看不到）。取缺省轮询间隔 ⇒ 仍陈旧时盯盘给 Yahoo 添的请求不比常规轮询更密
+YF_WATCH_HOLD_SEC = DEFAULT_INTERVAL_MIN * 60.0
 #: 「β 窗口对照」里 250 日 β 的进程内缓存时长（秒）：β 一天内几乎不变，取一次要十几个限流请求；「重新拉取」跳过缓存
 BETA_TTL_SEC = 6 * 3600.0
 #: 这些失败原因是「这只标的本身判不了」（历史不足 / 基准无波动），重取没用：不再重取
@@ -435,6 +442,7 @@ class AlphaBotService:
         self._deep_raw: Dict[str, tuple] = {}
         # Yahoo 限流时各票「最早什么时候值得再试」（self.clock() 的时刻）：`live()` 把它折成 `retry_after_sec` 给页面
         self._yf_retry_until: Dict[str, float] = {}
+        self._yf_stale_seen: Dict[str, float] = {}  # 名单票最近一次取链见到 CBOE 陈旧（改走 Yahoo）的时刻；见到新链即清
         self._am_excluded: Dict[str, int] = {}      # 指数票最近一次现算丢掉的上午结算合约数（`_live_fetch` 写）
         # 盘中成交活跃度：各票上一张**落盘**快照的逐合约成交量（只在内存里；重启后第一拍没有可比的，见 intraday_activity）
         self._act_prev: Dict[str, dict] = {}
@@ -1887,8 +1895,11 @@ class AlphaBotService:
             if invalidate:
                 R._invalidate_cached_payload(t)
             raw, reason = R.LG._default_fetch(t, as_of=as_of)
+            if raw is not None:
+                self._yf_stale_seen.pop(t, None)     # CBOE 给了能用的链（别的失败原因说明不了陈旧与否，不动）
             if raw is None and reason == "stale_vintage" and t in YF_FALLBACK_TICKERS:
                 from alphabot import yf_chain
+                self._yf_stale_seen[t] = self.clock()
                 raw, reason = yf_chain.fetch_yf_raw_contracts(t, as_of=as_of)
                 self.stats["yf_fallback_used" if raw is not None else "yf_fallback_failed"] += 1
                 if raw is None and reason == "yf_rate_limited":
@@ -2113,6 +2124,14 @@ class AlphaBotService:
         w = self._watch
         return w["ticker"] if w and self.clock() < w["until"] else None
 
+    def watch_needs_yahoo(self, t: str) -> bool:
+        """此刻拍这只票会不会走 Yahoo 期权链（一次十来个请求，逐分钟拍会打到限流）。常年陈旧的票恒真；其余名单票
+        看 `YF_WATCH_HOLD_SEC` 内最近一次实际取链是不是见到了 CBOE 陈旧。没取过链 ⇒ 假：最多先拍一张，拍的时候就知道了。"""
+        if t in YF_NO_WATCH_TICKERS:
+            return True
+        seen = self._yf_stale_seen.get(t)
+        return seen is not None and (self.clock() - seen) < YF_WATCH_HOLD_SEC
+
     def watch(self, ticker) -> dict:
         """续期盯盘：这只票在租约内每 `WATCH_INTERVAL_SEC` 拍一张快照。返回它**会不会真的被拍**与原因——
         续上了但没人拍（演示 / 没开轮询 / 盘中快照被关 / 不在交易时段）不能回成「盯上了」。"""
@@ -2122,9 +2141,9 @@ class AlphaBotService:
             return {**base, "active": False, "reason": "demo"}
         if t.startswith("_"):
             return {**base, "active": False, "reason": "index_not_supported"}     # 指数一张链几十 MB，不逐分钟拉
-        if t in YF_FALLBACK_TICKERS:
-            # 这些票 CBOE 盘中是陈旧的，现算会改走 Yahoo 的期权链（一次十来个请求）：每分钟一拍很容易把 Yahoo 打到限流，
-            # 一限流 Alpha Bot 里所有走 Yahoo 的功能一起停 180 秒。它们留在原来的间隔上
+        if self.watch_needs_yahoo(t):
+            # 现算会改走 Yahoo 的期权链（一次十来个请求）：每分钟一拍很容易把 Yahoo 打到限流，一限流 Alpha Bot 里
+            # 所有走 Yahoo 的功能一起停 180 秒。它留在原来的间隔上
             return {**base, "active": False, "reason": "yf_fallback_ticker"}
         prev = self.watch_ticker()
         self._watch = {"ticker": t, "until": self.clock() + WATCH_LEASE_SEC}
@@ -2552,6 +2571,8 @@ class IntradayPoller:
         self.status["watch"]["ticker"] = t
         if t is None:
             self._last_watch = None
+            return None
+        if self.service.watch_needs_yahoo(t):     # 登记时还不知道、拍过一张（或别处取链）才发现要走 Yahoo：租约内也停拍
             return None
         if self._last_watch and self._last_watch[0] == t and now_mono - self._last_watch[1] < WATCH_INTERVAL_SEC:
             return None

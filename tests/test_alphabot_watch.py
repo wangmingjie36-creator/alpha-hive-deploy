@@ -9,7 +9,9 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
+import sell_strike_report as R
 from alphabot import service as S
+from alphabot import yf_chain as Y
 from alphabot.service import AlphaBotService, IntradayPoller, WATCH_INTERVAL_SEC, WATCH_LEASE_SEC
 
 ET = ZoneInfo("America/New_York")
@@ -71,23 +73,101 @@ class TestLease:
         assert s.watch_ticker() == "XOM" and r["replaced"] == "NVDA"
         assert s.watch("XOM")["replaced"] is None
 
-    def test_yahoo_fallback_tickers_are_never_watched(self, tmp_path):
+    def test_chronically_stale_tickers_are_never_watched(self, tmp_path):
         # NVDL / BILI 盘中现算会改走 Yahoo 的期权链（一次十来个请求）：每分钟一拍会把 Yahoo 打到限流
         s, _, shots = _svc(tmp_path)
         p = IntradayPoller(s, session_fn=LIVE)
-        assert S.YF_FALLBACK_TICKERS, "正对照：名单是空的话这条什么也没测"
-        for t in sorted(S.YF_FALLBACK_TICKERS):
+        assert S.YF_NO_WATCH_TICKERS == {"NVDL", "BILI"} and S.YF_NO_WATCH_TICKERS <= S.YF_FALLBACK_TICKERS
+        for t in sorted(S.YF_NO_WATCH_TICKERS):
             r = s.watch(t)
             assert r["active"] is False and r["reason"] == "yf_fallback_ticker"
         assert s.watch_ticker() is None
         p.tick(now_mono=0.0), p.tick(now_mono=61.0)
-        assert not set(shots) & S.YF_FALLBACK_TICKERS
+        assert not set(shots) & S.YF_NO_WATCH_TICKERS
 
     def test_demo_and_index_are_refused_without_setting_a_lease(self, tmp_path):
         s, _, _ = _svc(tmp_path)
         assert s.watch("SPX")["reason"] == "index_not_supported" and s.watch_ticker() is None
         d = AlphaBotService(state_dir=tmp_path, demo=True, bars_fn=lambda t: {"available": False, "bars": []})
         assert d.watch("NVDA")["reason"] == "demo" and d.watch_ticker() is None
+
+
+class TestWatchFollowsTheActualSource:
+    """名单里偶尔陈旧的票：盯不盯看最近一次实际取链走了哪个源（v0.45.817 把整张名单禁掉了盯盘）。
+    取链走服务的真路径，只把 CBOE 与 yfinance 两个取数函数换成假的。"""
+
+    @pytest.fixture
+    def cboe(self, monkeypatch):
+        answer = {"result": ({"contracts": [{"x": 1}]}, None)}
+        monkeypatch.setattr(R, "_invalidate_cached_payload", lambda t: None)
+        monkeypatch.setattr(R.LG, "_default_fetch", lambda t, *, as_of: answer["result"])
+        monkeypatch.setattr(Y, "fetch_yf_raw_contracts", lambda t, as_of=None, **k: ({"contracts": [{"x": 1}]}, None))
+        return answer
+
+    @staticmethod
+    def _pull(s, t):
+        s._chain_fetch(invalidate=True)(t, as_of=None)
+
+    def test_a_listed_ticker_with_a_fresh_cboe_chain_is_watched(self, tmp_path, cboe):
+        s, _, _ = _svc(tmp_path)
+        IntradayPoller(s, session_fn=LIVE)
+        assert "NEE" in S.YF_FALLBACK_TICKERS, "正对照：测的得是名单里的票"
+        assert s.watch("NEE")["active"] is True, "还没取过链：先放行"
+        self._pull(s, "NEE")
+        assert s.watch("NEE")["active"] is True
+
+    @pytest.mark.parametrize("yf_ok", [True, False])
+    def test_seeing_a_stale_cboe_file_blocks_the_watch_whether_or_not_yahoo_answers(self, tmp_path, cboe, monkeypatch, yf_ok):
+        if not yf_ok:
+            monkeypatch.setattr(Y, "fetch_yf_raw_contracts", lambda t, as_of=None, **k: (None, "yf_no_expiries"))
+        s, _, _ = _svc(tmp_path)
+        IntradayPoller(s, session_fn=LIVE)
+        cboe["result"] = (None, "stale_vintage")
+        self._pull(s, "NEE")
+        assert s.watch("NEE")["reason"] == "yf_fallback_ticker" and s.watch_ticker() is None
+
+    def test_cboe_recovering_unblocks_and_other_failures_leave_the_verdict_alone(self, tmp_path, cboe):
+        s, _, _ = _svc(tmp_path)
+        IntradayPoller(s, session_fn=LIVE)
+        cboe["result"] = (None, "stale_vintage")
+        self._pull(s, "NEE")
+        cboe["result"] = (None, "payload_unavailable")      # 取不到 ≠ 不陈旧了
+        self._pull(s, "NEE")
+        assert s.watch("NEE")["active"] is False
+        cboe["result"] = ({"contracts": [{"x": 1}]}, None)
+        self._pull(s, "NEE")
+        assert s.watch("NEE")["active"] is True
+
+    def test_the_verdict_expires_so_recovery_can_be_noticed(self, tmp_path, cboe):
+        s, clock, _ = _svc(tmp_path)
+        IntradayPoller(s, session_fn=LIVE)
+        cboe["result"] = (None, "stale_vintage")
+        self._pull(s, "NEE")
+        clock.t += S.YF_WATCH_HOLD_SEC - 1
+        assert s.watch("NEE")["active"] is False
+        clock.t += 2
+        assert s.watch("NEE")["active"] is True, "没人再取链：过期后放一张去探"
+        assert S.YF_WATCH_HOLD_SEC >= S.DEFAULT_INTERVAL_MIN * 60, "探得比常规轮询更密就是在给 Yahoo 加压"
+
+    def test_an_unlisted_ticker_with_a_stale_file_is_still_watched(self, tmp_path, cboe):
+        # 名单外的票陈旧时不走 Yahoo，逐分钟拍不添 Yahoo 请求
+        s, _, _ = _svc(tmp_path)
+        IntradayPoller(s, session_fn=LIVE)
+        cboe["result"] = (None, "stale_vintage")
+        assert "NVDA" not in S.YF_FALLBACK_TICKERS, "正对照：测的得是名单外的票"
+        self._pull(s, "NVDA")
+        assert s.watch("NVDA")["active"] is True
+
+    def test_the_poller_stops_shooting_inside_a_live_lease_once_yahoo_shows_up(self, tmp_path, cboe):
+        s, _, shots = _svc(tmp_path, focus=("TSLA",))
+        p = IntradayPoller(s, session_fn=LIVE)
+        s.watch("NEE")
+        p.tick(now_mono=0.0)
+        assert shots.count("NEE") == 1, "正对照：第一张拍到了"
+        cboe["result"] = (None, "stale_vintage")
+        self._pull(s, "NEE")                                # 真实路径里是这一张快照自己的现算发现的
+        p.tick(now_mono=61.0), p.tick(now_mono=122.0)
+        assert s.watch_ticker() == "NEE" and shots.count("NEE") == 1
 
 
 class TestPoller:

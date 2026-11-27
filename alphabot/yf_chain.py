@@ -5,8 +5,9 @@
 的成交。用户要求「换 yfinance 试一下」。
 
 用法（`alphabot/service.py::_chain_fetch`）：**只有** CBOE 报 `stale_vintage`、**且**该票在 `service.YF_FALLBACK_TICKERS`
-里才走这里——CBOE 一恢复就自动改回 CBOE，不是「永久换源」。⚠️ **只给 Alpha Bot 的现算页（盘中 / 标的 / 总览）**；
-溢价页、卖权账本（`sell_strike_ledger._default_fetch`，预注册检验）与日报仍只认 CBOE，不经过这里。
+里才走这里——CBOE 一恢复就自动改回 CBOE，不是「永久换源」。⚠️ **只给 Alpha Bot 里现取链的地方**（标的页各子页、
+接货筛选「取链」、跨式页盘中水平）；总览读账本、溢价页、卖权账本（`sell_strike_ledger._default_fetch`，预注册检验）、
+接货账本与日报仍只认 CBOE，不经过这里。
 
 口径差异（页面如实写，不装作等同 CBOE）：
   · 没有 delta / gamma / vega / theta / theo：置 None，水平引擎（`sell_strike_levels`）对 None 本来就按 IV 用 BS 现算；
