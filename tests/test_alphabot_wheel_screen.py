@@ -515,7 +515,11 @@ def _card_texts(cases: dict) -> dict:
     node 缺失 ⇒ **红**（不 skip，理由同 `tests/test_yf_rate_limit_handling.py::_run_gate`）。"""
     node = shutil.which("node")
     assert node, "需要 node 来真跑接货取链卡片；本机 / CI 都应有 node"
-    page = (REPO / "alphabot" / "static" / "pages" / "wheel_screen.js").as_uri()
+    static = REPO / "alphabot" / "static"
+    # 先在本进程读一遍（页面 + 它引的来源名表）：选测登记表靠审计钩子量「谁读了谁」，看不到 node 子进程里的读
+    assert "export function chainDetail" in (static / "pages" / "wheel_screen.js").read_text(encoding="utf-8")
+    assert "SOURCE_LABEL" in (static / "lib.js").read_text(encoding="utf-8")
+    page = (static / "pages" / "wheel_screen.js").as_uri()
     script = f"""
 import {{ chainDetail }} from {json.dumps(page)};
 class Node {{}}

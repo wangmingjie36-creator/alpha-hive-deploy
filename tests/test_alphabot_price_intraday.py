@@ -326,8 +326,10 @@ def _source_notes(cases: dict) -> dict:
     """在 node 里真跑 `lib.js::pathSourceNote`。node 缺失 ⇒ **红**（不 skip）。"""
     node = shutil.which("node")
     assert node, "需要 node 来真跑分钟图的来源说明；本机 / CI 都应有 node"
-    lib = (REPO / "alphabot" / "static" / "lib.js").as_uri()
-    script = (f"import {{ pathSourceNote }} from {json.dumps(lib)};\n"
+    lib = REPO / "alphabot" / "static" / "lib.js"
+    # 先在本进程读一遍：选测登记表靠审计钩子量「谁读了谁」，看不到 node 子进程里的读
+    assert "export function pathSourceNote" in lib.read_text(encoding="utf-8")
+    script = (f"import {{ pathSourceNote }} from {json.dumps(lib.as_uri())};\n"
               f"const cases = {json.dumps(cases)};\n"
               "console.log(JSON.stringify(Object.fromEntries(Object.entries(cases).map(([k, v]) => [k, pathSourceNote(v)]))));")
     r = subprocess.run([node, "--input-type=module", "-e", script], capture_output=True, text=True, timeout=60)
