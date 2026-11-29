@@ -110,9 +110,18 @@ def drop_volume_outliers(rows: List[dict]) -> Tuple[List[dict], int]:
     return out, n
 
 
+def chain_source(price_source) -> Optional[str]:
+    """快照的 `underlying_price_source` → 那一拍的期权链来自哪：`cboe` / `yfinance`（备用链）/ `demo`。
+    没记或认不出 ⇒ None（页面写「没记来源」，**不默认当成 CBOE**）。"""
+    s = str(price_source or "")
+    if s == "demo":
+        return "demo"
+    return next((name for name in ("cboe", "yfinance") if s.startswith(name + "_")), None)
+
+
 def level_path(snaps: List[dict], day: str, view: str = "le_45dte") -> List[dict]:
-    """同一天的盘中快照 → `[{t: "HH:MM", zero_gamma, major_pos, major_neg}]`（按时刻升序；同一分钟留后到的）。纯函数。
-    时刻不在 `day` 的快照不收（单日规则）；三个水平都没有的拍不收。"""
+    """同一天的盘中快照 → `[{t: "HH:MM", zero_gamma, major_pos, major_neg, source}]`（按时刻升序；同一分钟留后到的）。
+    纯函数。时刻不在 `day` 的快照不收（单日规则）；三个水平都没有的拍不收。`source` 见 `chain_source`。"""
     out: Dict[str, dict] = {}
     for s in snaps or []:
         if not isinstance(s, dict):
@@ -125,7 +134,8 @@ def level_path(snaps: List[dict], day: str, view: str = "le_45dte") -> List[dict
         v = ((s.get("views") or {}).get(view)) or {}
         zg, mj = (v.get("zero_gamma") or {}), (v.get("majors") or {})
         pt = {"t": when[11:16], "zero_gamma": _num(zg.get("nearest")),
-              "major_pos": _num(mj.get("net_major_pos_strike")), "major_neg": _num(mj.get("net_major_neg_strike"))}
+              "major_pos": _num(mj.get("net_major_pos_strike")), "major_neg": _num(mj.get("net_major_neg_strike")),
+              "source": chain_source(s.get("underlying_price_source"))}
         if any(pt[k] is not None for k in ("zero_gamma", "major_pos", "major_neg")):
             out[pt["t"]] = pt
     return [out[k] for k in sorted(out)]

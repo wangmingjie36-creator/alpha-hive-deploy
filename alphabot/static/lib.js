@@ -142,6 +142,28 @@ export const SOURCE_LABEL = {
   demo: "演示数据",
 };
 
+// 分钟图水平路径下的来源说明。点上的 source 是那张快照期权链的实际来源（服务端 price_intraday.chain_source）；
+// 没记的照说没记，不默认写成 CBOE
+export function pathSourceNote(points) {
+  const NAMES = { cboe: "CBOE（约 15 分钟延迟）", yfinance: SOURCE_LABEL.yfinance_intraday, demo: SOURCE_LABEL.demo };
+  const counts = new Map();
+  for (const p of points) counts.set(p.source || null, (counts.get(p.source || null) || 0) + 1);
+  const name = (k) => NAMES[k] || "没记来源";
+  if (counts.size === 1) return `期权链来源：${name([...counts.keys()][0])}。`;
+  let text = `期权链来源不止一个：${[...counts].map(([k, n]) => `${n} 张 ${name(k)}`).join("；")}。`;
+  if (!counts.has("yfinance")) return text;
+  const runs = [];          // 连着用备用源的点并成一段 [首, 末]
+  points.forEach((p, i) => {
+    if (p.source !== "yfinance") return;
+    if (i > 0 && points[i - 1].source === "yfinance") runs[runs.length - 1][1] = p.t;
+    else runs.push([p.t, p.t]);
+  });
+  const shown = runs.slice(0, 4).map(([a, b]) => (a === b ? a : `${a}–${b}`)).join("、");
+  text += `用 Yahoo 备用源的点在 ${shown}${runs.length > 4 ? ` 等共 ${runs.length} 段` : ""}。`;
+  if (counts.has("cboe")) text += "两个源的 IV 与 Greeks 来路不同，换源处水平的跳动不一定是市场变化。";
+  return text;
+}
+
 export function signChip(sign) {
   if (sign === "positive") return h("span", { class: "chip pos" }, "正 gamma");
   if (sign === "negative") return h("span", { class: "chip neg" }, "负 gamma");

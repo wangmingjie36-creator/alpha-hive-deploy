@@ -7,6 +7,8 @@ from __future__ import annotations
 import ast
 import inspect
 import json
+import shutil
+import subprocess
 from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -14,7 +16,9 @@ from zoneinfo import ZoneInfo
 import pandas as pd
 import pytest
 
+import cboe_options
 from alphabot import price_intraday as PI
+from alphabot import yf_chain as Y
 from alphabot.service import AlphaBotService, MINUTE_TTL_LIVE_SEC
 
 ET = ZoneInfo("America/New_York")
@@ -88,15 +92,15 @@ class TestVolumeOutliers:
         assert n == 0 and out[0]["volume"] is None
 
 
-def _snap(ts, last_trade, zg, pos, neg):
-    return {"ts": ts, "payload_last_trade_time": last_trade,
+def _snap(ts, last_trade, zg, pos, neg, price_source="cboe_intraday"):
+    return {"ts": ts, "payload_last_trade_time": last_trade, "underlying_price_source": price_source,
             "views": {"le_45dte": {"zero_gamma": {"nearest": zg}, "majors": {"net_major_pos_strike": pos, "net_major_neg_strike": neg}}}}
 
 
 class TestLevelPath:
     def test_points_sit_at_the_quote_time_not_the_write_time(self):
         path = PI.level_path([_snap(f"{DAY}T10:15:00-05:00", f"{DAY}T10:00:03", 171.1, 185.0, 160.0)], DAY)
-        assert path == [{"t": "10:00", "zero_gamma": 171.1, "major_pos": 185.0, "major_neg": 160.0}]
+        assert path == [{"t": "10:00", "zero_gamma": 171.1, "major_pos": 185.0, "major_neg": 160.0, "source": "cboe"}]
 
     def test_falls_back_to_write_time_when_quote_time_is_missing_or_another_day(self):
         path = PI.level_path([_snap(f"{DAY}T09:40:00-05:00", "2026-11-09T16:00:00", 1.0, 2.0, 3.0),
@@ -109,6 +113,22 @@ class TestLevelPath:
 
     def test_empty_levels_and_junk_are_skipped(self):
         assert PI.level_path([_snap(f"{DAY}T10:00:00-05:00", None, None, None, None), "junk", {}], DAY) == []
+
+    def test_each_point_carries_the_source_of_its_own_snapshot(self):
+        path = PI.level_path([_snap(f"{DAY}T10:00:00-05:00", None, 1.0, 2.0, 3.0, "cboe_intraday"),
+                              _snap(f"{DAY}T10:10:00-05:00", None, 1.0, 2.0, 3.0, Y.SOURCE),
+                              _snap(f"{DAY}T10:20:00-05:00", None, 1.0, 2.0, 3.0, None),
+                              # 同一分钟留后到的那张，来源跟着它走
+                              _snap(f"{DAY}T10:30:00-05:00", None, 1.0, 2.0, 3.0, "cboe_intraday"),
+                              _snap(f"{DAY}T10:30:30-05:00", None, 4.0, 2.0, 3.0, Y.SOURCE)], DAY)
+        assert [(p["t"], p["source"]) for p in path] == [("10:00", "cboe"), ("10:10", "yfinance"), ("10:20", None),
+                                                         ("10:30", "yfinance")]
+
+    @pytest.mark.parametrize("label, want", [
+        ("cboe_close", "cboe"), ("cboe_intraday", "cboe"), (cboe_options.STALE_INTRADAY_SOURCE, "cboe"),
+        (Y.SOURCE, "yfinance"), ("demo", "demo"), ("caller", None), ("unavailable", None), ("", None), (None, None)])
+    def test_chain_source_never_guesses_cboe(self, label, want):
+        assert PI.chain_source(label) == want
 
 
 class _FakeYF:
@@ -206,7 +226,8 @@ class TestService:
         assert res["available"] and res["date"] == DAY and res["is_today"] and res["interval"] == "1m"
         assert res["session_live"] is True and res["refresh_sec"] == PI.REFRESH_SEC
         assert [b["t"] for b in res["bars"]] == ["11:58", "11:59"]
-        assert res["level_path"] == [{"t": "11:35", "zero_gamma": 99.0, "major_pos": 105.0, "major_neg": 95.0}]
+        assert res["level_path"] == [{"t": "11:35", "zero_gamma": 99.0, "major_pos": 105.0, "major_neg": 95.0,
+                                      "source": "cboe"}]
 
     def test_live_requests_are_rate_capped_by_the_ttl(self, tmp_path):
         calls, clock = [], _Clock()
@@ -299,6 +320,51 @@ class TestService:
         from alphabot.service import BadRequest
         with pytest.raises(BadRequest):
             _svc(tmp_path, lambda *a: ([], {})).minute_bars("NVDA", "11/10")
+
+
+def _source_notes(cases: dict) -> dict:
+    """在 node 里真跑 `lib.js::pathSourceNote`。node 缺失 ⇒ **红**（不 skip）。"""
+    node = shutil.which("node")
+    assert node, "需要 node 来真跑分钟图的来源说明；本机 / CI 都应有 node"
+    lib = (REPO / "alphabot" / "static" / "lib.js").as_uri()
+    script = (f"import {{ pathSourceNote }} from {json.dumps(lib)};\n"
+              f"const cases = {json.dumps(cases)};\n"
+              "console.log(JSON.stringify(Object.fromEntries(Object.entries(cases).map(([k, v]) => [k, pathSourceNote(v)]))));")
+    r = subprocess.run([node, "--input-type=module", "-e", script], capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0, r.stderr[:600]
+    return json.loads(r.stdout.strip().splitlines()[-1])
+
+
+def _points(*sources):
+    return [{"t": f"10:{i:02d}", "source": s} for i, s in enumerate(sources)]
+
+
+class TestPathSourceNote:
+    """分钟图下那句来源说明按快照实际来源写：备用链的点不能写成 CBOE。"""
+
+    def test_a_single_source_is_named_as_itself(self):
+        n = _source_notes({"cboe": _points("cboe", "cboe"), "yf": _points("yfinance"), "demo": _points("demo"),
+                           "none": _points(None, None)})
+        assert n["cboe"] == "期权链来源：CBOE（约 15 分钟延迟）。"
+        assert n["yf"].startswith("期权链来源：Yahoo 备用源") and "CBOE（约" not in n["yf"], n["yf"]
+        assert n["demo"] == "期权链来源：演示数据。" and n["none"] == "期权链来源：没记来源。"
+
+    def test_mixed_sources_give_counts_and_the_fallback_times(self):
+        n = _source_notes({"mixed": _points("cboe", "yfinance", "yfinance", "cboe", "yfinance")})["mixed"]
+        assert "2 张 CBOE" in n and "3 张 Yahoo 备用源" in n, n
+        assert "用 Yahoo 备用源的点在 10:01–10:02、10:04。" in n and "换源处" in n, n
+
+    def test_many_fallback_runs_are_capped_and_say_how_many(self):
+        n = _source_notes({"many": _points(*["yfinance", "cboe"] * 6)})["many"]
+        assert "10:00、10:02、10:04、10:06 等共 6 段。" in n and "10:08" not in n, n
+
+    def test_without_a_fallback_point_nothing_is_said_about_yahoo(self):
+        n = _source_notes({"x": _points("cboe", None)})["x"]
+        assert "1 张 没记来源" in n and "Yahoo" not in n and "换源" not in n, n
+
+    def test_the_page_uses_it_and_no_longer_hardcodes_cboe(self):
+        js = (REPO / "alphabot" / "static" / "pages" / "price_minute.js").read_text(encoding="utf-8")
+        assert "${pathSourceNote(lp)}" in js and "CBOE 延迟" not in js
 
 
 class TestDemoAndRoute:
