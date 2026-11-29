@@ -124,6 +124,13 @@ class TestLevelPath:
         assert [(p["t"], p["source"]) for p in path] == [("10:00", "cboe"), ("10:10", "yfinance"), ("10:20", None),
                                                          ("10:30", "yfinance")]
 
+    def test_only_stale_intraday_files_are_flagged(self):
+        assert PI.STALE_FILE_SOURCE == cboe_options.STALE_INTRADAY_SOURCE
+        path = PI.level_path([_snap(f"{DAY}T10:00:00-05:00", None, 1.0, 2.0, 3.0, "cboe_intraday"),
+                              _snap(f"{DAY}T10:10:00-05:00", None, 1.0, 2.0, 3.0, PI.STALE_FILE_SOURCE)], DAY)
+        assert [p.get("stale_file", False) for p in path] == [False, True]
+        assert path[1]["source"] == "cboe", "还是 CBOE 这一个源，不算换源"
+
     @pytest.mark.parametrize("label, want", [
         ("cboe_close", "cboe"), ("cboe_intraday", "cboe"), (cboe_options.STALE_INTRADAY_SOURCE, "cboe"),
         (Y.SOURCE, "yfinance"), ("demo", "demo"), ("caller", None), ("unavailable", None), ("", None), (None, None)])
@@ -228,6 +235,15 @@ class TestService:
         assert [b["t"] for b in res["bars"]] == ["11:58", "11:59"]
         assert res["level_path"] == [{"t": "11:35", "zero_gamma": 99.0, "major_pos": 105.0, "major_neg": 95.0,
                                       "source": "cboe"}]
+
+    def test_an_unrecorded_source_still_reaches_the_page_as_a_key(self, tmp_path):
+        # 页面靠「有没有 source 键」分辨旧服务：认不出的来源也必须带着这个键（值 None）过 JSON 清洗
+        d = tmp_path / "intraday" / DAY
+        d.mkdir(parents=True)
+        snap = _snap(f"{DAY}T11:50:00-05:00", f"{DAY}T11:35:00", 99.0, 105.0, 95.0, None)
+        (d / "NVDA.jsonl").write_text(json.dumps(snap) + "\n", encoding="utf-8")
+        res = _svc(tmp_path, lambda t, day, now: (ROWS, {"n": 2, "reason": None})).minute_bars("NVDA")
+        assert "source" in res["level_path"][0] and res["level_path"][0]["source"] is None
 
     def test_live_requests_are_rate_capped_by_the_ttl(self, tmp_path):
         calls, clock = [], _Clock()
@@ -345,24 +361,37 @@ class TestPathSourceNote:
     """分钟图下那句来源说明按快照实际来源写：备用链的点不能写成 CBOE。"""
 
     def test_a_single_source_is_named_as_itself(self):
-        n = _source_notes({"cboe": _points("cboe", "cboe"), "yf": _points("yfinance"), "demo": _points("demo"),
+        n = _source_notes({"cboe": _points("cboe", "cboe"), "yf": _points("yfinance", "yfinance"), "demo": _points("demo"),
                            "none": _points(None, None)})
-        assert n["cboe"] == "期权链来源：CBOE（约 15 分钟延迟）。"
-        assert n["yf"].startswith("期权链来源：Yahoo 备用源") and "CBOE（约" not in n["yf"], n["yf"]
+        assert n["cboe"] == "期权链来源：CBOE。"
+        assert n["yf"] == "期权链来源：Yahoo 备用源。Yahoo 备用源只在 CBOE 文件陈旧时用，没有交易所 Greeks。", n["yf"]
         assert n["demo"] == "期权链来源：演示数据。" and n["none"] == "期权链来源：没记来源。"
+
+    def test_points_without_the_key_mean_an_old_server_not_a_missing_record(self):
+        # 快进后没重启：页面是新的、服务进程是旧的，点上根本没有 source 键——不能写成「快照没记来源」
+        n = _source_notes({"old": [{"t": "10:00"}, {"t": "10:01"}]})["old"]
+        assert n == "Alpha Bot 服务还是旧版本，重启后这里会写期权链来源。", n
 
     def test_mixed_sources_give_counts_and_the_fallback_times(self):
         n = _source_notes({"mixed": _points("cboe", "yfinance", "yfinance", "cboe", "yfinance")})["mixed"]
-        assert "2 张 CBOE" in n and "3 张 Yahoo 备用源" in n, n
-        assert "用 Yahoo 备用源的点在 10:01–10:02、10:04。" in n and "换源处" in n, n
+        assert n.startswith("期权链来源不止一个：2 张 CBOE、3 张 Yahoo 备用源。用 Yahoo 备用源的点在 10:01–10:02、10:04。"), n
+        assert "换源处" in n and "（" not in n and "；" not in n, n       # 混源句里不套括号和分号
 
     def test_many_fallback_runs_are_capped_and_say_how_many(self):
         n = _source_notes({"many": _points(*["yfinance", "cboe"] * 6)})["many"]
         assert "10:00、10:02、10:04、10:06 等共 6 段。" in n and "10:08" not in n, n
 
-    def test_without_a_fallback_point_nothing_is_said_about_yahoo(self):
-        n = _source_notes({"x": _points("cboe", None)})["x"]
-        assert "1 张 没记来源" in n and "Yahoo" not in n and "换源" not in n, n
+    def test_an_unrecorded_point_is_not_counted_as_a_second_source(self):
+        n = _source_notes({"x": _points("cboe", None), "y": _points("yfinance", None)})
+        assert n["x"] == "期权链来源：1 张 CBOE、1 张没记来源。", n["x"]
+        assert "不止一个" not in n["y"] and "用 Yahoo 备用源的点在 10:00。" in n["y"] and "换源" not in n["y"], n["y"]
+
+    def test_snapshots_of_a_stale_intraday_file_are_called_out(self):
+        pts = _points("cboe", "cboe", "cboe")
+        pts[2]["stale_file"] = True
+        n = _source_notes({"stale": pts, "clean": _points("cboe")})
+        assert n["stale"] == "期权链来源：CBOE。其中 1 张拍到的是收盘后仍是盘中版本的 CBOE 文件。", n["stale"]
+        assert "盘中版本" not in n["clean"]
 
     def test_the_page_uses_it_and_no_longer_hardcodes_cboe(self):
         js = (REPO / "alphabot" / "static" / "pages" / "price_minute.js").read_text(encoding="utf-8")

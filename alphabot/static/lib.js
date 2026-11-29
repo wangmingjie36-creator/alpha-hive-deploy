@@ -142,25 +142,37 @@ export const SOURCE_LABEL = {
   demo: "演示数据",
 };
 
-// 分钟图水平路径下的来源说明。点上的 source 是那张快照期权链的实际来源（服务端 price_intraday.chain_source）；
+// 分钟图水平路径下的来源说明。点上的 source / stale_file 由服务端 price_intraday.level_path 给；
 // 没记的照说没记，不默认写成 CBOE
 export function pathSourceNote(points) {
-  const NAMES = { cboe: "CBOE（约 15 分钟延迟）", yfinance: SOURCE_LABEL.yfinance_intraday, demo: SOURCE_LABEL.demo };
+  // 一个点都没有 source 这个键 ⇒ 服务进程比页面旧（代码快进后没重启），不是快照没记。按键判、不按值判
+  if (!points.some((p) => "source" in p)) return "Alpha Bot 服务还是旧版本，重启后这里会写期权链来源。";
+  const NAMES = { cboe: "CBOE", yfinance: "Yahoo 备用源", demo: SOURCE_LABEL.demo };
   const counts = new Map();
-  for (const p of points) counts.set(p.source || null, (counts.get(p.source || null) || 0) + 1);
-  const name = (k) => NAMES[k] || "没记来源";
-  if (counts.size === 1) return `期权链来源：${name([...counts.keys()][0])}。`;
-  let text = `期权链来源不止一个：${[...counts].map(([k, n]) => `${n} 张 ${name(k)}`).join("；")}。`;
-  if (!counts.has("yfinance")) return text;
-  const runs = [];          // 连着用备用源的点并成一段 [首, 末]
-  points.forEach((p, i) => {
-    if (p.source !== "yfinance") return;
-    if (i > 0 && points[i - 1].source === "yfinance") runs[runs.length - 1][1] = p.t;
-    else runs.push([p.t, p.t]);
-  });
-  const shown = runs.slice(0, 4).map(([a, b]) => (a === b ? a : `${a}–${b}`)).join("、");
-  text += `用 Yahoo 备用源的点在 ${shown}${runs.length > 4 ? ` 等共 ${runs.length} 段` : ""}。`;
-  if (counts.has("cboe")) text += "两个源的 IV 与 Greeks 来路不同，换源处水平的跳动不一定是市场变化。";
+  for (const p of points) { const k = NAMES[p.source] ? p.source : null; counts.set(k, (counts.get(k) || 0) + 1); }
+  const part = (k, n) => (k ? `${n} 张 ${NAMES[k]}` : `${n} 张没记来源`);
+  let text;
+  if (counts.size === 1) text = `期权链来源：${NAMES[[...counts.keys()][0]] || "没记来源"}。`;
+  else {       // 「没记来源」不算一个源：认得出的源不到两个就不说「不止一个」
+    const several = [...counts.keys()].filter(Boolean).length > 1;
+    text = `期权链来源${several ? "不止一个" : ""}：${[...counts].map(([k, n]) => part(k, n)).join("、")}。`;
+  }
+  if (counts.has("yfinance")) {
+    if (counts.size > 1) {
+      const runs = [];          // 连着用备用源的点并成一段 [首, 末]
+      points.forEach((p, i) => {
+        if (p.source !== "yfinance") return;
+        if (i > 0 && points[i - 1].source === "yfinance") runs[runs.length - 1][1] = p.t;
+        else runs.push([p.t, p.t]);
+      });
+      const shown = runs.slice(0, 4).map(([a, b]) => (a === b ? a : `${a}–${b}`)).join("、");
+      text += `用 Yahoo 备用源的点在 ${shown}${runs.length > 4 ? ` 等共 ${runs.length} 段` : ""}。`;
+    }
+    text += "Yahoo 备用源只在 CBOE 文件陈旧时用，没有交易所 Greeks。";
+    if (counts.has("cboe")) text += "两个源的 IV 来路也不同，换源处水平的跳动不一定是市场变化。";
+  }
+  const stale = points.filter((p) => p.stale_file).length;
+  if (stale) text += `其中 ${stale} 张拍到的是收盘后仍是盘中版本的 CBOE 文件。`;
   return text;
 }
 
