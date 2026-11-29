@@ -2451,7 +2451,8 @@ class AlphaHiveDailyReporter:
             with open(sr_path, encoding="utf-8") as _f:
                 _data = json.load(_f)
             import pc_near_nasdaq
-            _st = pc_near_nasdaq.backfill(_data, scan_started_at=getattr(self, "_scan_started_at", None))
+            _st = pc_near_nasdaq.backfill(_data, scan_started_at=getattr(self, "_scan_started_at", None),
+                                          report_date=self.date_str)
             if _st and _st.get("targets"):
                 from hive_logger import atomic_json_write
                 atomic_json_write(sr_path, _data)

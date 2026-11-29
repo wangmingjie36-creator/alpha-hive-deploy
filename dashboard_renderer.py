@@ -624,6 +624,7 @@ _PC_NEAR_NASDAQ_WHY = {
     "nasdaq_blocked": "Nasdaq 拒绝请求，补算整步停了",
     "budget_exhausted": "补算到了时间上限",
     "skipped_late": "扫描已接近超时，没补算",
+    "past_report_date": "补跑旧日期，不拿此刻的 Nasdaq 数据补",
     "no_canary": "本轮没有能和 CBOE 对照的票，整步没写",
     "canary_mismatch": "Nasdaq 与 CBOE 对照不一致，整步没写",
     "canary_failed": "Nasdaq 对照请求失败，整步没写",

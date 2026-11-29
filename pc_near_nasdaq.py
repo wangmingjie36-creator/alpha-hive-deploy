@@ -30,7 +30,9 @@ v0.45.819 的不过滤近端 P/C（≤45 天全部到期日、行权价不过滤
   root 与标的对不上（去掉 `.` `-` 后）且不是「标的 + 数字」⇒ 不算进来、计 `foreign_root`。年份取符号里的 yymmdd。
 - **403 / 429 ⇒ 整步停**（`nasdaq_blocked`），不重试；别的网络错误重试 `FETCH_RETRIES` 次，仍失败只记这一只（`fetch_failed`）。
 - **两道时间闸**：开跑前扫描已用时间 + 本步预算超过编排器 Step 2 超时的 `ELAPSED_SKIP_FRACTION` ⇒ 整步跳过
-  （`skipped_late`）；开跑后墙钟超过 `BUDGET_S` ⇒ 剩下的票记 `budget_exhausted`。
+  （`skipped_late`）；开跑后墙钟超过 `BUDGET_S` ⇒ 剩下的票记 `budget_exhausted`（过线后不再重试、不再补取 `/info`，
+  最多越线一个请求）。
+- **补跑旧日期不补**（`past_report_date`）：`--date` 补跑的报告日期早于此刻的交易日 ⇒ 整步不补。
 - 取数持 `http_gate.https_gate`（全进程出站串行）。
 
 放在哪：`alpha_hive_daily_report._save_output_files` 里，ML 报告之后、生成 index.html 之前（评分早已算完；
@@ -78,7 +80,7 @@ FETCH_RETRIES = 1
 #: canary 最多试几只 CBOE 票（前一只的 CBOE 取不到 / 陈旧才试下一只）。
 CANARY_CANDIDATES = 2
 
-REASONS = ("ok", "nasdaq_blocked", "budget_exhausted", "skipped_late", "no_canary", "canary_mismatch",
+REASONS = ("ok", "nasdaq_blocked", "budget_exhausted", "skipped_late", "past_report_date", "no_canary", "canary_mismatch",
            "canary_failed", "fetch_failed", "bad_payload", "truncated", "unparsed_rows", "stale_vintage",
            "no_call_oi", "exception")
 
@@ -223,10 +225,11 @@ def canary_compare(cboe_options: List[dict], nasdaq_options: List[dict], base: d
     return {"ok": ok, "n": n, "missing": missing, "differ": differ}
 
 
-def fetch_one(ticker: str, *, session: str, window_days: int,
-              get_json: Callable[[str], dict]) -> Tuple[Optional[dict], str, List[dict]]:
+def fetch_one(ticker: str, *, session: str, window_days: int, get_json: Callable[[str], dict],
+              out_of_time: Callable[[], bool] = lambda: False) -> Tuple[Optional[dict], str, List[dict]]:
     """单只票：`(结果, "ok", 合约)` 或 `(None, 原因, 合约)`。`NasdaqBlocked` 往上抛（调用方整步停）。
-    节流由 `get_json` 负责（`backfill` 传进来的那个每次请求前都按 `PACE_S` 隔开）。"""
+    节流由 `get_json` 负责（`backfill` 传进来的那个每次请求前都按 `PACE_S` 隔开）。
+    `out_of_time()` 为真时不再重试、不再补取 `/info`——一只票最多越过预算一个请求（≤ `REQUEST_TIMEOUT_S`）。"""
     import cboe_options as CO
     base = date.fromisoformat(session)
     url = CHAIN_URL.format(sym=nasdaq_symbol(ticker), start=base + timedelta(days=1),
@@ -239,7 +242,7 @@ def fetch_one(ticker: str, *, session: str, window_days: int,
         except NasdaqBlocked:
             raise
         except Exception as exc:  # noqa: BLE001
-            if attempt < FETCH_RETRIES:
+            if attempt < FETCH_RETRIES and not out_of_time():
                 _log.info("[%s] Nasdaq 取链失败 %s，重试一次", ticker, type(exc).__name__)
                 continue
             _log.warning("[%s] Nasdaq 补算 P/C：取链失败 %s: %s", ticker, type(exc).__name__, exc)
@@ -254,7 +257,7 @@ def fetch_one(ticker: str, *, session: str, window_days: int,
         _log.warning("[%s] Nasdaq 补算 P/C：%d 行解析不出合约符号，整只不算", ticker, info["unparsed"])
         return None, "unparsed_rows", opts
     as_of = info["as_of"]
-    if as_of is None:
+    if as_of is None and not out_of_time():
         try:
             prim = ((get_json(INFO_URL.format(sym=nasdaq_symbol(ticker))) or {}).get("data") or {}).get(
                 "primaryData") or {}
@@ -283,10 +286,12 @@ def backfill(swarm: Dict, *, scan_started_at: Optional[float], now_wall: Optiona
              get_json: Optional[Callable[[str], dict]] = None,
              cboe_payload: Optional[Callable[[str], Optional[dict]]] = None,
              clock: Callable[[], float] = time.monotonic, sleep: Callable[[float], None] = time.sleep,
-             now_et: Optional[datetime] = None) -> Optional[Dict]:
+             now_et: Optional[datetime] = None, report_date: Optional[str] = None) -> Optional[Dict]:
     """就地补 `swarm[票]["agent_details"]["OracleBeeEcho"]["details"]`：只动 `chain_source != "cboe"` 且值为 None 的票。
 
     成功 ⇒ `pc_near_unfiltered` = 结果（`source: "nasdaq"`）；没补上 ⇒ 写 `pc_near_unfiltered_reason`（页面据此写原因）。
+    `report_date`：这份报告的日期（`--date` 补跑时是那一天）。它早于此刻的交易日 ⇒ 整步不补（`past_report_date`）：
+    Nasdaq 只给此刻的数据，拿来补旧日期的报告就是把今天的 OI 记到那天头上。
     返回计数（同 `stats()`）。永不抛。"""
     global _stats
     st = {"targets": 0, "attempted": 0, "ok": 0, "as_of_unknown": 0, "budget_s": BUDGET_S, "elapsed_s": 0.0,
@@ -328,6 +333,12 @@ def backfill(swarm: Dict, *, scan_started_at: Optional[float], now_wall: Optiona
 
         import cboe_options as CO
         session = CO.session_date_at(now_et or datetime.now(ET))
+        if report_date is not None and report_date < session:
+            _log.warning("Nasdaq 补算 P/C 整步跳过：报告日期 %s 早于此刻的交易日 %s（补跑旧日期），%d 只没补",
+                         report_date, session, len(targets))
+            for _t, det in targets:
+                _mark(det, "past_report_date")
+            return stats()
         window = CO.PC_NEAR_WINDOW_DAYS
         get_json = get_json or http_get_json
         cboe_payload = cboe_payload or (lambda t: CO._fetch_cboe_payload(t, 15))
@@ -343,6 +354,9 @@ def backfill(swarm: Dict, *, scan_started_at: Optional[float], now_wall: Optiona
         t0 = clock()
         deadline = t0 + BUDGET_S
 
+        def _late():
+            return clock() > deadline
+
         # ── canary ──
         verdict = None
         for ct in canary_pool[:CANARY_CANDIDATES]:
@@ -350,7 +364,8 @@ def backfill(swarm: Dict, *, scan_started_at: Optional[float], now_wall: Optiona
             if not p or CO._payload_vintage_date(p) != session:
                 continue
             try:
-                _res, why, opts = fetch_one(ct, session=session, window_days=window, get_json=_get)
+                _res, why, opts = fetch_one(ct, session=session, window_days=window, get_json=_get,
+                                            out_of_time=_late)
             except NasdaqBlocked:
                 verdict = "nasdaq_blocked"
                 st["canary"] = {"ticker": ct, "ok": False, "why": "nasdaq_blocked"}
@@ -360,7 +375,7 @@ def backfill(swarm: Dict, *, scan_started_at: Optional[float], now_wall: Optiona
                 st["canary"] = {"ticker": ct, "ok": False, "why": why}
                 break
             cmp_ = canary_compare(p.get("options") or [], opts, date.fromisoformat(session), window)
-            st["canary"] = {"ticker": ct, **cmp_}
+            st["canary"] = {"ticker": ct, **cmp_, "why": why}   # why：canary 自己那只算没算出来（不影响判定）
             if not cmp_["ok"]:
                 verdict = "canary_mismatch"
                 _log.warning("Nasdaq 补算 P/C：canary %s 与 CBOE 不一致（CBOE 有 OI %d 个，Nasdaq 缺 %d、不同 %d），整步不写",
@@ -388,7 +403,8 @@ def backfill(swarm: Dict, *, scan_started_at: Optional[float], now_wall: Optiona
                 continue
             st["attempted"] += 1
             try:
-                res, why, _opts = fetch_one(t, session=session, window_days=window, get_json=_get)
+                res, why, _opts = fetch_one(t, session=session, window_days=window, get_json=_get,
+                                            out_of_time=_late)
             except NasdaqBlocked as exc:
                 _log.warning("Nasdaq 补算 P/C：%s 被拒（%s），整步停（不重试）", t, exc)
                 stop = "nasdaq_blocked"

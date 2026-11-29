@@ -94,10 +94,11 @@ def _cboe(vintage=SESSION, root="AAPL", **kw):
     return lambda t: {"last_trade_time": f"{vintage}T16:00:00", "options": _cboe_options(root, **kw)}
 
 
-def _run(swarm, net, *, cboe=None, clock=None, started=None, now_wall=1_000_000.0, sleeps=None):
+def _run(swarm, net, *, cboe=None, clock=None, started=None, now_wall=1_000_000.0, sleeps=None, report_date=SESSION):
     return PN.backfill(swarm, scan_started_at=started, now_wall=now_wall, get_json=net,
                        cboe_payload=cboe or _cboe(), clock=clock or (lambda: 0.0),
-                       sleep=(sleeps.append if sleeps is not None else (lambda s: None)), now_et=NOW_ET)
+                       sleep=(sleeps.append if sleeps is not None else (lambda s: None)), now_et=NOW_ET,
+                       report_date=report_date)
 
 
 @pytest.fixture(autouse=True)
@@ -173,7 +174,7 @@ class TestBackfill:
         assert "pc_near_unfiltered" not in _det(swarm, "OLD"), "819 之前的记录不碰"
         assert "fromdate=2026-11-26&todate=2027-01-09" in net.urls[1]
         assert (st["targets"], st["attempted"], st["ok"], st["requests"]) == (2, 2, 2, 3)
-        assert st["canary"] == {"ticker": "AAPL", "ok": True, "n": 12, "missing": 0, "differ": 0}
+        assert st["canary"] == {"ticker": "AAPL", "ok": True, "n": 12, "missing": 0, "differ": 0, "why": "ok"}
         assert sleeps == [PN.PACE_S, PN.PACE_S], "请求之间按 PACE_S 隔开，第一个不等"
 
     def test_canary_mismatch_writes_nothing(self):
@@ -284,6 +285,34 @@ class TestBackfill:
         _run(swarm2, FakeNet({"AAPL": _payload("AAPL"), "A": _payload("A")}), started=1_000_000.0 - 100)
         assert _det(swarm2, "A")["pc_near_unfiltered"] is not None
 
+    def test_past_report_date_is_not_filled_with_todays_data(self):
+        """`--date` 补跑旧日期：Nasdaq 只给此刻的数据 ⇒ 一个请求都不发。报告日期 ≥ 此刻交易日（周末、PT 晚间）照补。"""
+        swarm = _base_swarm(A=_rec(pc=None))
+        net = FakeNet({"AAPL": _payload("AAPL"), "A": _payload("A")})
+        st = _run(swarm, net, report_date="2026-11-24")
+        assert _det(swarm, "A")["pc_near_unfiltered_reason"] == "past_report_date" and net.urls == []
+        assert st["reasons"] == {"past_report_date": 1}
+        for rd in ("2026-11-26", None):
+            swarm = _base_swarm(A=_rec(pc=None))
+            _run(swarm, FakeNet({"AAPL": _payload("AAPL"), "A": _payload("A")}), report_date=rd)
+            assert _det(swarm, "A")["pc_near_unfiltered"] is not None, rd
+
+    def test_past_the_deadline_no_retry_and_no_info_request(self):
+        """过了预算线：失败不再重试、`AS OF` 为空也不再补取 /info（照算、交易日记未知）——一只票最多越线一个请求。"""
+        info = {"A": {"data": {"primaryData": {"lastTradeTimestamp": "Nov 25, 2026"}}}}
+        on_time = FakeNet({"A": _payload("A", as_of="AS OF ")}, info=info)
+        res, why, _ = PN.fetch_one("A", session=SESSION, window_days=45, get_json=on_time, out_of_time=lambda: False)
+        assert (why, res["as_of"], sum("/info?" in u for u in on_time.urls)) == ("ok", SESSION, 1)
+
+        late = FakeNet({"A": _payload("A", as_of="AS OF ")}, info=info)
+        res, why, _ = PN.fetch_one("A", session=SESSION, window_days=45, get_json=late, out_of_time=lambda: True)
+        assert (why, res["as_of"], sum("/info?" in u for u in late.urls)) == ("ok", None, 0)
+
+        failing = FakeNet({"B": OSError("EOF")})
+        assert PN.fetch_one("B", session=SESSION, window_days=45, get_json=failing,
+                            out_of_time=lambda: True)[1] == "fetch_failed"
+        assert len(failing.urls) == 1, "过线后不重试"
+
     def test_never_raises(self, monkeypatch):
         swarm = _base_swarm(A=_rec(pc=None))
         monkeypatch.setattr(PN, "canary_compare", lambda *a, **k: 1 / 0)
@@ -342,7 +371,8 @@ class TestContracts:
         sr.write_text(json.dumps({"A": _rec(pc=None)}), encoding="utf-8")
         fake = type("F", (), {"report_dir": tmp_path, "date_str": "2026-11-25", "_scan_started_at": None})()
 
-        def _bf(data, scan_started_at):
+        def _bf(data, scan_started_at, report_date):
+            assert report_date == "2026-11-25", "报告日期要传进去（补跑旧日期靠它挡）"
             _det(data, "A")["pc_near_unfiltered"] = {"ratio": 0.5}
             return {"targets": 1}
         monkeypatch.setattr(PN, "backfill", _bf)
