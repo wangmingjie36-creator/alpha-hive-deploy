@@ -398,6 +398,33 @@ class TestPathSourceNote:
         assert "${pathSourceNote(lp)}" in js and "CBOE 延迟" not in js
 
 
+class TestIntradayPageSource:
+    """「盘中」页页头的来源说明：从快照原样的来源标签推，和服务端同一套映射；页面文字不写死 CBOE。"""
+
+    LABELS = ["cboe_close", "cboe_intraday", cboe_options.STALE_INTRADAY_SOURCE, Y.SOURCE, "demo", "caller",
+              "unavailable", "", None]
+
+    def test_the_page_maps_every_label_like_the_server_does(self):
+        node = shutil.which("node")
+        assert node, "需要 node 来真跑盘中页的来源映射；本机 / CI 都应有 node"
+        lib = REPO / "alphabot" / "static" / "lib.js"
+        assert "export function snapshotSourcePoints" in lib.read_text(encoding="utf-8")       # 让选测登记表看得见
+        snaps = [{"ts": f"{DAY}T10:{i:02d}:00-05:00", "underlying_price_source": v} for i, v in enumerate(self.LABELS)]
+        script = (f"import {{ snapshotSourcePoints }} from {json.dumps(lib.as_uri())};\n"
+                  f"console.log(JSON.stringify(snapshotSourcePoints({json.dumps(snaps)})));")
+        r = subprocess.run([node, "--input-type=module", "-e", script], capture_output=True, text=True, timeout=60)
+        assert r.returncode == 0, r.stderr[:600]
+        got = json.loads(r.stdout.strip().splitlines()[-1])
+        assert [p["t"] for p in got] == [f"10:{i:02d}" for i in range(len(self.LABELS))]
+        assert [p["source"] for p in got] == [PI.chain_source(v) for v in self.LABELS]
+        assert [p.get("stale_file", False) for p in got] == [v == PI.STALE_FILE_SOURCE for v in self.LABELS]
+        assert all("source" in p for p in got), "少了键，页面会误判成服务是旧版本"
+
+    def test_the_page_uses_it_and_no_longer_hardcodes_cboe(self):
+        js = (REPO / "alphabot" / "static" / "pages" / "intraday.js").read_text(encoding="utf-8")
+        assert "pathSourceNote(snapshotSourcePoints(snaps))" in js and "CBOE" not in js
+
+
 class TestDemoAndRoute:
     def test_demo_minutes_are_well_formed(self):
         from alphabot import synthetic as syn

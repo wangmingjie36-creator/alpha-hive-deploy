@@ -1,5 +1,6 @@
 // 盘中：关注列表定时快照 → 水平走势、GEX 热力图、回看、路由变动。只看单日（跨日拼接 = 历史路由叠其后价格）。
-import { api, h, helpLink, num, usdShort, seg, table, panel, pref, setPref, ROUTE_SHORT, fill } from "../lib.js";
+import { api, h, helpLink, num, usdShort, seg, table, panel, pref, setPref, ROUTE_SHORT, fill, pathSourceNote,
+  snapshotSourcePoints } from "../lib.js";
 import { lines, gammaTrace, strikeBars, release, C } from "../charts.js";
 import { state, refreshMeta } from "../app.js";
 import { sidebar, tLabel } from "./ticker.js";
@@ -26,7 +27,8 @@ export async function renderIntraday(root, t, alive) {
     const snaps = d.snapshots || [];
     const head = h("div", { class: "page-head" },
       h("div", {}, h("h1", {}, `${tLabel(t)} 盘中`, h("span", { class: "sub" }, `${d.date} · ${snaps.length} 张快照`)),
-        h("p", { class: "lede" }, "关注列表里的标的在交易时段内定时拍照（只存聚合数值，不存原始链）。OI 在盘中不变，水平的移动来自现价与 IV 的变化；成交量口径随成交累积。 ", helpLink("intraday"))),
+        h("p", { class: "lede" }, "关注列表里的标的在交易时段内定时拍照（只存聚合数值，不存原始链）。OI 在盘中不变，水平的移动来自现价与 IV 的变化；成交量口径随成交累积。 ", helpLink("intraday")),
+        snaps.length ? h("p", { class: "note" }, pathSourceNote(snapshotSourcePoints(snaps))) : null),
       h("div", { class: "controls" },
         (dates.dates || []).length > 1 ? h("select", { class: "sel", "aria-label": "日期", onchange: (e) => { date = e.target.value; draw(); } },
           dates.dates.map((x) => h("option", { value: x, selected: x === date }, x))) : null,
@@ -136,9 +138,9 @@ function activityNotes(hm) {
   if (hm.signed !== false) return null;
   const labels = hm.activity_reason_labels || {};
   const items = [
-    "只是活跃度：分不出买卖方向、分不出开仓还是平仓（CBOE 延迟快照没有这些信息），价差 / 跨式的每条腿都算——不是 GEXBot 的 State / Orderflow，不能据此推断做市商仓位朝哪边。",
+    "只是活跃度：分不出买卖方向、分不出开仓还是平仓（延迟行情快照没有这些信息），价差 / 跨式的每条腿都算——不是 GEXBot 的 State / Orderflow，不能据此推断做市商仓位朝哪边。",
     "逐个合约先减成交量、再乘这一拍的 gamma，所以现价移动造成的 gamma 变化不会混进来；gamma 加权会让临近到期的平值合约压过其余行权价，「活跃度（张）」是不加权的对照。",
-    "CBOE 数据约延迟 15 分钟；两拍之间的成交只看得到总量。只展示，未经前向检验。",
+    "行情约延迟 15 分钟；两拍之间的成交只看得到总量。只展示，未经前向检验。",
   ];
   const by = {};
   for (const m of hm.activity_missing || []) (by[m.reason] = by[m.reason] || []).push(hm.times?.[m.index] ?? m.index);

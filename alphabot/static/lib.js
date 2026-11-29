@@ -142,8 +142,18 @@ export const SOURCE_LABEL = {
   demo: "演示数据",
 };
 
-// 分钟图水平路径下的来源说明。点上的 source / stale_file 由服务端 price_intraday.level_path 给；
-// 没记的照说没记，不默认写成 CBOE
+// 盘中快照 → pathSourceNote 要的点（「盘中」页用）。映射与服务端 price_intraday.chain_source / STALE_FILE_SOURCE 同一套
+// （测试逐个取值对照）。快照原样带着 underlying_price_source，所以这页不依赖服务进程是不是新版本
+export function snapshotSourcePoints(snaps) {
+  return snaps.map((s) => {
+    const raw = String(s.underlying_price_source || "");
+    const source = raw === "demo" ? "demo" : ["cboe", "yfinance"].find((n) => raw.startsWith(`${n}_`)) || null;
+    return { t: String(s.ts || "").slice(11, 16), source, ...(raw === "cboe_stale_intraday" ? { stale_file: true } : {}) };
+  });
+}
+
+// 期权链来源说明（分钟图水平路径下、「盘中」页页头）。分钟图的点由服务端 price_intraday.level_path 给，
+// 「盘中」页的点由上面 snapshotSourcePoints 给。没记的照说没记，不默认写成 CBOE
 export function pathSourceNote(points) {
   // 一个点都没有 source 这个键 ⇒ 服务进程比页面旧（代码快进后没重启），不是快照没记。按键判、不按值判
   if (!points.some((p) => "source" in p)) return "Alpha Bot 服务还是旧版本，重启后这里会写期权链来源。";
