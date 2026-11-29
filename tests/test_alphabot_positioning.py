@@ -215,6 +215,21 @@ class TestDeepPage:
         assert "（含）到 ${d.date}（不含）之间的" in body and "个工作日" in body and "要到下一次扫描才看得到" in body
         assert not [w for w in BANNED if w in body] and "style=" not in js
 
+    def test_trade_side_link_is_only_a_link(self):
+        # v0.45.832：扫描数据没有买卖方向 ⇒ 大额成交下面放一个去 Market Chameleon 逐笔成交页的外链。
+        # 对方条款禁止自动抓取 ⇒ 只许在页面上当链接，服务端任何 Python 都不许碰这个站（谁加了取数，这里红）
+        js = (REPO / "alphabot" / "static" / "pages" / "deep.js").read_text(encoding="utf-8")
+        body = js.split("function positioning(d) {")[1].split("\nfunction ")[0]
+        assert "note(bg.caveat),\n    mcLink(d.ticker)," in body, "链接紧跟在「看不到买卖方向」的限制说明后面"
+        link = js.split("function mcLink(ticker) {")[1].split("\n}\n")[0]
+        assert 'target: "_blank", rel: "noopener noreferrer"' in link and "encodeURIComponent(t)" in js
+        assert "Alpha Bot 不取它的数据" in link and "分不出开仓还是平仓" in link and "Mid 判不了" in link
+        assert not [w for w in BANNED if w in link], "主动买卖 ≠ 观点，链接说明里也不许出现看涨 / 看跌一类的词"
+        py = [p for p in (REPO / "alphabot").rglob("*.py") if "marketchameleon" in p.read_text(encoding="utf-8").lower()]
+        assert py == [], f"Market Chameleon 只许做页面外链，不许服务端取数：{py}"
+        help_js = (REPO / "alphabot" / "static" / "pages" / "help.js").read_text(encoding="utf-8")
+        assert "Market Chameleon" in help_js and "不取、不存它的数据" in help_js
+
     def test_service_passes_the_previous_scan_of_the_same_ticker(self, tmp_path):
         import json
         from alphabot.service import AlphaBotService
