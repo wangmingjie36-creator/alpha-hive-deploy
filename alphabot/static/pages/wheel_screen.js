@@ -41,16 +41,23 @@ function rungCell(r, k) {
     ...flags);
 }
 
-function chainDetail(c) {
+// 选不出合约时卡片上那句话（不带报价来源，来源在 chainDetail 里统一接在后面）
+function chainFailText(c) {
+  if (c.reason === "no_rv" && c.replay_needs_prices) return "选合约要用实际波动率（IV ÷ RV 门槛与综合分）：先点「取行情统计」取日线。";
+  if (c.reason === "no_rv" && c.rv_detail === "closes_lag")
+    return `算不了实际波动率：日线最后一根是 ${c.rv_end || "—"}，应为 ${c.rv_expected || "—"}（缓存是那一场收盘前取的，或数据源还没给出）。不把窗口往前挪一天顶替——稍后重新「取行情统计」。`;
+  return `取链 / 选合约：${c.reason}${c.detail ? `（${c.detail}）` : ""}`
+    + (c.accept_price ? `；接货价 ${num(c.accept_price, 2)}（${c.accept_price_source === "user" ? "你给的" : "占位"}）` : "");
+}
+
+export function chainDetail(c) {
   if (!c) return null;
-  if (!c.ok && c.reason === "no_rv" && c.replay_needs_prices) return h("div", { class: "small muted" }, "选合约要用实际波动率（IV ÷ RV 门槛与综合分）：先点「取行情统计」取日线。");
-  if (!c.ok && c.reason === "no_rv" && c.rv_detail === "closes_lag") return h("div", { class: "small muted" },
-    `算不了实际波动率：日线最后一根是 ${c.rv_end || "—"}，应为 ${c.rv_expected || "—"}（缓存是那一场收盘前取的，或数据源还没给出）。不把窗口往前挪一天顶替——稍后重新「取行情统计」。`);
-  // 报价来源（CBOE / Yahoo 备用源）选没选出都要写：手工记账抄这张卡的价之前得知道它从哪来
+  // 报价来源（CBOE / Yahoo 备用源）取到链就写，选没选出合约都写：手工记账抄这张卡的价之前得知道它从哪来
   const src = c.price_source ? `报价来源：${SOURCE_LABEL[c.price_source] || c.price_source}` : null;
-  if (!c.ok) return h("div", { class: "small muted" }, `取链 / 选合约：${c.reason}${c.detail ? `（${c.detail}）` : ""}`
-    + (c.accept_price ? `；接货价 ${num(c.accept_price, 2)}（${c.accept_price_source === "user" ? "你给的" : "占位"}）` : "")
-    + (src ? `；${src}` : ""));
+  if (!c.ok) {
+    const text = chainFailText(c);
+    return h("div", { class: "small muted" }, text + (src ? `${text.endsWith("。") ? "" : "；"}${src}` : ""));
+  }
   const rp = c.replay;
   return h("div", { class: "sd-live" },
     h("div", { class: "sd-k" }, `按接货价 ${num(c.accept_price, 2)}（${c.accept_price_source === "user" ? "你给的" : "占位：现价打折"}，离现价 ${sPct(c.distance_pct)}）选出：`),

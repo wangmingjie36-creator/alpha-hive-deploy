@@ -147,7 +147,7 @@ class TestWatchFollowsTheActualSource:
         assert s.watch("NEE")["active"] is False
         clock.t += 2
         assert s.watch("NEE")["active"] is True, "没人再取链：过期后放一张去探"
-        assert S.YF_WATCH_HOLD_SEC >= S.DEFAULT_INTERVAL_MIN * 60, "探得比常规轮询更密就是在给 Yahoo 加压"
+        assert S.YF_WATCH_HOLD_SEC >= S.DEFAULT_INTERVAL_MIN * 60, "探得比缺省轮询间隔更密就是在给 Yahoo 加压"
 
     def test_an_unlisted_ticker_with_a_stale_file_is_still_watched(self, tmp_path, cboe):
         # 名单外的票陈旧时不走 Yahoo，逐分钟拍不添 Yahoo 请求
