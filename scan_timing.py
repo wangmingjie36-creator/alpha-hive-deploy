@@ -135,7 +135,12 @@ def counters() -> Dict[str, Optional[dict]]:
                                       "options_paper": None,
                                       "event_rows": None, "yf_daily": None,
                                       "price_nonfinite": None, "macro_context": None,
-                                      "shared_quotes": None}
+                                      "shared_quotes": None, "pc_near_nasdaq": None}
+    try:
+        import pc_near_nasdaq   # v0.45.823：不过滤 P/C 的 Nasdaq 补算（待补 / 补上 / canary / 各原因）；本进程没跑过 ⇒ None
+        out["pc_near_nasdaq"] = pc_near_nasdaq.stats()
+    except Exception as e:  # noqa: BLE001 - 观测代码不得影响主流程
+        _log.debug("pc_near_nasdaq stats 不可得: %s", e)
     try:
         import yf_gate
         out["yfinance"] = yf_gate.stats() if yf_gate.is_installed() else None

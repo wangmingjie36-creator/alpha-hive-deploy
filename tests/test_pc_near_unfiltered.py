@@ -133,7 +133,8 @@ class TestDisplayOnly:
         变红的变异：哪只蜂 / 蒸馏 / 归档把它接进了评分或存档。"""
         pat = re.compile(r"\bpc_near_unfiltered\b|\bfetch_cboe_pc_near_unfiltered\b")
         users = {rel for rel, p in _prod_py() if pat.search(p.read_text(encoding="utf-8"))}
-        assert users == {"cboe_options.py", "options_analyzer.py", "dashboard_renderer.py"}, users
+        # pc_near_nasdaq（v0.45.823）：扫描末尾、评分之后给非 CBOE 链的票补算，只写展示键
+        assert users == {"cboe_options.py", "options_analyzer.py", "dashboard_renderer.py", "pc_near_nasdaq.py"}, users
 
     def test_scoring_inputs_unchanged(self):
         """评分仍只读 `put_call_ratio`，计算函数没被换成新口径。"""

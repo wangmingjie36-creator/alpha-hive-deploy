@@ -549,6 +549,7 @@ class AlphaHiveDailyReporter:
         targets = focus_tickers or list(WATCHLIST.keys())[:10]
         _log.info("标的：%s", " ".join(targets))
         start_time = time.time()
+        self._scan_started_at = start_time   # v0.45.823：Nasdaq 补算 P/C 的时间闸用（pc_near_nasdaq）
 
         board = PheromoneBoard(memory_store=self.memory_store, session_id=self._session_id)
         retriever = self.vector_memory if (self.vector_memory and self.vector_memory.enabled) else None
@@ -2405,6 +2406,10 @@ class AlphaHiveDailyReporter:
         except (OSError, ValueError, KeyError, TypeError) as e:
             _log.warning("ML 报告批量生成出错: %s", e)
 
+        # v0.45.823：不过滤近端 P/C 的 Nasdaq 补算（只展示）。评分早已算完；必须在生成 index.html（读
+        # .swarm_results 文件）之前。理由与护栏见 pc_near_nasdaq 模块说明。
+        self._backfill_pc_near_nasdaq()
+
         # GitHub Pages 仪表板
         try:
             html = self._generate_index_html(report)
@@ -2436,6 +2441,22 @@ class AlphaHiveDailyReporter:
             _log.info("rss.xml 已更新")
         except (OSError, ValueError) as e:
             _log.warning("rss.xml 生成失败: %s", e)
+
+    def _backfill_pc_near_nasdaq(self) -> None:
+        """读本轮 `.swarm_results_<日>.json` → `pc_near_nasdaq.backfill` 就地补 → 有待补的票就原子写回。永不抛。"""
+        sr_path = self.report_dir / f".swarm_results_{self.date_str}.json"
+        try:
+            if not sr_path.exists():
+                return
+            with open(sr_path, encoding="utf-8") as _f:
+                _data = json.load(_f)
+            import pc_near_nasdaq
+            _st = pc_near_nasdaq.backfill(_data, scan_started_at=getattr(self, "_scan_started_at", None))
+            if _st and _st.get("targets"):
+                from hive_logger import atomic_json_write
+                atomic_json_write(sr_path, _data)
+        except Exception as e:  # noqa: BLE001 - 展示量的补算失败绝不能拖垮报告与部署
+            _log.warning("Nasdaq 补算不过滤 P/C 失败（不影响报告）: %s: %s", type(e).__name__, e)
 
     def save_report(self, report: Dict) -> str:
         """保存报告到文件（MD / JSON / X线程 / index.html GitHub Pages）"""

@@ -111,6 +111,7 @@ SITE_ARTIFACTS: dict = {
     'alpha_hive_daily_report.py::AlphaHiveDailyReporter._fallback_dashboard_data': ('dashboard-data.json',),
     'alpha_hive_daily_report.py::AlphaHiveDailyReporter._generate_ml_reports._gen_one': ('analysis-{T}-ml-{date}.json',),
     'alpha_hive_daily_report.py::AlphaHiveDailyReporter._generate_synthetic_swarm_results': ('.swarm_results_*.json',),
+    'alpha_hive_daily_report.py::AlphaHiveDailyReporter._backfill_pc_near_nasdaq': ('.swarm_results_*.json',),
     'alpha_hive_daily_report.py::AlphaHiveDailyReporter._post_scan_enrichment': ('.swarm_results_*.json',),
     'alpha_hive_daily_report.py::AlphaHiveDailyReporter._save_output_files': ('alpha-hive-daily-*.md (+thread txt/index.html/rss.xml)',),
     'alpha_hive_daily_report.py::AlphaHiveDailyReporter.run_swarm_scan._analyze_and_save': ('.checkpoint_<session>_<date>.json',),
