@@ -492,17 +492,29 @@ def explain_alphabot_appends(root: str, changes: dict[str, list[str]], before: d
 # 那一刻的 `time.time()` 早至多一个 tick，见 `mtime_lag`。按点比对会把 call 开头的写入标成 setup（CI 上两条测试因此恒红）。
 
 
-def mtime_lag() -> float:
+# Linux uapi `<linux/time.h>` 里 CLOCK_REALTIME_COARSE 的编号。CPython 的 `time` 模块**不导出**这个常量（typeshed 的
+# time.pyi 也没有）⇒ v0.45.507 的 `getattr(time, "CLOCK_REALTIME_COARSE", None)` 在 Linux 上恒为 None、mtime_lag 恒为 0，
+# 前提测试只在内核恰好给了细粒度时间戳时才绿（11-28 clockshift 基线红过一次：早 0.493 ms > 0）。v0.45.826 起在 Linux 上按编号取。
+_LINUX_CLOCK_REALTIME_COARSE = 5
+
+
+def mtime_lag(time_mod=None, platform: str | None = None) -> float:
     """文件 mtime 最多比写入那一刻的 `time.time()` 早多少秒（v0.45.507）。
 
     Linux 内核给 inode 盖时间戳用的是**粗粒度时钟**（`current_time()` → `ktime_get_coarse_real_ts64`，每个 tick 才前进
     一次），`time.time()` 却是细粒度的：pytest 记下 call 开始后紧接着的写入，mtime 会落回 setup 里。上界是那只粗时钟的
     分辨率；取**两倍**——虚拟机上 tick 会被推迟，宁可多列一段（措辞照实说分不开）也不要标错。这只钟不存在的平台
     （macOS / APFS：实测 mtime 从不早于写前读的 `time.time()`）取 0。只管内核时钟，不管文件系统自身的时间戳粒度
-    （HFS+ / FAT 那种秒级盘不在本闸要管的范围里）。前提由 `TestTimelineLocate::test_mtime_lag_bounds_this_machine` 实测。"""
+    （HFS+ / FAT 那种秒级盘不在本闸要管的范围里）。前提由 `TestTimelineLocate::test_mtime_lag_bounds_this_machine` 实测。
+
+    `time_mod` / `platform` 只给测试换（缺省本机 `time` 与 `sys.platform`）。"""
+    import sys as _sys
     import time as _time
-    clk = getattr(_time, "CLOCK_REALTIME_COARSE", None)
-    return 2 * _time.clock_getres(clk) if clk is not None else 0.0
+    tm = time_mod or _time
+    clk = getattr(tm, "CLOCK_REALTIME_COARSE", None)
+    if clk is None and (platform or _sys.platform).startswith("linux"):
+        clk = _LINUX_CLOCK_REALTIME_COARSE
+    return 2 * tm.clock_getres(clk) if clk is not None else 0.0
 
 
 def _regions(timeline: list, session_start: float | None) -> list:

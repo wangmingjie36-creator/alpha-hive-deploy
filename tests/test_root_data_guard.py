@@ -946,6 +946,19 @@ class TestTimelineLocate:
             worst = max(worst, before - os.stat(probe).st_mtime_ns / 1e9)
         assert worst <= lag + 1e-6, f"mtime 比写前的 time.time() 早了 {worst * 1000:.3f} ms，超出 mtime_lag()={lag * 1000:.3f} ms"
 
+    def test_mtime_lag_nonzero_on_linux_even_without_the_python_constant(self):
+        """CPython 不导出 `CLOCK_REALTIME_COARSE`：Linux 上要按 uapi 编号取，不能落到「这只钟不存在 ⇒ 0」（v0.45.826）。
+        变红的变异：删掉按编号取那一支（回到 507 的写法：Linux 上恒 0，11-28 CI 基线红过）。"""
+        class _NoCoarse:          # 与 CPython 一样不带这个常量
+            @staticmethod
+            def clock_getres(clk):
+                assert clk == 5, clk
+                return 0.004
+        assert g.mtime_lag(_NoCoarse, "linux") == pytest.approx(0.008)
+        assert g.mtime_lag(_NoCoarse, "darwin") == 0.0, "macOS / APFS 实测不滞后，取 0"
+        if sys.platform.startswith("linux"):
+            assert g.mtime_lag() > 0, "本机就是 Linux：粗时钟分辨率取不到"
+
     def test_change_mtime_reads_file_signature_and_stats_dirs(self, tmp_path):
         (tmp_path / "d").mkdir()
         assert g.change_mtime(str(tmp_path), "f", "3:1500000000000000000") == 1.5e9

@@ -131,6 +131,10 @@ class TestCoverageHorizon:
     变红时的动作不是改测试阈值，而是去官方站点抄新日程。
     """
 
+    # 拨钟审计摘掉本条（摘要里列出）：它比的是「官方此刻发布到哪天」这一外部真实状态，harness 拨不动 BLS / BEA / Fed 的发布进度，
+    # 拨 +400 天恒红、什么也不说明，却让 clockshift.yml 每轮都红、淹没真炸弹（v0.45.826）。到期告警本身归 tests.yml 真实钟负责，
+    # 阈值未动。代价：拨钟 +7 / +45 不再提前预报这一条。
+    @pytest.mark.external_clock
     def test_no_table_falls_below_its_horizon_threshold(self):
         """任何一张表的覆盖地平线掉到阈值以下就变红（逐表判，不看总和）"""
         from economic_calendar import get_calendar_health

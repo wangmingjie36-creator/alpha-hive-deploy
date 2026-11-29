@@ -9,7 +9,9 @@
 """
 from __future__ import annotations
 
+from datetime import datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -19,6 +21,7 @@ from alphabot.service import AlphaBotService
 from tests.test_alphabot_wheel import STATIC, _state
 
 PUT, CALL = "AAA270115P00090000", "BBB270115C00055000"
+NOW_ET = datetime(2026, 12, 3, 11, 0, tzinfo=ZoneInfo("America/New_York"))
 
 
 def _q(available=True, quotes=None, px=None, **extra):
@@ -137,6 +140,9 @@ class _Fn:
 
 def _svc(monkeypatch, fn=None, clock=None, **kw):
     monkeypatch.setattr(W, "load_state", lambda: _st())
+    # 钉住服务读的「现在」（`now_fn` → 判 today、判腿是否已过到期日）：夹具的腿 2027-01-15 到期，用真实钟时
+    # 拨钟 +400 天就被判成 expired_unsettled、净值不给（v0.45.826）。钉在夹具报价日 2026-12-03（周四）盘中。
+    kw.setdefault("now_fn", lambda: NOW_ET)
     return AlphaBotService(bars_fn=lambda t: {"available": False, "bars": []}, clock=clock or _Clock(), wheel_quote_fn=fn, **kw)
 
 
