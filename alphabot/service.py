@@ -47,6 +47,7 @@ from alphabot import straddle as SD
 from alphabot import strangle_compare as SC
 from alphabot import tail_hedge as TH
 from alphabot import volume_board as VB
+from alphabot import volume_profile as VP
 from alphabot import thesis_auto as TA
 from alphabot import wheel as WH
 from alphabot import wheel_prices as WP
@@ -61,6 +62,9 @@ LIVE_TTL_SEC = 60.0
 #: 盘中分钟线（v0.45.763）同一只票多久内不重取：盘中略短于页面的刷新间隔（开两个窗口也只发一次）；不在盘中时没有新线可取
 MINUTE_TTL_LIVE_SEC = 55.0
 MINUTE_TTL_IDLE_SEC = 1800.0
+#: 价格档成交分布（v0.45.835）里「今天」那一天的分钟线多久内不重取（过去的日子取到一次就定了）。分布看的是几天的累积，
+#: 盘中几分钟的新线挪不动它；盘中每次重取今天都是一个请求
+VPROFILE_TTL_TODAY_SEC = 300.0
 #: 「盯盘」（v0.45.764）：开着盘中图的那一只票每隔这么久拍一张快照（其余关注票仍按 `interval_min`）。
 #: CBOE 延迟行情约每分钟更新一次（2026-11-11 从 NVDA / TSLA 各 21 张快照的落后幅度推断），更密拿到的多是同一份
 WATCH_INTERVAL_SEC = 60.0
@@ -339,7 +343,7 @@ class AlphaBotService:
                  completed_session_fn: Optional[Callable[[], Optional[str]]] = None, compare_root=None,
                  ohlc_fn=None, minute_fn=None, thesis_fetch_fn=None, thesis_config_path=None,
                  sector_holdings_fn=None, sector_quotes_fn=None, sector_etf_fn=None,
-                 flow_stock_fn=None, flow_etf_fn=None, hedge_quotes_fn=None, wheel_quote_fn=None):
+                 flow_stock_fn=None, flow_etf_fn=None, hedge_quotes_fn=None, wheel_quote_fn=None, vprofile_fn=None):
         self.fetch_fn = fetch_fn
         self.bars_fn = bars_fn or _default_bars
         # 价格页 K 线的开高低（v0.45.762）：`ohlc_fn(标的) -> ({日期: {open, high, low, close}}, {n, reason, …})`。
@@ -353,6 +357,12 @@ class AlphaBotService:
         self.minute_fn = minute_fn
         self._minute_default = minute_fn is None and bars_fn is None and not demo
         self._minute_cache: Dict[tuple, tuple] = {}
+        # 价格档成交分布（v0.45.835）：`vprofile_fn(标的, 起, 止) -> ({日期: 分钟线}, {reason, …})`（`[起, 止)`）。缺省接线规则同
+        # `minute_fn`（注入了日线而没给它 ⇒ 不取；演示 ⇒ 合成）。`{(标的, 日期): (取到的时刻, 原始分钟线)}`：过去的日子取到就定了，
+        # 今天按 `VPROFILE_TTL_TODAY_SEC` 重取；请求成功但那天没数据的也记一个空表（同一段里别的日子有数据 ⇒ 这天确实没有）
+        self.vprofile_fn = vprofile_fn
+        self._vprofile_default = vprofile_fn is None and bars_fn is None and not demo
+        self._vprofile_days: Dict[tuple, tuple] = {}
         # 深度页证伪条件的自动核对（v0.45.777）：`thesis_fetch_fn(份, 标的, 今天) -> (数据, {reason, …})`。缺省接线规则同 `ohlc_fn`
         # （注入了日线而没给它 ⇒ 不取，免得测试出网；演示 ⇒ 不核对）。`{份的键: (取到的时刻, 数据, meta)}`，成功留
         # `TA.RULES["cache_ttl_sec"]`、失败留 `fail_ttl_sec`（限流时按冷却剩余），免得每次开页都去撞。
@@ -473,6 +483,7 @@ class AlphaBotService:
                       "sector_quote_fetches": 0, "sector_cache_hits": 0, "sector_failures": 0,
                       "sector_holdings_fetches": 0, "sector_etf_fetches": 0, "sector_etf_gaps": 0, "sector_quote_fallbacks": 0,
                       "flow_stock_fetches": 0, "flow_etf_fetches": 0, "flow_cache_hits": 0, "flow_failures": 0,
+                      "vprofile_fetches": 0, "vprofile_failures": 0,
                       "wheel_live_failures": 0, "price_events_failures": 0, "price_events_unreadable": 0}
 
     # ── 路径（调用时求值）
@@ -665,6 +676,7 @@ class AlphaBotService:
             "deep": DR.public_rules(),
             "volume_board": VB.public_rules() | {"raw_keep": RAW_KEEP},
             "money_flow": MF.public_rules(),
+            "volume_profile": dict(VP.RULES),
             "zg_decompose": ZD.public_rules(),
             # 帮助页「程序类」里给人抄的命令：进本代码目录、用运行本服务的解释器（从 .app 打开时就是 .app 记下的那个），
             # 不写死缺省、不假设人站在代码目录里（v0.45.611）
@@ -2193,6 +2205,102 @@ class AlphaBotService:
             if hit:      # 刷新失败：上一次取到的照旧画，页面写明它停在哪
                 return clean_json({**out, "available": True, "reason": None, "bars": hit[1], "refresh_failed": fail})
             return clean_json({**out, "available": False, "bars": [], **fail})
+
+    def _vprofile_trading_days(self, now: datetime) -> Tuple[List[str], Optional[str]]:
+        """往回 `VP.LOOKBACK_CAL_DAYS` 天里的交易日（降序）。今天只在开盘满 1 分钟后才算（之前一根收完的线都没有）。
+        交易日历坏了 ⇒ 按工作日判并返回说明（不静默）。"""
+        today = now.date()
+        out, note = [], None
+        for k in range(VP.LOOKBACK_CAL_DAYS + 1):
+            d = (today - timedelta(days=k)).isoformat()
+            if k == 0 and now.time() < dtime(9, 31):
+                continue
+            try:
+                ok = _is_trading_iso(d)
+            except Exception as exc:  # noqa: BLE001 - 日历坏了：按工作日判，但要说出来
+                ok, note = datetime.fromisoformat(d).weekday() < 5, f"calendar_unavailable:{type(exc).__name__}"
+            if ok:
+                out.append(d)
+        return out, note
+
+    def volume_profile(self, ticker, window: Optional[str] = None) -> dict:
+        """标的「价格」页的价格档成交分布（v0.45.835）：最近 N 个交易日的 1 分钟线 → 清洗累计值坏 K 线 → 逐日对日线成交量
+        → 按价位分摊。口径全在 `alphabot/volume_profile.py`，这里只管取数、缓存、对账用的日线。
+
+        取数按缺的日子合成 ≤ `VP.CHUNK_CAL_DAYS` 天一段；一段被限流 ⇒ 后面的段不再发（冷却期内发了也是被拒），已有的照算、
+        写明缺了哪几天（`partial`）；一天都没有 ⇒ `available=False` + 原因。只展示，不进评分、不落盘。"""
+        t = norm_ticker(ticker)
+        w = window if window in VP.WINDOWS else VP.DEFAULT_WINDOW
+        now = self.now_fn()
+        today = now.date().isoformat()
+        out = {"ticker": t, "window": w, "windows": {k: v for k, v in VP.WINDOWS.items()}, "source": VP.SOURCE,
+               "interval": VP.INTERVAL, "rules": VP.RULES, "reason_labels": VP.REASONS,
+               "day_reason_labels": VP.DAY_REASONS, "daily_source": None}
+        fn = self.vprofile_fn
+        if fn is None:
+            if self.demo:
+                from alphabot import synthetic as syn
+
+                def fn(tk, start, end):
+                    d0, d1 = datetime.fromisoformat(start).date(), datetime.fromisoformat(end).date()
+                    days = [(d0 + timedelta(days=k)).isoformat() for k in range((d1 - d0).days)]
+                    return {d: syn.demo_minutes(tk, d) for d in days if datetime.fromisoformat(d).weekday() < 5}, {"reason": None}
+                out["source"] = "demo"
+            elif self._vprofile_default:
+                def fn(tk, start, end):
+                    return VP.fetch_range(tk, start, end)
+            else:
+                return clean_json({**out, "available": False, "reason": "not_wired"})
+        cands, cal_note = self._vprofile_trading_days(now)
+        wanted, cut = VP.window_days(cands, VP.WINDOWS[w], today)
+        out.update({"calendar_note": cal_note, "lookback_cut": cut, "wanted_days": wanted})
+        failed, fail = set(), None
+        with self._lock_for("vprofile:" + t):
+            def fresh(d):
+                hit = self._vprofile_days.get((t, d))
+                return hit is not None and (d < today or self.clock() - hit[0] < VPROFILE_TTL_TODAY_SEC)
+            missing = [d for d in wanted if not fresh(d)]
+            for start, end in VP.chunks(missing):
+                part = [d for d in missing if start <= d < end]
+                if fail and fail.get("reason") == "rate_limited":
+                    failed.update(part)
+                    continue
+                self.stats["vprofile_fetches"] += 1
+                try:
+                    got, info = fn(t, start, end)
+                except Exception as exc:  # noqa: BLE001 - 注入的函数抛了也要带原因返回
+                    got, info = {}, {"reason": "exception", "detail": type(exc).__name__}
+                if info.get("reason"):
+                    fail = fail or {k: info[k] for k in ("reason", "retry_after_sec", "detail") if info.get(k) is not None}
+                    if info.get("reason") == "rate_limited":
+                        fail = {k: info[k] for k in ("reason", "retry_after_sec") if info.get(k) is not None}
+                    failed.update(part)
+                    continue
+                for d in part:
+                    rows = list(got.get(d) or [])
+                    if d == today:
+                        rows = PI.drop_forming(rows, d, now)[0]
+                    self._vprofile_days[(t, d)] = (self.clock(), rows)
+            raw = {d: self._vprofile_days[(t, d)][1] for d in wanted
+                   if d not in failed and (t, d) in self._vprofile_days and self._vprofile_days[(t, d)][1]}
+        daily: Dict[str, float] = {}
+        if out["source"] != "demo":       # 演示的日线与合成分钟线不是同一套量，对账没有意义
+            try:
+                b = self.bars(t)
+                if b.get("available"):
+                    out["daily_source"] = b.get("source")
+                    daily = {str(r.get("date"))[:10]: r.get("volume") for r in b.get("bars") or []
+                             if isinstance(r, dict) and r.get("date") and str(r.get("date"))[:10] < today}
+            except Exception as exc:  # noqa: BLE001 - 日线取不到 ⇒ 不对账，照画但写明
+                _log.warning("[%s] 价格档成交分布：对账用的日线不可得：%s: %s", t, type(exc).__name__, exc)
+        prof = VP.assemble(raw, wanted, daily, failed=failed)
+        if not prof.get("available"):
+            self.stats["vprofile_failures"] += 1
+            if fail and not prof.get("n_days_used"):          # 一天都没取到：报取数的原因，不报「没有分钟线」
+                return clean_json({**out, **prof, **fail, "available": False})
+        if fail:
+            prof["partial"] = fail
+        return clean_json({**out, **prof})
 
     # ── 盯盘（v0.45.764）
     def watch_ticker(self) -> Optional[str]:

@@ -142,6 +142,10 @@ def create_app(service: Optional[AlphaBotService] = None, *, poller: Optional[In
         return svc.price_events(request.path_params["ticker"])
 
     @api
+    def volume_profile(request):
+        return svc.volume_profile(request.path_params["ticker"], _q(request, "window"))
+
+    @api
     def minute_bars(request):
         return svc.minute_bars(request.path_params["ticker"], _q(request, "date"))
 
@@ -354,6 +358,7 @@ def create_app(service: Optional[AlphaBotService] = None, *, poller: Optional[In
         Route("/api/history/{ticker}", history),
         Route("/api/bars/{ticker}", bars),
         Route("/api/minute-bars/{ticker}", minute_bars),
+        Route("/api/volume-profile/{ticker}", volume_profile),
         Route("/api/price-events/{ticker}", price_events),
         Route("/api/premium/{ticker}", premium),
         Route("/api/volume-board/{ticker}", volume_board),

@@ -4,6 +4,7 @@ import { api, h, helpLink, num, money, pct, pctPts, usdShort, signedPct, distPct
   EARN_LABEL, SOURCE_LABEL, fill, plain, reasonInfo, fetchReasonText } from "../lib.js";
 import { strikeBars, gammaCurve, lines, columns, payoff, candles, release, C } from "../charts.js";
 import { minutePrice } from "./price_minute.js";
+import { profilePanel } from "./price_profile.js";
 import { premium } from "./premium.js";
 import { volume } from "./volume.js";
 import { flow } from "./flow.js";
@@ -378,8 +379,10 @@ async function price(body, d, t, alive) {
   const b = await api(`/api/bars/${encodeURIComponent(t)}`);
   if (!alive()) return;
   if (!b.available) {
+    const profBox = h("div", {});     // 分布不靠日线（日线只用来逐日对账，缺了照画、标「未对账」）
     fill(body, panel("日 K 线与今日水平", { right: priceSwitch(body, d, t, alive, "daily") }, h("div", { class: "empty" }, "日线不可得。"),
-      h("p", { class: "callout warn" }, `原因：${b.reason || "—"}（价格页只走 Twelve Data 共享入口，没配 key 就不画，不换源）`)));
+      h("p", { class: "callout warn" }, `原因：${b.reason || "—"}（价格页只走 Twelve Data 共享入口，没配 key 就不画，不换源）`)), profBox);
+    profilePanel(profBox, t, alive);
     return;
   }
   const c = C();
@@ -411,8 +414,10 @@ async function price(body, d, t, alive) {
       + `${o.missing || 0} 根 ${o.source} 没有这一天，${o.close_mismatch || 0} 根两个源的收盘相差超过 ${num((o.close_tol || 0) * 100, 1)}%（口径不同，不硬拼）。`));
   }
   const evBox = h("div", {}, h("p", { class: "note" }, "正在读事件（财报 / 除息 / 宏观发布 / 期权到期）…"));
+  const profBox = h("div", {});      // 价格档成交分布（v0.45.835）：另一个请求，失败只影响这一块
   fill(body, panel("日 K 线与今日水平", { right: priceSwitch(body, d, t, alive, "daily"),
-    sub: `最近 ${bars.length} 个交易日（${src}）；${kind}；滚轮可缩放。水平与 ±1σ 带只是今天的，历史水平叠其后价格的图在检验冻结前不提供（见口径页）` }, el, evBox, ...notes));
+    sub: `最近 ${bars.length} 个交易日（${src}）；${kind}；滚轮可缩放。水平与 ±1σ 带只是今天的，历史水平叠其后价格的图在检验冻结前不提供（见口径页）` }, el, evBox, ...notes), profBox);
+  profilePanel(profBox, t, alive);
   const opts = { bars, hmarks, bands, yFmt: (x) => num(x, 2) };
   const chart = candles(el, opts);
   // 事件标记（v0.45.834）：K 线先画，事件另一个请求、到了再重画——这块失败只影响标记，不影响 K 线

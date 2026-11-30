@@ -111,9 +111,10 @@ export function disposeAll() { live.forEach((ch) => { ch.__tipObs?.disconnect();
 // 单张图换掉时释放（同页重建子视图时用）：不释放的话旧实例留在 live 里，每次窗口缩放都要白白 resize 一个已脱离页面的图
 export function release(ch) { if (ch) { live.delete(ch); ch.__tipObs?.disconnect(); try { ch.dispose(); } catch { /* 已释放 */ } } }
 
+// 空标签（零线、价格档成交分布里被合并掉标签的线）不显示，也就不在 `declutterHLabels` 里占位子（v0.45.835）
 function hline(value, label, color, type = "dashed", width = 1, position = "insideEndTop") {
   return { yAxis: value, lineStyle: { color, type, width },
-    label: { formatter: label, position, color, fontSize: 11, fontWeight: 500 } };
+    label: { show: label !== "", formatter: label, position, color, fontSize: 11, fontWeight: 500 } };
 }
 function vline(value, label, color, type = "dashed", width = 1) {
   return { xAxis: value, lineStyle: { color, type, width },
@@ -129,7 +130,8 @@ function stepOf(values) {
 
 // 按行权价的横向条形（GEX 梯子 / DEX / vanna / charm / OI）。y 为数值轴（现价、ZG 能画在两个行权价之间），
 // 条形用 custom series 自己画——ECharts 的 bar 在两根数值轴上没有基准轴。
-export function strikeBars(el, { rows, series, spot, levels = [], fmt = usdShort, unit = "" }) {
+// `yLabel`：纵轴是什么（缺省行权价；价格档成交分布 v0.45.835 传「价位」），只用在悬停提示里
+export function strikeBars(el, { rows, series, spot, levels = [], fmt = usdShort, unit = "", yLabel = "行权价" }) {
   const c = C();
   const strikes = rows.map((r) => r.strike);
   const step = stepOf(strikes);
@@ -164,7 +166,7 @@ export function strikeBars(el, { rows, series, spot, levels = [], fmt = usdShort
     legend: series.length > 1 ? { top: 0, right: 0, data: series.map((s) => ({ name: s.name, itemStyle: { color: s.color || c.pos } })) } : undefined,
     tooltip: {
       trigger: "item",
-      formatter: (p) => `行权价 <b>${num(p.value[1])}</b><br>${p.seriesName}：${fmt(p.value[0])}${unit}`,
+      formatter: (p) => `${yLabel} <b>${num(p.value[1])}</b><br>${p.seriesName}：${fmt(p.value[0])}${unit}`,
     },
     xAxis: { type: "value", axisLabel: { formatter: (v) => fmt(v) }, splitLine: { lineStyle: { color: c.line } } },
     yAxis: { type: "value", min: lo, max: hi, interval: iv, axisLabel: { formatter: (v) => num(v, step < 1 ? 1 : 0) } },

@@ -724,6 +724,7 @@ POLICY = {
     ("alphabot/beta_long.py", "_fetch_closes"): "ignore",                          # 按日期对齐、只用 as_of 以前的收益；缺最近一根只是样本少一天
     ("alphabot/wheel_prices.py", "_fetch"): "ignore",                              # 只展示的统计；缺最近一根只是少一天，按已有收盘算
     ("alphabot/price_intraday.py", "_fetch"): "ignore",                            # 1 分钟线、一次一个美东日；没收完的那根由 `price_intraday.drop_forming` 自己丢
+    ("alphabot/volume_profile.py", "_fetch"): "ignore",                            # 1 分钟线、按日期 [起, 止) 取；今天没收完的那根由 service 经 `price_intraday.drop_forming` 丢
     ("alphabot/price_ohlc.py", "_fetch"): "ignore",                                # 只给价格页 K 线拼开高低；只取主干（Twelve Data）有的日期，缺的那根退回无影线柱
     ("alphabot/sector_map.py", "_fetch_closes"): "ignore",                         # 板块页那排的 5 日 / 1 月：只用「这一场之前」的收盘，缺一根由交易日数核对拦成 bars_gap
     ("alphabot/thesis_auto.py", "_fetch_usdc"): "ignore",                       # 深度页证伪条件：USDC 小时线按时刻用，覆盖率由 judge_usdc_depeg 另判
