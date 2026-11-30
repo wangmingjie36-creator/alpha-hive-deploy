@@ -404,8 +404,9 @@ class TestEarningsWatcher:
 
     def test_check_and_update_no_earnings_today(self, monkeypatch):
         """When no ticker has earnings today, result reflects that."""
-        # Set earnings date far in the future
-        cal = {"Earnings Date": [datetime(2027, 12, 31)]}
+        # 财报日放在「今天」之后 200 天：被测的 get_today_earnings 读 date.today()、没有注入接缝，就在测试体内按同一只钟算。
+        # 原先写死 2027-12-31，到 2027-12-31 / 2028-01-01 两天（今天或昨天）真实钟下就红（v0.45.826；拨钟 +400 于 11-27 已红）
+        cal = {"Earnings Date": [datetime.combine(date.today() + timedelta(days=200), datetime.min.time())]}
         _make_fake_yf(monkeypatch, calendar_data=cal)
 
         watcher = EarningsWatcher()

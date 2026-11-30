@@ -30,9 +30,29 @@
 
 ### 收盘后读到 CBOE 盘中陈旧文件的票，期权链改用 Yahoo（登记日 2026-11-24，登记者 session 07f3aaaf / main；用户当日定「登记冻结队列，解冻后合入」）
 - 改什么、动哪些文件：`cboe_stale_intraday`（`cboe_options.official_price` 判出、`data_pipeline` 已拒收其标的价改取 yfinance）的票，其期权链派生量（P/C、`total_oi`、Max Pain、`options_score`、IV 期限结构、`quote_set`）目前仍读同一份陈旧 CBOE 文件。方案：这类票改取 Yahoo 链，OracleBee 与 BearBee 的 `options_bear` 随之变。预计动 `cboe_options.py`、`options_analyzer.py`、`data_pipeline.py`；**只限日报主流程，卖权账本 / 溢价页 / Alpha Bot 账本路径仍只认 CBOE**（预注册数据源，见 auto-memory `alpha-hive-alphabot-yf-fallback.md`）。
-- 为什么不能证明作废 0 条：改的是 Oracle 的输入，11-20 起陈旧票每个扫描日 9~16 只（共 30 只），输出的 `options_score` ⇒ `final_score` 与 `agent.OracleBeeEcho.*` / `bear.options_bear` 信号都会变。旧 CBOE 链并非「错」（与同一份文件里的价格是同一时刻），只是不是收盘口径，所以不满足「真 bug 例外」的「当前数据是错的」。
+- **适用范围（2026-11-27 更正）**：本条只管「**当天**盘中生成、收盘后读到」的陈旧文件（`price_stale_intraday`）。文件隔了一个交易日以上就是另一条路径（`stale_vintage`）：整条 CBOE 链被弃，扫描**现有降级链已经改用 Yahoo**（`chain_source=yfinance`、`quote_set.source=none`），不需要本条改动。实测当天盘中陈旧 / 走 Yahoo 链的票数：11-20 = 9 / 2，11-23 = 16 / 2，11-24 = 0 / 17，11-25 = 0 / 18。
+- 为什么不能证明作废 0 条：改的是 Oracle 的输入；上述范围在 11-20、11-23 分别有 9、16 只（共 30 只），输出的 `options_score` ⇒ `final_score` 与 `agent.OracleBeeEcho.*` / `bear.options_bear` 信号都会变。旧 CBOE 链并非「错」（与同一份文件里的价格是同一时刻），只是不是收盘口径，所以不满足「真 bug 例外」的「当前数据是错的」。
 - 预期影响：`signal_archive.COHORT_SIGNAL_SCOPE` 需新增一代，范围同 v0.45.765（`agent.OracleBeeEcho.*` + `bear.options_bear`）；这些探索信号的分信号世代起点后移到合入首跑日。
-- 开工前必须先核实的风险（均**待验证**）：① Yahoo 链在扫描里受 429 限流（11-03 走代理仍在 281 次后被掐），16 只票约多 25 秒/只 ≈ 7 分钟；② Yahoo OI / IV 口径与 CBOE 不同，同一只票序列前后不可比，需要用 `oi_staleness.assess_frames` 的 Alpha Bot 同款护栏；③ 另一条路是「次日补取 CBOE」（不换源），先看今晚 20:05 ET 后源站是否补刷再比较。
+- 解冻时要核实的事（2026-11-27 更新）：
+  - ① 限流与耗时：11-24 / 11-25 各 17 / 18 只走 Yahoo 链，两轮扫描内日志无 429；并行阶段 1872 / 2067 秒，此前四个扫描日 847~921 秒（是否全由 Yahoo 链造成**待验证**；Step 2 超时为 30 只 × 180 = 5400 秒）。11-03 手工连取在 281 次后被掐的记录仍有效。
+  - ② OI 护栏：生产的 yfinance 链路已带 `oi_check`（`oi_staleness`，v0.45.512 / 542），11-24 / 11-25 这批票全部 `judgeable=True`、`stale=False`，原先「需要加护栏」一句作废。Yahoo 与 CBOE 的 OI / IV 口径差异、同一只票序列是否可比仍**待验证**。
+    - **OI 部分的一次实测（2026-11-29，v0.45.828，只读、一天样本）**：Yahoo 在大链上会把一部分合约的 OI 原文发成 `0`。NVDA 12-18：CBOE 有 OI 的 485 个合约里 170 个是 0，间隔 5 秒请求两次是同一批，按看涨 / 看跌、行权价远近、成交日都看不出规律，原因**待验证**。`oi_staleness` 只抓整体陈旧（有值的不到 25%），**抓不到这种部分缺口**。Yahoo 有 OI 的合约，数值与 CBOE 逐个相同。
+    - **对评分的影响（11-27 这一场，感恩节后半天市）**：17 只 CBOE 停更、走 Yahoo 主链的票，按生产取链逻辑拉 Yahoo 主链，只把每个合约的 OI 换成 Nasdaq 的（Nasdaq 与 CBOE 在 6 只新鲜票上逐合约对过：5 只完全相同，NVDA 只是多列了合约），重算 `calculate_put_call_ratio` 与 `detect_unusual_activity`：**options_score 差 17/17 为 0**。评分 P/C 最大差 0.04（T 0.45→0.49、TMUS 0.75→0.71、CVX 0.86→0.89），没有一只跨 flow 档；看涨异动条数全部不变。评分链（4 个到期日、0.3～1.7× 行权价）里被记 0 的合约每只 0～21 个，多是成交极少的深度虚值。BILI 有 44 个合约没对上（只取了 Nasdaq 120 天内的到期日），不影响结论。脚本：会话草稿 `score_impact.py`，未入库。
+    - **要盯的风险**：① 只测了一天；TMUS 0.71 离 0.7 档线只差 0.01，换一天可能翻档。② 停更票里若出现 NVDA 这类几千个合约的大链，缺口会大得多。③ OI 被记 0 时，异动规则 1（成交量 ÷ OI ≥ 5 且成交量 ≥ 200）会把普通成交判成新建仓、给 options_score 加分；这次被记 0 的合约成交量都够不到门槛，**没有发生**，但没有护栏挡它。
+    - **Nasdaq 只能替换 OI**：它的期权接口没有 IV 与 Greeks，替代不了整条链；若解冻后要用，只能是「Yahoo 链 + Nasdaq OI」的混合。不过滤 P/C 的展示量已经这样补（v0.45.823 / 827，不在 `final_score` 上游）。
+    - **IV 部分的实测（2026-11-29，v0.45.829，只读）——Yahoo 的 IV 系统性高于 CBOE，而且会经 iv_rank 进分。**
+      - 同一合约、同一时刻对照（11-29 周日，14 只 CBOE 新鲜票，生产 fetcher 各取一次 CBOE 链与 Yahoo 链，ATM ±20% 的 call，已剔 Yahoo 求解失败值）：同合约 |差| 中位 2～11 个波动率点；按 `options_analyzer` 的 ATM IV 口径（照抄测量），Yahoo **14/14 偏高**，多数 +4～+6 点（MU +10.5，SPY +0.7）。⚠️ 周末样本：Yahoo 可能按变短的剩余期限重算，会放大差距，所以幅度只作参考，方向以下面交易日证据为准。
+      - 交易日证据（生产自攒 IV 历史，按当天 `chain_source` 分组，扣同期一直用 CBOE 的对照组）：11-23→11-24 换到 Yahoo 的 15 只中位 +5.2%，对照组 +0.8%；11-24→11-25 换 Yahoo 的 2 只 +16.0%，对照 +3.9%；反向换回 CBOE 的两次各 −24.5%、−25.8%（对照 +3.9%、−10.7%）。单只差异大：T 29.6→37.9、VZ 26.4→35.1、BRK-B 22.0→27.7（低 IV 的票跳得最多）。
+      - **进分路径**：`iv_rank` 的分子是当天 ATM IV、分母是自攒 IV 历史（`iv_history_{T}.jsonl`），这些票的历史几乎全是 CBOE 攒的 ⇒ **拿 Yahoo 的分子去比 CBOE 的历史**，与 v0.43.20 修过的「分子分母不同源」同一类。生产里最干净的自然实验是 VZ：11-24 Yahoo iv_rank 100、11-25 换回 CBOE 46、11-27 又 Yahoo 85。其余换源后刚切到真实 IV 口径的票不少直接顶到上沿：COST 100、JNJ 100、BRK-B 98、CRM 97、T 84（hv_proxy 时 9）。注意这几天与「hv_proxy → 真实 IV 自动切换」（上面 v0.45.821 那条）同时发生，单只票的跳变分不清各占多少；VZ 两种口径都是真实 IV，不受这个混淆。
+      - iv_signal 档位（<20 / <40 / ≤70 / ≤85 / >85 ⇒ 1 / 2 / 3 / 2 / 1 分）会随之翻：周末对照里算得出真实 rank 的 9 只，Yahoo 与 CBOE 档位不同的 7 只（AMC、AMZN、META、MSFT、NVDA、TSLA、WMT；WMT rank 4→31）。
+      - **还在继续污染**：11-24 起这些票每天把 Yahoo IV（4 位小数那些行）追加进自攒历史，CBOE 恢复后这些行仍在 63 天窗口里。
+      - 与 OI 的结论不同：OI 缺口实测对 options_score 为 0；**IV 这条会动分**。解冻前要不要按「真 bug」申请例外（例如 Yahoo 链的日子不算真实 iv_rank、不写自攒历史），由用户决定；IC 重跑时至少按 (日期, 标的) 的 `chain_source` 切一份敏感性分析，同上面 iv_rank 口径那条的做法。脚本：会话草稿 `iv_compare.py`、`iv_jump.py`、`iv_rank_days.py`，未入库。
+      - **用户 11-29 定：先不修、不申请例外**，与 11-27「逐行闸，不重置」同一思路：评分端不动；IC 重跑时按 (日期, 标的) 的 `chain_source` 逐行排除或分组做敏感性分析。理由：能想到的修法各带偏差（不算 iv_rank ⇒ iv_signal 回落中性 2 分，同样不真实；换算系数只有一个周末样本），又与 hv_proxy → 真实 IV 切换混在一起；影响面限于 CBOE 停更的票、只是期权维度的一个分项。⚠️ 自攒历史文件只有日期和数值、没有来源列，事后清理要拿 `.swarm_results_*.json` 的 `chain_source` 对日期（**待验证**能对全）。
+      - **回看条件**（满足任一就重新评估要不要修）：
+        - CBOE 停更连续超过约 10 个交易日（63 天窗口里 Yahoo 值占比过高）；
+        - 受影响的票明显多于 11-25 的 17～18 只；
+        - CBOE 恢复后：混着 Yahoo 偏高值的历史会让 CBOE 当天的 rank 偏低（如 VZ 11-25 的 46），这段反向偏差持续到 Yahoo 行滚出窗口（约两个月）——届时要决定 Yahoo 写进历史的那些行要不要单独处理。
+  - ③「等源站夜里补刷 / 次日补取 CBOE」：11-27 实测，11-23 停在盘中的 16 只里 13 只仍停在 11-23；JNJ、VZ 补过后又停，NEE 恢复。不能指望夜间补刷；这些停住的文件里没有收盘链可补取。
 - 分支 / 草稿位置：无，未写代码。证据与成因见 auto-memory `alpha-hive-cboe-stale-intraday.md`。
 
 ## IC 重跑时须处理的已知口径混合（不是待合入的改动，不开世代）

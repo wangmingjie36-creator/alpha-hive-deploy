@@ -619,6 +619,25 @@ def _pred_list_html(preds, is_best=True):
     return h
 
 
+#: `pc_near_nasdaq.REASONS` → 页面文字（v0.45.823；两边集合由 tests/test_pc_near_nasdaq.py 对账）
+_PC_NEAR_NASDAQ_WHY = {
+    "nasdaq_blocked": "Nasdaq 拒绝请求，补算整步停了",
+    "budget_exhausted": "补算到了时间上限",
+    "skipped_late": "扫描已接近超时，没补算",
+    "past_report_date": "补跑旧日期，不拿此刻的 Nasdaq 数据补",
+    "no_canary": "本轮没有能和 CBOE 对照的票，整步没写",
+    "canary_mismatch": "Nasdaq 与 CBOE 对照不一致，整步没写",
+    "canary_failed": "Nasdaq 对照请求失败，整步没写",
+    "fetch_failed": "Nasdaq 取链失败",
+    "bad_payload": "Nasdaq 返回格式认不出",
+    "truncated": "Nasdaq 返回的行数对不上",
+    "unparsed_rows": "Nasdaq 有合约解析不出",
+    "stale_vintage": "Nasdaq 的数据不是这个交易日的",
+    "no_call_oi": "call OI 为 0，算不出",
+    "exception": "补算出错",
+}
+
+
 def _pc_near_unfiltered(oracle: dict):
     """OracleBee 详情里的 `pc_near_unfiltered`（v0.45.819）→ 校验过的 dict / `{"why": 原因}` / None。
 
@@ -634,7 +653,11 @@ def _pc_near_unfiltered(oracle: dict):
     if d is None:
         src = oracle.get("chain_source")
         if src and src != "cboe":
-            return {"why": f"期权链来自 {src}，只在 CBOE 链上算"}
+            # v0.45.823：非 CBOE 链由 pc_near_nasdaq 在扫描末尾补算；没补上时它写下原因码
+            why = oracle.get("pc_near_unfiltered_reason")
+            if why:
+                return {"why": "Nasdaq 补算没成：" + _PC_NEAR_NASDAQ_WHY.get(why, str(why))}
+            return {"why": f"期权链来自 {src}，未补算"}
         return {"why": "CBOE 链上算不出"}
     if not isinstance(d, dict):
         return {"why": "读数异常"}
@@ -656,6 +679,8 @@ def _pc_near_unfiltered_html(d) -> str:
     scope = f"≤{w}天" if w else "近端"
     if isinstance(n, int) and not isinstance(n, bool):
         scope += f" · {n} 个到期日"
+    if d.get("source") == "nasdaq":   # v0.45.823：Nasdaq 补算的数标出来，与 CBOE 的分开读
+        scope += " · Nasdaq" if d.get("as_of") else " · Nasdaq · 交易日未核对"
     return ('<div style="font-size:.62em;color:var(--ts);margin-top:1px" '
             'title="不按行权价过滤、OI 直接相加；不含当天到期。只展示，不进评分">'
             f'不过滤行权价 {d["ratio"]:.2f}（{_html.escape(scope)}）</div>')

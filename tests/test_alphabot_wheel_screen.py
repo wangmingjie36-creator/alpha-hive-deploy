@@ -11,8 +11,11 @@
 """
 from __future__ import annotations
 
+import json
 import math
 import re
+import shutil
+import subprocess
 from pathlib import Path
 
 import pandas as pd
@@ -472,6 +475,7 @@ class TestEndpoints:
         # 还没取日线 ⇒ 算不出 RV ⇒ v2 规则选不了（页面提示先「取行情统计」），不是猜一个
         assert c["ok"] is False and c["reason"] == "no_rv" and c["replay_needs_prices"] is True
         assert c["accept_price_source"] == "user" and c["accept_price"] == 92.0
+        assert c["price_source"] == "cboe_close", "选不出合约时也要带报价来源（卡片靠它）"
         svc.wheel_screen_prices(["XOM"])
         c2 = svc.wheel_screen_chain("XOM")
         assert c2["ok"] and c2["strike"] == 90.0 and c2["replay_needs_prices"] is False and c2["replay"]["ok"] is True
@@ -502,6 +506,64 @@ class TestEndpoints:
         svc = AlphaBotService(demo=True, state_dir=tmp_path)
         assert svc.wheel_screen()["available"] is False and svc.wheel_screen_prices(["XOM"])["available"] is False
         assert svc.wheel_screen_chain("XOM")["reason"] == "demo"
+
+
+# ───────────────────────────── 取链卡片（node 真跑） ─────────────────────────────
+
+def _card_texts(cases: dict) -> dict:
+    """在 node 里真跑 `wheel_screen.js::chainDetail`（最小 DOM 桩），返回每个用例卡片上的全部文字。
+    node 缺失 ⇒ **红**（不 skip，理由同 `tests/test_yf_rate_limit_handling.py::_run_gate`）。"""
+    node = shutil.which("node")
+    assert node, "需要 node 来真跑接货取链卡片；本机 / CI 都应有 node"
+    static = REPO / "alphabot" / "static"
+    # 先在本进程读一遍（页面 + 它引的来源名表）：选测登记表靠审计钩子量「谁读了谁」，看不到 node 子进程里的读
+    assert "export function chainDetail" in (static / "pages" / "wheel_screen.js").read_text(encoding="utf-8")
+    assert "SOURCE_LABEL" in (static / "lib.js").read_text(encoding="utf-8")
+    page = (static / "pages" / "wheel_screen.js").as_uri()
+    script = f"""
+import {{ chainDetail }} from {json.dumps(page)};
+class Node {{}}
+class Txt extends Node {{ constructor(s) {{ super(); this.s = s; }} get text() {{ return this.s; }} }}
+class El extends Node {{
+  constructor() {{ super(); this.kids = []; }}
+  append(c) {{ this.kids.push(c); }}
+  setAttribute() {{}}
+  get text() {{ return this.kids.map((k) => k.text).join(""); }}
+}}
+globalThis.Node = Node;
+globalThis.document = {{ createElement: () => new El(), createTextNode: (s) => new Txt(s) }};
+const cases = {json.dumps(cases)};
+console.log(JSON.stringify(Object.fromEntries(Object.entries(cases).map(([k, c]) => [k, chainDetail(c).text]))));
+"""
+    r = subprocess.run([node, "--input-type=module", "-e", script], capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0, r.stderr[:600]
+    return json.loads(r.stdout.strip().splitlines()[-1])
+
+
+class TestChainCardSource:
+    """卡片上的「报价来源」：只要取到了链，选没选出合约、卡在哪一步都要写（手工记账抄价前得知道来源）。"""
+
+    BASE = {"price_source": "yfinance_intraday", "accept_price": 92.0, "accept_price_source": "user"}
+
+    def test_every_card_with_a_chain_names_its_source_exactly_once(self):
+        cases = {
+            "need_prices": {**self.BASE, "ok": False, "reason": "no_rv", "replay_needs_prices": True},
+            "closes_lag": {**self.BASE, "ok": False, "reason": "no_rv", "rv_detail": "closes_lag",
+                           "rv_end": "2026-11-02", "rv_expected": "2026-11-03"},
+            "no_pick": {**self.BASE, "ok": False, "reason": "no_candidate"},
+            "picked": {**self.BASE, "ok": True, "symbol": "XOM261211P00090000", "strike": 90.0, "expiry": "2026-12-11",
+                       "dte": 37, "replay_needs_prices": True},
+        }
+        texts = _card_texts(cases)
+        assert {k: t.count("报价来源：Yahoo 备用源") for k, t in texts.items()} == dict.fromkeys(cases, 1), texts
+        assert "先点「取行情统计」取日线。报价来源：" in texts["need_prices"], texts["need_prices"]
+        assert "稍后重新「取行情统计」。报价来源：" in texts["closes_lag"] and "2026-11-02" in texts["closes_lag"]
+        assert "（你给的）；报价来源：" in texts["no_pick"], texts["no_pick"]
+
+    def test_a_card_without_a_chain_claims_no_source(self):
+        texts = _card_texts({"no_chain": {"ok": False, "reason": "no_chain", "detail": "stale_vintage"}})
+        assert "报价来源" not in texts["no_chain"] and "undefined" not in texts["no_chain"], texts["no_chain"]
+        assert "stale_vintage" in texts["no_chain"]
 
 
 # ───────────────────────────── 原因码 ─────────────────────────────

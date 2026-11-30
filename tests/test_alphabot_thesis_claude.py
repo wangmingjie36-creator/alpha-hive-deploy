@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import ast
 import json
+from datetime import datetime
 from pathlib import Path
 
 import httpx
@@ -152,10 +153,13 @@ class TestConsentGate:
 class TestRun:
     def test_happy_path_saves_each_and_counts_cost(self, svc):
         eng = FakeEngine(verdict("not_fired"), verdict("fired"))
-        tc, _ = make(svc, eng)
+        # 钉住被测路径唯一读的那只钟（ThesisClaude._now）再断言确切日期：原先断言字面量 '2026-'，
+        # 拨钟 +45 天即红、2027-01-01 起真实钟也红（v0.45.826）
+        now = datetime(2026, 11, 19, 10, 30, tzinfo=TC.ET)
+        tc, _ = make(svc, eng, now_fn=lambda: now)
         assert tc.start("NVDA", True)["total"] == 2
         assert [c["tag"] for c in eng.calls] == ["thesis:NVDA:competitor_threat", "thesis:NVDA:export_ban"]
-        assert "2026-" in eng.calls[0]["prompt"] and CONDS[0]["trigger"] in eng.calls[0]["prompt"]
+        assert "今天是 2026-11-19（美东）" in eng.calls[0]["prompt"] and CONDS[0]["trigger"] in eng.calls[0]["prompt"]
         st = tc.status("NVDA")
         assert st["applicable"] and st["running"] is None
         last = st["last"]

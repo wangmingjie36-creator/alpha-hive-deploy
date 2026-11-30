@@ -8,7 +8,7 @@
 //   · 被 Yahoo 限流 ⇒ 停掉续刷，交给共用的 retry_gate：每一轮限流最多自动重试一次，仍被限流就停下、交给用户点「再试」
 //     （连着撞只会多挨几条 429，还会连累 Alpha Bot 里别的走 Yahoo 的功能）；
 //   · 定时器只有一个心跳（setInterval），到点才取数；页面不在了它自己清掉。
-import { api, h, num, signedPct, panel, isNum, fill } from "../lib.js";
+import { api, h, num, signedPct, panel, isNum, fill, pathSourceNote } from "../lib.js";
 import { candles, priceRange, release, C } from "../charts.js";
 import { state } from "../app.js";
 import { createRetryGate } from "../retry_gate.js";
@@ -22,7 +22,7 @@ const WATCH_OFF = {
   poll_disabled: "盘中快照在设置里关着，不盯盘",
   session_closed: "不在交易时段，不盯盘",
   index_not_supported: "指数票不盯盘",
-  yf_fallback_ticker: "这只票的期权链盘中要改走 Yahoo（一次十来个请求），不逐分钟拍，免得把 Yahoo 打到限流",
+  yf_fallback_ticker: "这只票的期权链要改走 Yahoo（一次十来个请求），不逐分钟拍，免得把 Yahoo 打到限流。NVDL、BILI 一直如此；其它票是最近一次取链发现 CBOE 文件旧了，CBOE 恢复后、盘中快照开着时，这页会自动盯上",
   error: "盯盘续期失败",
 };
 const RETRY_NOTE = {
@@ -122,7 +122,7 @@ export async function minutePrice(body, d, t, routeAlive, makeSwitch) {
     } else if (!hasPath) {
       notes.push(h("p", { class: "note" }, "这一天没有这只票的盘中快照，所以不叠水平：今天的水平不画在过去的价格上。"));
     } else {
-      notes.push(h("p", { class: "note" }, `水平路径来自这一天的 ${lp.length} 张盘中快照，每个点放在快照里行情的最后成交时刻（CBOE 延迟约 15 分钟），所以路径比最新价格短一截；路径不往后延伸。`));
+      notes.push(h("p", { class: "note" }, `水平路径来自这一天的 ${lp.length} 张盘中快照，每个点放在快照里行情的最后成交时刻（行情约延迟 15 分钟），所以路径比最新价格短一截；路径不往后延伸。${pathSourceNote(lp)}`));
     }
     const badVol = bars.filter((r) => isNum(r.volume_raw)).length;
     if (badVol) notes.push(h("p", { class: "note" }, `${badVol} 根的成交量没画：Yahoo 给的数值比当天一般的一根大几十倍以上（疑似把当日累计量记进了单根，未核实）。价格不受影响。`));

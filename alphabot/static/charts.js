@@ -279,7 +279,10 @@ export function priceRange(bars) {
   const lo = Math.min(...v), hi = Math.max(...v), pad = Math.max((hi - lo) * 0.12, hi * 0.0008);
   return { lo: lo - pad, hi: hi + pad };
 }
-export function candles(el, { bars, hmarks = [], bands = [], paths = [], day = "", zoom, fit = "all", yFmt = (v) => num(v) }) {
+// events（v0.45.834，只有日线传）：`/api/price-events` 的 on_chart——[{date, items: [{kind, letter, name, detail}]}]。
+// 画成 K 线底下一排小方块（同一天几件事合成一块，字母连写），不画整列竖线：半年窗口里有二三十个事件，竖线会把图划满。
+// 财报用强调色，其余中性色；不用涨跌的红绿（事件没有方向）。详情在悬停提示里。
+export function candles(el, { bars, hmarks = [], bands = [], paths = [], day = "", zoom, fit = "all", yFmt = (v) => num(v), events = [] }) {
   const c = C();
   const rows = bars.filter((r) => isNum(r.close));
   const x = rows.map((r) => r.t || r.date.slice(5));
@@ -322,6 +325,11 @@ export function candles(el, { bars, hmarks = [], bands = [], paths = [], day = "
   // 水平线与 ±1σ 带可能在价格区间之外：把它们包进纵轴范围，否则被裁掉（看不到 ≠ 没有）
   const ys = [...rows.flatMap((r) => (full(r) ? [r.low, r.high] : [r.close])), ...pathSeries.flatMap((s) => s.data), ...hmarks.map((m) => m.value), ...bands.flatMap((b) => [b.lo, b.hi])].filter(isNum);
   const y0 = pr ? pr.lo : Math.min(...ys), y1 = pr ? pr.hi : Math.max(...ys), pad = pr ? 0 : (y1 - y0) * 0.04 || 1;
+  const evAt = new Map((events || []).map((e) => [e.date, e.items || []]));
+  const evRow = rows.map((r) => evAt.get(r.date) || null);
+  const hasEv = evRow.some(Boolean);
+  const lane = hasEv ? (y1 - y0) * 0.07 || 1 : 0;           // 事件那一排占的高度：纵轴往下多留一段，方块不压 K 线
+  const evY = y0 - pad - lane / 2;
   const right = el.clientWidth < 520 ? 60 : 104;
   const tip = (ps) => {
     const i = ps[0].dataIndex, r = rows[i];
@@ -335,7 +343,8 @@ export function candles(el, { bars, hmarks = [], bands = [], paths = [], day = "
       + (chg === null ? "" : `<br>${r.t ? "上一根收" : "前收"} ${yFmt(rows[i - 1].close)}`)
       + (isNum(r.volume) ? `<br>成交量 ${volFmt(r.volume)}` : "")
       + pathSeries.map((s) => { let j = i; while (j >= 0 && s.data[j] === null) j -= 1;
-        return j >= 0 ? `<br>${s.name} ${yFmt(s.data[j])}` : ""; }).join("");
+        return j >= 0 ? `<br>${s.name} ${yFmt(s.data[j])}` : ""; }).join("")
+      + (evRow[i] ? evRow[i].map((it) => `<br><b>${it.letter} ${it.name}</b>　${it.detail}`).join("") : "");
   };
   return mount(el, {
     animation: false,
@@ -348,7 +357,7 @@ export function candles(el, { bars, hmarks = [], bands = [], paths = [], day = "
     dataZoom: [{ type: "inside", xAxisIndex: hasVol ? [0, 1] : [0], start: zoom?.start ?? 0, end: zoom?.end ?? 100 }],
     xAxis: [{ type: "category", data: x, boundaryGap: true, gridIndex: 0, axisLabel: { show: !hasVol } },
       ...(hasVol ? [{ type: "category", data: x, boundaryGap: true, gridIndex: 1 }] : [])],
-    yAxis: [{ type: "value", min: y0 - pad, max: y1 + pad, gridIndex: 0, axisLabel: { formatter: yFmt, showMinLabel: false, showMaxLabel: false } },
+    yAxis: [{ type: "value", min: y0 - pad - lane, max: y1 + pad, gridIndex: 0, axisLabel: { formatter: yFmt, showMinLabel: false, showMaxLabel: false } },
       ...(hasVol ? [{ type: "value", gridIndex: 1, splitNumber: 2, splitLine: { show: false },
         axisLabel: { formatter: (v) => (v === 0 ? "" : volFmt(v, 0)) } }] : [])],
     series: [
@@ -357,6 +366,13 @@ export function candles(el, { bars, hmarks = [], bands = [], paths = [], day = "
         markLine: marks.length ? { symbol: "none", silent: true, animation: false, data: marks } : undefined,
         markArea: area.length ? { silent: true, data: area } : undefined },
       ...pathSeries,
+      ...(hasEv ? [{ name: "事件", type: "scatter", z: 5, cursor: "default",
+        data: evRow.map((items) => (items ? {
+          value: evY, symbol: "roundRect", symbolSize: [9 * items.length + 7, 15],
+          itemStyle: items.some((it) => it.kind === "earnings") ? { color: c.clay } : { color: c.sunk, borderColor: c.lineStrong, borderWidth: 1 },
+          label: { show: true, formatter: items.map((it) => it.letter).join(""), fontSize: 10, fontWeight: 600,
+            color: items.some((it) => it.kind === "earnings") ? c.paper : c.ink2 },
+        } : "-")) }] : []),
       ...(hasVol ? [{ name: "成交量", type: "bar", xAxisIndex: 1, yAxisIndex: 1, barMaxWidth: 14,
         data: rows.map((r, i) => ({ value: isNum(r.volume) ? r.volume : null, itemStyle: { color: colorOf(dir(i)), opacity: 0.55 } })) }] : []),
     ],

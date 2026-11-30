@@ -41,6 +41,7 @@ from alphabot import money_flow as MF
 from alphabot import options_compare as OC
 from alphabot import premium as PM
 from alphabot import sector_map as SM
+from alphabot import price_events as PE
 from alphabot import price_intraday as PI
 from alphabot import straddle as SD
 from alphabot import strangle_compare as SC
@@ -84,15 +85,24 @@ CHAIN_ARCHIVE_SUFFIX = ".chain.json.gz"
 #: BILI（2026-10-27）：CBOE 文件盘中不更新（一个时点实测：12:47 ET 时文件还是昨天 23:22 ET 生成的；刷新时刻待验证），
 #: 卖权账本约 20 个扫描日里 15 个记 `stale_vintage`。⚠️ BILI 的 Yahoo 链出过坏数据（10-12 OI 清零、put/call 298.46），
 #: 所以备用源对**每一张**链先过 `oi_staleness`、OI 陈旧 / 判不了就拒收（见 `yf_chain` docstring）。要加票改这里；
-#: **只对 Alpha Bot 的页面生效**——卖权账本 / 溢价页 / 日报仍只认 CBOE（BILI 在账本里仍会记不可得，这是预注册的数据源，不换）。
-#: CBOE 一恢复就自动改回 CBOE。
+#: **只对 Alpha Bot 里走 `_chain_fetch` 现取链的地方生效**（标的页——溢价子页除外——、盘中快照、接货筛选「取链」、
+#: 跨式页盘中水平、对话里的现算查询）——总览读账本；溢价子页（`_premium_fetch`）、卖权账本、接货账本与日报仍只认 CBOE
+#: （BILI 在账本里仍会记不可得，这是预注册的数据源，不换）。CBOE 一恢复就自动改回 CBOE。
 #: 2026-11-24（用户定「Alpha Bot 陈旧的卖权也改成对的」）：CBOE 自 11-20 起收盘后只刷新一部分票，其余的文件停在当日
 #: 盘中（11-23 有 16 只，美东 10:09–11:53 之后再没更新，11-24 收盘后仍是原样）⇒ 次日现算页一律 `stale_vintage`。
 #: 这批票 + VKTX（文件停在 11-20）加进名单：CBOE 一恢复正常自动改回，备用源每张链仍先过 `oi_staleness`。
 #: 取证与成因见 auto-memory `alpha-hive-cboe-stale-intraday.md`；名单是「近期出现过」的票，下一批陈旧的票要再加。
 _CBOE_STALE_2026_11 = ("ABBV", "BRK-B", "COST", "CRCL", "CRM", "CVX", "DE", "ENPH", "JNJ", "NEE", "QCOM", "SNOW",
                        "T", "TMO", "TMUS", "VZ", "VKTX")
-YF_FALLBACK_TICKERS = frozenset({"NVDL", "BILI", *_CBOE_STALE_2026_11})
+#: 常年陈旧的票（盘中几乎必走 Yahoo）：一直不盯盘。其余名单票只是偶尔陈旧——盯不盯看**最近一次实际取链走了哪个源**
+#: （`AlphaBotService.watch_needs_yahoo`）。名单管「谁可以兜底」，别拿整张名单当盯盘禁令（817 这么做过，
+#: 把 CBOE 当时正常的票也一起禁了）。
+YF_NO_WATCH_TICKERS = frozenset({"NVDL", "BILI"})
+YF_FALLBACK_TICKERS = frozenset({*YF_NO_WATCH_TICKERS, *_CBOE_STALE_2026_11})
+#: 「最近一次取链见到 CBOE 陈旧」这个判断管多久（秒）：过了就放盯盘再试一次（否则盯盘一被拒就没人再取链、CBOE 恢复了
+#: 也看不到）。取缺省轮询间隔 ⇒ 间隔不超过它时，仍陈旧的票被盯盘试拍得不比常规轮询更密；间隔设成 30 / 60 分钟时，
+#: 盯着的那一只仍约每这么久试拍一次（比常规轮询密）
+YF_WATCH_HOLD_SEC = DEFAULT_INTERVAL_MIN * 60.0
 #: 「β 窗口对照」里 250 日 β 的进程内缓存时长（秒）：β 一天内几乎不变，取一次要十几个限流请求；「重新拉取」跳过缓存
 BETA_TTL_SEC = 6 * 3600.0
 #: 这些失败原因是「这只标的本身判不了」（历史不足 / 基准无波动），重取没用：不再重取
@@ -435,6 +445,7 @@ class AlphaBotService:
         self._deep_raw: Dict[str, tuple] = {}
         # Yahoo 限流时各票「最早什么时候值得再试」（self.clock() 的时刻）：`live()` 把它折成 `retry_after_sec` 给页面
         self._yf_retry_until: Dict[str, float] = {}
+        self._yf_stale_seen: Dict[str, float] = {}  # 名单票最近一次取链见到 CBOE 陈旧（改走 Yahoo）的时刻；见到新链即清
         self._am_excluded: Dict[str, int] = {}      # 指数票最近一次现算丢掉的上午结算合约数（`_live_fetch` 写）
         # 盘中成交活跃度：各票上一张**落盘**快照的逐合约成交量（只在内存里；重启后第一拍没有可比的，见 intraday_activity）
         self._act_prev: Dict[str, dict] = {}
@@ -445,6 +456,10 @@ class AlphaBotService:
         self._premium_rules_cache: Optional[dict] = None     # 规则常量与文案表进程内不变：算一次
         self._cache: Dict[str, tuple] = {}
         self._bars_cache: Dict[tuple, dict] = {}
+        # 价格页事件标记（v0.45.834）：每个扫描日只留各票的财报 / 除息日期表 `{日期: ((mtime_ns, size), 观测)}`——一份原始结果近 2 MB，
+        # 观测只有几 KB；第一次开价格页要把 K 线窗口内的扫描文件各读一遍（约 120 份 × 60 ms），之后只读改过的
+        self._events_obs: Dict[str, tuple] = {}
+        self._events_lock = threading.Lock()
         self._locks: Dict[str, threading.Lock] = {}
         self._locks_guard = threading.Lock()
         self._settings_lock = threading.Lock()
@@ -458,7 +473,7 @@ class AlphaBotService:
                       "sector_quote_fetches": 0, "sector_cache_hits": 0, "sector_failures": 0,
                       "sector_holdings_fetches": 0, "sector_etf_fetches": 0, "sector_etf_gaps": 0, "sector_quote_fallbacks": 0,
                       "flow_stock_fetches": 0, "flow_etf_fetches": 0, "flow_cache_hits": 0, "flow_failures": 0,
-                      "wheel_live_failures": 0}
+                      "wheel_live_failures": 0, "price_events_failures": 0, "price_events_unreadable": 0}
 
     # ── 路径（调用时求值）
     def state_dir(self) -> Path:
@@ -1887,8 +1902,11 @@ class AlphaBotService:
             if invalidate:
                 R._invalidate_cached_payload(t)
             raw, reason = R.LG._default_fetch(t, as_of=as_of)
+            if raw is not None:
+                self._yf_stale_seen.pop(t, None)     # CBOE 给了能用的链（别的失败原因说明不了陈旧与否，不动）
             if raw is None and reason == "stale_vintage" and t in YF_FALLBACK_TICKERS:
                 from alphabot import yf_chain
+                self._yf_stale_seen[t] = self.clock()
                 raw, reason = yf_chain.fetch_yf_raw_contracts(t, as_of=as_of)
                 self.stats["yf_fallback_used" if raw is not None else "yf_fallback_failed"] += 1
                 if raw is None and reason == "yf_rate_limited":
@@ -2055,6 +2073,75 @@ class AlphaBotService:
                 "ohlc": {"available": ok, "source": PO.SOURCE, "close_tol": PO.CLOSE_TOL, **n,
                          **({} if ok else {"reason": "no_bar_matched"})}}
 
+    def _events_scan_days(self, start: str, end: str):
+        """`[start, end]` 内每个扫描日的财报 / 除息观测 → `(升序 [(日期, 观测)], 读不了的 {日期: 原因})`。
+        没有扫描文件 ⇒ `(None, {})`。读不了的日子不进序列（「事前最后一次观测」会越过它），但照实给页面、计 stats。"""
+        import earnings_calendar as EC
+        every = self.compare_dates()
+        if not every:
+            return None, {}
+        dates = [d for d in every if start <= d <= end]
+        out, bad = [], {}
+        with self._events_lock:
+            for d in dates:
+                path = self._compare_home() / f".swarm_results_{d}.json"
+                try:
+                    st = path.stat()
+                    key = (st.st_mtime_ns, st.st_size)
+                    ent = self._events_obs.get(d)
+                    if not (ent and ent[0] == key):
+                        raw = json.loads(path.read_text(encoding="utf-8"))
+                        if not isinstance(raw, dict):
+                            raise ValueError("顶层不是对象")
+                        ent = (key, PE.day_observations(raw, EC.from_swarm_entry))
+                        self._events_obs[d] = ent
+                except Exception as exc:  # noqa: BLE001 - 原因原样给页面
+                    _log.warning("价格页事件：扫描结果读不了（%s）：%s: %s", d, type(exc).__name__, exc)
+                    self.stats["price_events_unreadable"] += 1
+                    bad[d] = f"{type(exc).__name__}"
+                    continue
+                out.append((d, ent[1]))
+        return out, bad
+
+    def price_events(self, ticker) -> dict:
+        """价格页日 K 线上的事件标记（v0.45.834）：财报 / 除息（读每日扫描记录）、FOMC / CPI / 非农 / GDP（`economic_calendar`
+        官方日程表）、月度期权到期（第三个周五，休市往前挪）。**不打网**；与 `/api/bars` 分开——这块失败不影响 K 线。"""
+        t = norm_ticker(ticker)
+        b = self.bars(t)
+        if not b.get("available"):
+            return clean_json({"available": False, "ticker": t, "reason": "bars_unavailable"})
+        bar_dates = [str(r.get("date"))[:10] for r in b.get("bars") or [] if isinstance(r, dict) and r.get("date")]
+        today = self.now_fn().date().isoformat()
+        try:
+            from datetime import date as _date
+            import economic_calendar as ECAL
+            import is_trading_day as ITD
+            first = min(bar_dates) if bar_dates else today
+            start = (_date.fromisoformat(first) - timedelta(days=int(PE.RULES["confirm_window_days"]))).isoformat()
+            if self.demo:
+                scan_days, bad, scan_reason = None, {}, "demo"
+            else:
+                scan_days, bad = self._events_scan_days(start, today)
+                scan_reason = None if scan_days is not None else "no_scan_files"
+            macro, macro_reason, health = None, None, None
+            try:
+                span = (_date.fromisoformat(today) - _date.fromisoformat(first)).days + int(PE.RULES["lookahead_days"])
+                macro = ECAL.get_upcoming_events(days=span, ref_date=_date.fromisoformat(first))
+                health = ECAL.get_calendar_health(_date.fromisoformat(today))
+            except Exception as exc:  # noqa: BLE001 - 宏观表坏了只丢这一类
+                _log.warning("价格页事件：宏观日程读取失败：%s: %s", type(exc).__name__, exc)
+                macro_reason = "macro_failed"
+            out = PE.build(bar_dates=bar_dates, today=today, scan_days=scan_days, ticker=t, macro=macro,
+                           is_open=lambda d: ITD.is_trading_day(d)[0], scan_reason=scan_reason, unreadable=bad,
+                           macro_reason=macro_reason, macro_health=health)
+        except Exception as exc:  # noqa: BLE001 - 事件块失败不拖垮价格页
+            self.stats["price_events_failures"] += 1
+            _log.warning("[%s] 价格页事件不可得：%s: %s", t, type(exc).__name__, exc)
+            return clean_json({"available": False, "ticker": t, "reason": f"exception:{type(exc).__name__}"})
+        if not out.get("available"):
+            self.stats["price_events_failures"] += 1
+        return clean_json({**out, "ticker": t})
+
     def minute_bars(self, ticker, date_et: Optional[str] = None) -> dict:
         """某票某个美东日的 1 分钟 K 线 + 同一天盘中快照里的水平路径（**只给单日**，理由同 `intraday`）。
 
@@ -2113,6 +2200,14 @@ class AlphaBotService:
         w = self._watch
         return w["ticker"] if w and self.clock() < w["until"] else None
 
+    def watch_needs_yahoo(self, t: str) -> bool:
+        """此刻拍这只票会不会走 Yahoo 期权链（一次十来个请求，逐分钟拍会打到限流）。常年陈旧的票恒真；其余名单票
+        看 `YF_WATCH_HOLD_SEC` 内最近一次实际取链是不是见到了 CBOE 陈旧。没取过链 ⇒ 假：最多先拍一张，拍的时候就知道了。"""
+        if t in YF_NO_WATCH_TICKERS:
+            return True
+        seen = self._yf_stale_seen.get(t)
+        return seen is not None and (self.clock() - seen) < YF_WATCH_HOLD_SEC
+
     def watch(self, ticker) -> dict:
         """续期盯盘：这只票在租约内每 `WATCH_INTERVAL_SEC` 拍一张快照。返回它**会不会真的被拍**与原因——
         续上了但没人拍（演示 / 没开轮询 / 盘中快照被关 / 不在交易时段）不能回成「盯上了」。"""
@@ -2122,9 +2217,9 @@ class AlphaBotService:
             return {**base, "active": False, "reason": "demo"}
         if t.startswith("_"):
             return {**base, "active": False, "reason": "index_not_supported"}     # 指数一张链几十 MB，不逐分钟拉
-        if t in YF_FALLBACK_TICKERS:
-            # 这些票 CBOE 盘中是陈旧的，现算会改走 Yahoo 的期权链（一次十来个请求）：每分钟一拍很容易把 Yahoo 打到限流，
-            # 一限流 Alpha Bot 里所有走 Yahoo 的功能一起停 180 秒。它们留在原来的间隔上
+        if self.watch_needs_yahoo(t):
+            # 现算会改走 Yahoo 的期权链（一次十来个请求）：每分钟一拍很容易把 Yahoo 打到限流，一限流 Alpha Bot 里
+            # 所有走 Yahoo 的功能一起停 180 秒。它留在原来的间隔上
             return {**base, "active": False, "reason": "yf_fallback_ticker"}
         prev = self.watch_ticker()
         self._watch = {"ticker": t, "until": self.clock() + WATCH_LEASE_SEC}
@@ -2552,6 +2647,8 @@ class IntradayPoller:
         self.status["watch"]["ticker"] = t
         if t is None:
             self._last_watch = None
+            return None
+        if self.service.watch_needs_yahoo(t):     # 登记时还不知道、拍过一张（或别处取链）才发现要走 Yahoo：租约内也停拍
             return None
         if self._last_watch and self._last_watch[0] == t and now_mono - self._last_watch[1] < WATCH_INTERVAL_SEC:
             return None
