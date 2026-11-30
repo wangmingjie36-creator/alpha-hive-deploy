@@ -225,7 +225,12 @@ class TestDeepPage:
         assert 'target: "_blank", rel: "noopener noreferrer"' in link
         assert "Alpha Bot 不取它的数据" in link and "分不出开仓还是平仓" in link and "Mid 判不了" in link
         # 2026-11-29 实测：页面要登录（免费注册）；只摆最近一个交易日 ⇒ 看旧扫描日时要点名「不一定是这一天」
-        assert "要登录" in link and "未核实" in link and "不一定是这页扫描的 ${date" in link
+        assert "要登录" in link and "不一定是这页扫描的 ${date" in link
+        # v0.45.833（2026-11-30 用户登录免费账户实测）：明细表空、按 Side 汇总只给 Bid 侧笔数占比 ⇒ 页面要说清免费看不出主动买，
+        # 不许退回「未核实」，也不许写成「免费能看方向」
+        assert "未核实" not in link and "实测" in link and "要付费" in link and "看不出主动买占多少" in link
+        help_text = (REPO / "alphabot" / "static" / "pages" / "help.js").read_text(encoding="utf-8")
+        assert "看不出主动买占多少" in help_text and "免费账户能看到多少明细未核实" not in help_text
         assert not [w for w in BANNED if w in link], "主动买卖 ≠ 观点，链接说明里也不许出现看涨 / 看跌一类的词"
         help_js = (REPO / "alphabot" / "static" / "pages" / "help.js").read_text(encoding="utf-8")
         assert "Market Chameleon" in help_js and "不取、不存它的数据" in help_js and "要登录" in help_js
