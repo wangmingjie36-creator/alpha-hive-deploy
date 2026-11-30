@@ -41,6 +41,7 @@ from alphabot import money_flow as MF
 from alphabot import options_compare as OC
 from alphabot import premium as PM
 from alphabot import sector_map as SM
+from alphabot import price_events as PE
 from alphabot import price_intraday as PI
 from alphabot import straddle as SD
 from alphabot import strangle_compare as SC
@@ -455,6 +456,10 @@ class AlphaBotService:
         self._premium_rules_cache: Optional[dict] = None     # 规则常量与文案表进程内不变：算一次
         self._cache: Dict[str, tuple] = {}
         self._bars_cache: Dict[tuple, dict] = {}
+        # 价格页事件标记（v0.45.834）：每个扫描日只留各票的财报 / 除息日期表 `{日期: ((mtime_ns, size), 观测)}`——一份原始结果近 2 MB，
+        # 观测只有几 KB；第一次开价格页要把 K 线窗口内的扫描文件各读一遍（约 120 份 × 60 ms），之后只读改过的
+        self._events_obs: Dict[str, tuple] = {}
+        self._events_lock = threading.Lock()
         self._locks: Dict[str, threading.Lock] = {}
         self._locks_guard = threading.Lock()
         self._settings_lock = threading.Lock()
@@ -468,7 +473,7 @@ class AlphaBotService:
                       "sector_quote_fetches": 0, "sector_cache_hits": 0, "sector_failures": 0,
                       "sector_holdings_fetches": 0, "sector_etf_fetches": 0, "sector_etf_gaps": 0, "sector_quote_fallbacks": 0,
                       "flow_stock_fetches": 0, "flow_etf_fetches": 0, "flow_cache_hits": 0, "flow_failures": 0,
-                      "wheel_live_failures": 0}
+                      "wheel_live_failures": 0, "price_events_failures": 0, "price_events_unreadable": 0}
 
     # ── 路径（调用时求值）
     def state_dir(self) -> Path:
@@ -2067,6 +2072,75 @@ class AlphaBotService:
         return {**res, "bars": merged,
                 "ohlc": {"available": ok, "source": PO.SOURCE, "close_tol": PO.CLOSE_TOL, **n,
                          **({} if ok else {"reason": "no_bar_matched"})}}
+
+    def _events_scan_days(self, start: str, end: str):
+        """`[start, end]` 内每个扫描日的财报 / 除息观测 → `(升序 [(日期, 观测)], 读不了的 {日期: 原因})`。
+        没有扫描文件 ⇒ `(None, {})`。读不了的日子不进序列（「事前最后一次观测」会越过它），但照实给页面、计 stats。"""
+        import earnings_calendar as EC
+        every = self.compare_dates()
+        if not every:
+            return None, {}
+        dates = [d for d in every if start <= d <= end]
+        out, bad = [], {}
+        with self._events_lock:
+            for d in dates:
+                path = self._compare_home() / f".swarm_results_{d}.json"
+                try:
+                    st = path.stat()
+                    key = (st.st_mtime_ns, st.st_size)
+                    ent = self._events_obs.get(d)
+                    if not (ent and ent[0] == key):
+                        raw = json.loads(path.read_text(encoding="utf-8"))
+                        if not isinstance(raw, dict):
+                            raise ValueError("顶层不是对象")
+                        ent = (key, PE.day_observations(raw, EC.from_swarm_entry))
+                        self._events_obs[d] = ent
+                except Exception as exc:  # noqa: BLE001 - 原因原样给页面
+                    _log.warning("价格页事件：扫描结果读不了（%s）：%s: %s", d, type(exc).__name__, exc)
+                    self.stats["price_events_unreadable"] += 1
+                    bad[d] = f"{type(exc).__name__}"
+                    continue
+                out.append((d, ent[1]))
+        return out, bad
+
+    def price_events(self, ticker) -> dict:
+        """价格页日 K 线上的事件标记（v0.45.834）：财报 / 除息（读每日扫描记录）、FOMC / CPI / 非农 / GDP（`economic_calendar`
+        官方日程表）、月度期权到期（第三个周五，休市往前挪）。**不打网**；与 `/api/bars` 分开——这块失败不影响 K 线。"""
+        t = norm_ticker(ticker)
+        b = self.bars(t)
+        if not b.get("available"):
+            return clean_json({"available": False, "ticker": t, "reason": "bars_unavailable"})
+        bar_dates = [str(r.get("date"))[:10] for r in b.get("bars") or [] if isinstance(r, dict) and r.get("date")]
+        today = self.now_fn().date().isoformat()
+        try:
+            from datetime import date as _date
+            import economic_calendar as ECAL
+            import is_trading_day as ITD
+            first = min(bar_dates) if bar_dates else today
+            start = (_date.fromisoformat(first) - timedelta(days=int(PE.RULES["confirm_window_days"]))).isoformat()
+            if self.demo:
+                scan_days, bad, scan_reason = None, {}, "demo"
+            else:
+                scan_days, bad = self._events_scan_days(start, today)
+                scan_reason = None if scan_days is not None else "no_scan_files"
+            macro, macro_reason, health = None, None, None
+            try:
+                span = (_date.fromisoformat(today) - _date.fromisoformat(first)).days + int(PE.RULES["lookahead_days"])
+                macro = ECAL.get_upcoming_events(days=span, ref_date=_date.fromisoformat(first))
+                health = ECAL.get_calendar_health(_date.fromisoformat(today))
+            except Exception as exc:  # noqa: BLE001 - 宏观表坏了只丢这一类
+                _log.warning("价格页事件：宏观日程读取失败：%s: %s", type(exc).__name__, exc)
+                macro_reason = "macro_failed"
+            out = PE.build(bar_dates=bar_dates, today=today, scan_days=scan_days, ticker=t, macro=macro,
+                           is_open=lambda d: ITD.is_trading_day(d)[0], scan_reason=scan_reason, unreadable=bad,
+                           macro_reason=macro_reason, macro_health=health)
+        except Exception as exc:  # noqa: BLE001 - 事件块失败不拖垮价格页
+            self.stats["price_events_failures"] += 1
+            _log.warning("[%s] 价格页事件不可得：%s: %s", t, type(exc).__name__, exc)
+            return clean_json({"available": False, "ticker": t, "reason": f"exception:{type(exc).__name__}"})
+        if not out.get("available"):
+            self.stats["price_events_failures"] += 1
+        return clean_json({**out, "ticker": t})
 
     def minute_bars(self, ticker, date_et: Optional[str] = None) -> dict:
         """某票某个美东日的 1 分钟 K 线 + 同一天盘中快照里的水平路径（**只给单日**，理由同 `intraday`）。

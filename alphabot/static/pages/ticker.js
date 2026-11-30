@@ -2,7 +2,7 @@
 import { api, h, helpLink, num, money, pct, pctPts, usdShort, signedPct, distPct, signChip, seg, table, panel, isNum,
   downloadCSV, pref, setPref, timeAgo, SIGN_LABEL, CURVE_LABEL, ROUTE_LABEL, STRUCT_LABEL, TENOR_LABEL,
   EARN_LABEL, SOURCE_LABEL, fill, plain, reasonInfo, fetchReasonText } from "../lib.js";
-import { strikeBars, gammaCurve, lines, columns, payoff, candles, C } from "../charts.js";
+import { strikeBars, gammaCurve, lines, columns, payoff, candles, release, C } from "../charts.js";
 import { minutePrice } from "./price_minute.js";
 import { premium } from "./premium.js";
 import { volume } from "./volume.js";
@@ -410,7 +410,48 @@ async function price(body, d, t, alive) {
     notes.push(h("p", { class: "note" }, `${(o.close_mismatch || 0) + (o.missing || 0)} 根没拼上开高低：`
       + `${o.missing || 0} 根 ${o.source} 没有这一天，${o.close_mismatch || 0} 根两个源的收盘相差超过 ${num((o.close_tol || 0) * 100, 1)}%（口径不同，不硬拼）。`));
   }
+  const evBox = h("div", {}, h("p", { class: "note" }, "正在读事件（财报 / 除息 / 宏观发布 / 期权到期）…"));
   fill(body, panel("日 K 线与今日水平", { right: priceSwitch(body, d, t, alive, "daily"),
-    sub: `最近 ${bars.length} 个交易日（${src}）；${kind}；滚轮可缩放。水平与 ±1σ 带只是今天的，历史水平叠其后价格的图在检验冻结前不提供（见口径页）` }, el, ...notes));
-  candles(el, { bars, hmarks, bands, yFmt: (x) => num(x, 2) });
+    sub: `最近 ${bars.length} 个交易日（${src}）；${kind}；滚轮可缩放。水平与 ±1σ 带只是今天的，历史水平叠其后价格的图在检验冻结前不提供（见口径页）` }, el, evBox, ...notes));
+  const opts = { bars, hmarks, bands, yFmt: (x) => num(x, 2) };
+  const chart = candles(el, opts);
+  // 事件标记（v0.45.834）：K 线先画，事件另一个请求、到了再重画——这块失败只影响标记，不影响 K 线
+  let ev = null;
+  try { ev = await api(`/api/price-events/${encodeURIComponent(t)}`); } catch (e) { ev = { available: false, reason: e?.message || "请求失败" }; }
+  if (!alive()) return;
+  if (!ev?.available) {
+    fill(evBox, h("p", { class: "note" }, `事件标记不可得（${ev?.reason || "原因不明"}），K 线不受影响。`));
+    return;
+  }
+  const z = chart.getOption()?.dataZoom?.[0];        // 等事件的这几秒里用户可能已经缩放过：重画时保留
+  release(chart);
+  candles(el, { ...opts, events: ev.on_chart || [], zoom: z ? { start: z.start, end: z.end } : undefined });
+  fill(evBox, ...eventNotes(ev));
+}
+
+// 价格页事件标记的图下说明：图例、接下来、判不了的原因、没画上的事件、怎么读。文字由服务端给，这里只排版
+function eventNotes(ev) {
+  const K = ev.kinds || {};
+  const md = (s) => String(s || "").slice(5);
+  const chipOf = (it) => h("span", { class: "chip", title: it.detail }, `${md(it.date)} ${it.letter} ${it.name}`);
+  const out = [h("p", { class: "note" }, "K 线底下的小方块是排了期的事件（同一天几件合成一块，财报那块是强调色）：",
+    Object.values(K).map((k) => `${k.letter} ${k.name}`).join(" · "), "。鼠标移到那一根看详情。")];
+  const up = ev.upcoming || [];
+  out.push(h("p", { class: "note" }, `接下来（到 ${ev.horizon}）：`, ...(up.length ? up.map(chipOf) : ["这几类事件都没有排期"])));
+  const st = ev.status || {};
+  const warns = [];
+  for (const k of ["earnings", "exdiv", "macro"]) {
+    const s = st[k] || {};
+    if (s.ok === false) warns.push(`${k === "macro" ? "宏观发布" : K[k]?.name}：${s.reason_zh || s.reason}`);
+    for (const n of [s.gap_note, s.stale_note, s.horizon_note]) if (n) warns.push(n);
+  }
+  if (st.earnings?.ok === false && st.exdiv?.ok === false && st.earnings.reason === st.exdiv.reason) warns.splice(0, 2, `财报 / 除息：${st.earnings.reason_zh || st.earnings.reason}`);
+  const un = ev.unplaced || [];
+  if (un.length) warns.push(`${un.length} 件事落在图的日期范围里、但那天没有 K 线（休市或日线缺这一根），没画：${un.map((it) => `${it.date} ${it.name}`).join("、")}`);
+  const bad = Object.keys(ev.unreadable || {});
+  if (bad.length) warns.push(`${bad.length} 份扫描结果读不了（${bad.join("、")}），那几天的财报 / 除息记录跳过了`);
+  if (warns.length) out.push(h("ul", { class: "note" }, warns.map((w) => h("li", {}, w))));
+  const notes = Object.values(ev.notes || {});
+  if (notes.length) out.push(h("details", { class: "note" }, h("summary", {}, "这些标记怎么读"), h("ul", {}, notes.map((n) => h("li", {}, n)))));
+  return out;
 }
