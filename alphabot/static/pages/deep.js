@@ -316,12 +316,15 @@ function macro(d) {
 
 // 逐笔成交外链（v0.45.832）：扫描数据没有买卖方向 ⇒ 给一个去 Market Chameleon 看逐笔「Side」列的入口。
 // ⚠️ 只是链接：Alpha Bot 不取、不存它的任何数据（对方条款禁止自动抓取），由用户在自己的浏览器里打开
-const MC_TS = (t) => `https://marketchameleon.com/Overview/${encodeURIComponent(t)}/Option-Trades/Time-And-Sales`;
-function mcLink(ticker) {
+// 代码写法：本站沿用 Yahoo 的 BRK-B，对方要 BRK.B（BRK-B 实测 404，2026-11-29）
+const MC_TS = (t) => `https://marketchameleon.com/Overview/${encodeURIComponent(t.replace(/-/g, "."))}/Option-Trades/Time-And-Sales`;
+// date = 这页的扫描日：对方只摆最近一个交易日（再往前是付费功能），和扫描日不一定是同一天 ⇒ 页面上点名
+function mcLink(ticker, date) {
   if (!ticker) return null;
   return note("想看每一笔是打在买一价还是卖一价：",
     h("a", { href: MC_TS(ticker), target: "_blank", rel: "noopener noreferrer" }, `Market Chameleon 上 ${ticker} 的期权逐笔成交 ↗`),
-    "（第三方网站，免费页延迟 15 分钟、只有当天）。「Side」列 Ask / Above = 买方主动，Bid / Below = 卖方主动，Mid 判不了；",
+    `（第三方网站，要登录、注册免费，免费账户能看到多少明细未核实；数据延迟 15 分钟，只摆最近一个交易日，不一定是这页扫描的 ${date || "那一天"}）。`,
+    "「Side」列 Ask / Above = 买方主动，Bid / Below = 卖方主动，Mid 判不了；",
     "组合单拆开看单腿常落在中间或方向反着，主动买卖也分不出开仓还是平仓。Alpha Bot 不取它的数据，只是打开这个页面。");
 }
 
@@ -366,7 +369,7 @@ function positioning(d) {
   return sec("positioning", "做市商与大额成交",
     h("h3", {}, "做市商对冲"), note(dl.assumption), ...dealer,
     h("h3", {}, "大额成交", h("span", { class: "sub" }, ` 当天成交权利金 ≥ ${usd(bg.threshold_usd)} 的合约`)), note(bg.caveat),
-    mcLink(d.ticker),
+    mcLink(d.ticker, d.date),
     facts(bg.facts),
     bg.top.length ? h("div", {}, h("h3", {}, "今天金额最大的几个合约", bg.n_more ? h("span", { class: "sub" }, ` 另有 ${num(bg.n_more, 0)} 个`) : null), table(topCols, bg.top)) : null,
     fo.available && fo.rows.length ? h("div", {}, h("h3", {}, `上一次（${fo.prev_date || "—"}）的大额成交，这一次还在不在`,

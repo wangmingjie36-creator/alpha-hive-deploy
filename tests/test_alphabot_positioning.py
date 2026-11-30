@@ -220,15 +220,39 @@ class TestDeepPage:
         # 对方条款禁止自动抓取 ⇒ 只许在页面上当链接，服务端任何 Python 都不许碰这个站（谁加了取数，这里红）
         js = (REPO / "alphabot" / "static" / "pages" / "deep.js").read_text(encoding="utf-8")
         body = js.split("function positioning(d) {")[1].split("\nfunction ")[0]
-        assert "note(bg.caveat),\n    mcLink(d.ticker)," in body, "链接紧跟在「看不到买卖方向」的限制说明后面"
-        link = js.split("function mcLink(ticker) {")[1].split("\n}\n")[0]
-        assert 'target: "_blank", rel: "noopener noreferrer"' in link and "encodeURIComponent(t)" in js
+        assert "note(bg.caveat),\n    mcLink(d.ticker, d.date)," in body, "链接紧跟在「看不到买卖方向」的限制说明后面"
+        link = js.split("function mcLink(ticker, date) {")[1].split("\n}\n")[0]
+        assert 'target: "_blank", rel: "noopener noreferrer"' in link
         assert "Alpha Bot 不取它的数据" in link and "分不出开仓还是平仓" in link and "Mid 判不了" in link
+        # 2026-11-29 实测：页面要登录（免费注册）；只摆最近一个交易日 ⇒ 看旧扫描日时要点名「不一定是这一天」
+        assert "要登录" in link and "未核实" in link and "不一定是这页扫描的 ${date" in link
         assert not [w for w in BANNED if w in link], "主动买卖 ≠ 观点，链接说明里也不许出现看涨 / 看跌一类的词"
+        help_js = (REPO / "alphabot" / "static" / "pages" / "help.js").read_text(encoding="utf-8")
+        assert "Market Chameleon" in help_js and "不取、不存它的数据" in help_js and "要登录" in help_js
+
+    def test_trade_side_link_maps_ticker_spelling(self):
+        # 本站沿用 Yahoo 写法 BRK-B，对方要 BRK.B（BRK-B 实测 404）——在 node 里真跑 MC_TS。node 缺失 ⇒ 红（不 skip）
+        import json
+        import shutil
+        import subprocess
+        node = shutil.which("node")
+        assert node, "需要 node 来真跑 MC_TS；本机 / CI 都应有 node"
+        js = (REPO / "alphabot" / "static" / "pages" / "deep.js").read_text(encoding="utf-8")
+        line = next(x for x in js.splitlines() if x.startswith("const MC_TS = "))
+        script = line + "\nconsole.log(JSON.stringify(['NVDA', 'BRK-B'].map(MC_TS)));"
+        r = subprocess.run([node, "-e", script], capture_output=True, text=True, timeout=60)
+        assert r.returncode == 0, r.stderr[:600]
+        nvda, brk = json.loads(r.stdout.strip().splitlines()[-1])
+        assert nvda == "https://marketchameleon.com/Overview/NVDA/Option-Trades/Time-And-Sales"
+        assert brk == "https://marketchameleon.com/Overview/BRK.B/Option-Trades/Time-And-Sales"
+        # 关注名单里有别的非字母写法就红：逐个确认过对方的写法再加映射
+        import config
+        assert sorted(t for t in config.WATCHLIST if not t.isalpha()) == ["BRK-B"]
+
+    def test_trade_side_link_is_not_fetched_server_side(self):
+        # 对方条款禁止自动抓取 ⇒ alphabot/ 下任何 Python 碰这个站就红（以后谁想改成服务端取数，先回头看条款）
         py = [p for p in (REPO / "alphabot").rglob("*.py") if "marketchameleon" in p.read_text(encoding="utf-8").lower()]
         assert py == [], f"Market Chameleon 只许做页面外链，不许服务端取数：{py}"
-        help_js = (REPO / "alphabot" / "static" / "pages" / "help.js").read_text(encoding="utf-8")
-        assert "Market Chameleon" in help_js and "不取、不存它的数据" in help_js
 
     def test_service_passes_the_previous_scan_of_the_same_ticker(self, tmp_path):
         import json
