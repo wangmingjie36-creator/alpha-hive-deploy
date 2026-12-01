@@ -98,8 +98,8 @@ class TestFlagCumulative:
 
 class TestReconcile:
     @pytest.mark.parametrize("total,daily,why", [
-        (85.0, 100.0, None), (60.0, 100.0, None), (115.0, 100.0, None),
-        (59.0, 100.0, "recon_low"), (116.0, 100.0, "recon_high")])
+        (85.0, 100.0, None), (30.0, 100.0, None), (115.0, 100.0, None), (48.0, 100.0, None),   # 48：JNJ 完整一天（v0.45.837）
+        (29.0, 100.0, "recon_low"), (116.0, 100.0, "recon_high")])
     def test_band(self, total, daily, why):
         ratio, reason = VP.reconcile(total, daily)
         assert reason == why and ratio == pytest.approx(total / daily)
@@ -181,11 +181,22 @@ class TestAssemble:
         assert out["open_volume_excluded"] == 2_000_000 and out["open_share"] > 0.5
         assert max(b["hi"] for b in out["bins"]) < 101           # 150 那根没进分布
 
-    def test_a_price_jump_refuses_the_whole_window(self):
+    def test_a_price_jump_keeps_only_the_days_after_it(self):
+        """v0.45.837 起：跳变之前的日子不用（明细写明），之后的照画——半年窗口里一次拆股不该让整页空白。"""
         raw = _days()
         raw["2026-11-26"] = _day(px=50.0)
+        raw["2026-11-27"] = _day(px=50.0)
         out = VP.assemble(raw, sorted(raw), {})
-        assert out["available"] is False and out["reason"] == "price_jump" and out["jump"] == ["2026-11-25", "2026-11-26"]
+        assert out["available"] and out["jump"] == ["2026-11-25", "2026-11-26"]
+        by = {d["date"]: d for d in out["days"]}
+        assert by["2026-11-25"]["reason"] == "before_jump" and not by["2026-11-25"]["used"]
+        assert by["2026-11-27"]["used"] and out["n_days_used"] == 2
+        assert max(b["hi"] for b in out["bins"]) < 60           # 100 附近的旧价位没进分布
+
+    def test_only_the_last_jump_counts(self):
+        meds = {"2026-11-23": 100.0, "2026-11-24": 50.0, "2026-11-25": 50.0, "2026-11-26": 100.0}
+        days = [{"date": d, "rows": [{"close": m}]} for d, m in meds.items()]
+        assert VP.price_jump(days) == ("2026-11-25", "2026-11-26")
 
     def test_too_few_bars(self):
         out = VP.assemble({"2026-11-24": _day(n=20)}, ["2026-11-24"], {})
@@ -283,8 +294,83 @@ class TestFetch:
         used = {kv.value for n in ast.walk(tree) if isinstance(n, ast.Dict)
                 for k, kv in zip(n.keys, n.values)
                 if isinstance(k, ast.Constant) and k.value == "reason" and isinstance(kv, ast.Constant) and kv.value}
-        used |= {"recon_high", "recon_low"}          # `reconcile` 以元组返回，不在字典里
+        used |= {"recon_high", "recon_low", "no_daily"}   # `reconcile` / `clean_day` 以元组返回，不在字典里
         assert used | {"not_wired"} == set(VP.REASONS) | set(VP.DAY_REASONS), used ^ (set(VP.REASONS) | set(VP.DAY_REASONS))
+
+
+# ───────────────────────────── 第二期：5 / 60 分钟线（v0.45.837）
+def _hours(vols, px=100.0):
+    """一天的 60 分钟线：09:30、10:30 … 每根给定的量。"""
+    return [_bar(f"{9 + k:02d}:30", px, v, width=2.0) for k, v in enumerate(vols)]
+
+
+class TestCoarseIntervals:
+    def test_intervals_and_windows_are_consistent(self):
+        for w, spec in VP.WINDOWS.items():
+            assert spec["interval"] in VP.INTERVALS and spec["label"]
+        assert VP.INTERVALS["1m"]["today"] and not VP.INTERVALS["5m"]["today"] and not VP.INTERVALS["60m"]["today"]
+        assert VP.INTERVALS["5m"]["lookback"] < 60                   # Yahoo 5 分钟线 60 天
+        assert VP.WINDOWS["100d"]["days"] <= 118                      # 日线只有 120 根（共享入口），60 分钟线每天都要对账
+
+    def test_five_minute_bars_use_a_thirty_minute_second_rule(self):
+        """5 分钟线的第二道判据门槛是 6 根（≈ 30 分钟），不是 1 分钟线的 30 根（= 2.5 小时）。"""
+        rows = _day(n=40, vol=1000.0, open_vol=60000.0)              # 开盘那根很大：第一道（含开盘）够不着
+        bad = _with_cumulative(rows, 10)
+        bad[10]["volume"] -= 60000.0 * 0.6                           # 11-11 形状：累计值里只算进了开盘的一部分
+        _, c1 = VP.flag_cumulative(bad, min_prior_ex=VP.INTERVALS["1m"]["min_prior_ex"])
+        _, c5 = VP.flag_cumulative(bad, min_prior_ex=VP.INTERVALS["5m"]["min_prior_ex"])
+        assert c1["cumulative"] == 0 and c5["cumulative"] == 1
+
+    def test_sixty_minute_day_that_reconciles_is_not_screened(self):
+        """BILI 实测形状：收盘前那根顶得上此前几小时的合计，但整天对得上 ⇒ 不洗（逐根判会把它当累计值误删）。"""
+        rows = _hours([300, 150, 100, 100, 120, 150, 900])            # 合计 1820，最后一根 ≥ 此前 820 × 0.85
+        cleaned, cnt, why = VP.clean_day(rows, 2000.0, "60m")
+        assert why is None and cnt["cumulative"] == 0 and cnt["screened"] is False
+        assert VP.day_total(cleaned) == 1820
+        _, c_always = VP.flag_cumulative(rows)                       # 对照：逐根判确实会误删
+        assert c_always["cumulative"] == 1
+
+    def test_sixty_minute_day_that_does_not_reconcile_is_screened(self):
+        rows = _hours([300, 150, 100, 100, 650, 150, 120])           # 14:30 那根是此前累计（650）⇒ 合计 1570 vs 日线 1100
+        cleaned, cnt, why = VP.clean_day(rows, 1100.0, "60m")
+        assert why is None and cnt["screened"] and cnt["cumulative"] == 1 and VP.day_total(cleaned) == 920
+
+    def test_sixty_minute_cumulative_right_after_a_zero_bar_is_caught(self):
+        """NVDA 2026-07-30 实测形状（百万股）：33.8, 19.0, 0, 74.5, 7.6, 10.4, 11.9，日线 129.0——第 4 根是累计值，此前只接受了
+        2 根；1 / 5 分钟线的门槛（3 根）会漏，60 分钟线只在整天对不上时才判、门槛放到 1。"""
+        rows = _hours([33.8, 19.0, 0, 74.5, 7.6, 10.4, 11.9])
+        cleaned, cnt, why = VP.clean_day(rows, 129.0, "60m")
+        assert cnt["screened"] and cnt["cumulative"] == 1 and cnt["no_volume"] == 1
+        ratio, why2 = VP.reconcile(VP.day_total(cleaned), 129.0)
+        assert why2 is None and ratio == pytest.approx(82.7 / 129.0)
+        _, c3 = VP.flag_cumulative(rows, min_prior=3)
+        assert c3["cumulative"] == 0                                 # 对照：门槛 3 根确实漏
+
+    def test_sixty_minute_day_without_daily_is_not_used(self):
+        _, _, why = VP.clean_day(_hours([300, 150, 100, 100, 120, 150, 200]), None, "60m")
+        assert why == "no_daily"
+        out = VP.assemble({"2026-11-24": _hours([300] * 7)}, ["2026-11-24"], {}, interval="60m")
+        assert out["days"][0]["reason"] == "no_daily" and not out["days"][0]["used"]
+
+    def test_sixty_minute_open_bar_is_in_the_profile(self):
+        day = _hours([5000, 100, 100, 100, 100, 100, 100], px=100.0)
+        day[0].update({"low": 120.0, "high": 121.0, "open": 120.5, "close": 120.5})   # 开盘那小时在 120
+        # 一天 7 根，凑够 MIN_BARS 要很多天
+        many = {f"2026-{m:02d}-{dd:02d}": [dict(r) for r in day] for m in (9, 10) for dd in range(1, 29)}
+        dv = {d: 5600.0 for d in many}
+        out = VP.assemble(many, sorted(many), dv, interval="60m")
+        assert out["available"] and out["open_excluded"] is False and out["open_volume_excluded"] == 0
+        assert 120 <= out["poc"] <= 121                              # 开盘那小时的量在分布里
+
+    def test_window_without_a_day_count_takes_everything_in_the_lookback(self):
+        desc = ["2026-11-27", "2026-11-25", "2026-10-03", "2026-10-02"]
+        assert VP.window_days(desc, None, "2026-11-30", 58) == (["2026-10-03", "2026-11-25", "2026-11-27"], False)
+
+    def test_complete_day_of_a_closing_auction_heavy_ticker_is_kept(self):
+        """JNJ / COST：390 根一根不缺的日子，盘中合计只有日线的 0.48–0.7（收盘集合竞价大）⇒ 不判「缺了一大段」；
+        2026-01-30 那种只剩一两个小时的（0.10–0.21）照样不用。"""
+        assert VP.reconcile(48.0, 100.0) == (0.48, None)
+        assert VP.reconcile(15.0, 100.0)[1] == "recon_low"
 
 
 # ───────────────────────────── 服务
@@ -302,7 +388,7 @@ class _Recorder:
     def __init__(self, fail=None):
         self.calls, self.fail = [], fail
 
-    def __call__(self, t, start, end):
+    def __call__(self, t, start, end, interval="1m"):
         self.calls.append((start, end))
         if self.fail and self.fail(start):
             return {}, {"reason": "rate_limited", "retry_after_sec": 120}
@@ -360,12 +446,12 @@ class TestService:
         assert out["daily_source"] == "twelve_data"
 
     def test_the_running_minute_of_today_is_dropped(self, tmp_path):
-        def fn(t, start, end):
+        def fn(t, start, end, interval="1m"):
             return {"2026-11-30": _day(n=200)}, {"reason": None}       # 09:30 起 200 根，含 12:00 之后的
         s = AlphaBotService(state_dir=tmp_path, bars_fn=lambda t: {"available": False}, vprofile_fn=fn,
                             now_fn=lambda: NOW, clock=_Clock())
         s.volume_profile("NVDA", "5d")
-        rows = s._vprofile_days[("NVDA", "2026-11-30")][1]
+        rows = s._vprofile_days[("NVDA", "1m", "2026-11-30")][1]
         assert rows[-1]["t"] < "12:00" and len(rows) == 150
 
     def test_injected_bars_without_fn_never_reaches_the_network(self, tmp_path):
@@ -411,13 +497,57 @@ class TestService:
         """请求成功但没给数据（Yahoo 一时没给）的日子按 TTL 重取，不能缓存成「永远没有」。"""
         calls, clock = [], _Clock()
 
-        def fn(t, start, end):
+        def fn(t, start, end, interval="1m"):
             calls.append(start)
             return ({}, {"reason": None, "empty": True}) if len(calls) == 1 else _Recorder()(t, start, end)
         s = _svc(tmp_path, fn, clock=clock)
         assert s.volume_profile("NVDA", "5d")["n_days_used"] < 5
         clock.t += VPROFILE_TTL_TODAY_SEC + 1
         assert s.volume_profile("NVDA", "5d")["n_days_used"] == 5
+
+    def test_coarse_windows_pick_their_interval_and_skip_today(self, tmp_path):
+        """「近 2 个月」走 5 分钟线、「近 100 日」走 60 分钟线；两者都只用收完的日子（今天不取）。"""
+        seen = []
+
+        def fn(t, start, end, interval="1m"):
+            seen.append((interval, start, end))
+            return _Recorder()(t, start, end, interval)
+        s = _svc(tmp_path, fn)
+        two = s.volume_profile("NVDA", "2mo")
+        assert two["interval"] == "5m" and two["includes_today"] is False and "2026-11-30" not in two["wanted_days"]
+        assert two["wanted_days"][0] >= "2026-10-03" and len(two["wanted_days"]) >= 38   # 回溯 58 个日历日内的全部交易日
+        assert {iv for iv, _, _ in seen} == {"5m"}
+        for _, a, b in seen:
+            assert (datetime.fromisoformat(b) - datetime.fromisoformat(a)).days <= VP.INTERVALS["5m"]["chunk"]
+            assert a >= "2026-10-02"                                  # Yahoo 5 分钟线只给 60 天
+        seen.clear()
+        hund = s.volume_profile("NVDA", "100d")
+        assert hund["interval"] == "60m" and len(hund["wanted_days"]) == 100 and "2026-11-30" not in hund["wanted_days"]
+        assert {iv for iv, _, _ in seen} == {"60m"} and len(seen) == 1           # 一次请求
+        assert {d["reason"] for d in hund["days"]} == {"no_daily"}                # 没给日线 ⇒ 60 分钟线判不了、不用
+        assert hund["available"] is False
+
+    def test_hundred_day_window_reconciles_every_day_against_the_daily_bars(self, tmp_path):
+        days = []
+        d = datetime(2026, 11, 27).date()
+        while len(days) < 130:
+            if d.weekday() < 5:
+                days.append(d.isoformat())
+            d -= pd.Timedelta(days=1)
+        bars = {"available": True, "source": "twelve_data",
+                "bars": [{"date": x, "close": 100.0, "volume": 139000.0 / 0.85} for x in days]}
+        out = _svc(tmp_path, _Recorder(), bars=bars).volume_profile("NVDA", "100d")
+        used = [x for x in out["days"] if x["used"]]
+        assert out["available"] and out["open_excluded"] is False
+        assert len(used) >= 95 and all(x["ratio"] == pytest.approx(0.85, abs=0.01) for x in used)
+
+    def test_intervals_have_separate_caches(self, tmp_path):
+        rec = _Recorder()
+        s = _svc(tmp_path, rec)
+        s.volume_profile("NVDA", "5d")
+        n = len(rec.calls)
+        s.volume_profile("NVDA", "2mo")
+        assert len(rec.calls) > n                                    # 1 分钟线缓存不冒充 5 分钟线
 
     def test_days_beyond_the_lookback_are_pruned(self, tmp_path):
         state = {"now": NOW}
@@ -426,7 +556,7 @@ class TestService:
         s.volume_profile("NVDA", "5d")
         state["now"] = datetime(2027, 1, 15, 12, 0, tzinfo=ET)
         s.volume_profile("NVDA", "5d")
-        assert all(d >= "2026-12-17" for (_, d) in s._vprofile_days)
+        assert all(d >= "2026-12-17" for (_, _, d) in s._vprofile_days)
 
 
 class TestRouteAndPage:
@@ -441,7 +571,7 @@ class TestRouteAndPage:
         m = _svc(tmp_path, _Recorder()).meta_texts()
         assert m["volume_profile"] == VP.RULES
         help_js = (REPO / "alphabot/static/pages/help.js").read_text(encoding="utf-8")
-        for key in ("cum_ratio", "recon_lo", "recon_hi", "hvn_x", "lvn_x", "value_area", "lookback_cal_days"):
+        for key in ("cum_ratio", "recon_lo", "recon_hi", "hvn_x", "lvn_x", "value_area", "intervals"):
             assert f"vp.{key}" in help_js, key
 
     def test_page_is_wired_and_has_no_inline_style_or_timers(self):
@@ -450,3 +580,6 @@ class TestRouteAndPage:
         assert "style=" not in page and "setTimeout" not in page and "setInterval" not in page
         assert ticker.count("profilePanel(profBox, t, alive)") == 2      # 日线取到 / 取不到两条分支都画
         assert "/api/volume-profile/" in page
+        import re
+        opts = re.search(r"const WINDOW_OPTS = \[(.*?)\];", page).group(1)
+        assert set(re.findall(r'\["(\w+)", "', opts)) == set(VP.WINDOWS)        # 按钮与服务端窗口一一对应
