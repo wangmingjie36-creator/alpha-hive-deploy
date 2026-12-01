@@ -367,7 +367,9 @@ def window_days(trading_days_desc: Iterable[str], n: int, today: str) -> Tuple[L
             cut = True
             break
         out.append(d)
-    return sorted(out), cut
+    # 候选日本身只往回列到回溯上限（`service._vprofile_trading_days`），所以「不够 n 个」也是被回溯上限截的
+    # （2026-11-30 开盘前：往回 29 天只有 19 个交易日，20 日窗口实为 19 天，页面要说出来）
+    return sorted(out), cut or len(out) < n
 
 
 def chunks(days: Sequence[str], span: int = CHUNK_CAL_DAYS) -> List[Tuple[str, str]]:

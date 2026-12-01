@@ -359,7 +359,8 @@ class AlphaBotService:
         self._minute_cache: Dict[tuple, tuple] = {}
         # 价格档成交分布（v0.45.835）：`vprofile_fn(标的, 起, 止) -> ({日期: 分钟线}, {reason, …})`（`[起, 止)`）。缺省接线规则同
         # `minute_fn`（注入了日线而没给它 ⇒ 不取；演示 ⇒ 合成）。`{(标的, 日期): (取到的时刻, 原始分钟线)}`：过去的日子取到就定了，
-        # 今天按 `VPROFILE_TTL_TODAY_SEC` 重取；请求成功但那天没数据的也记一个空表（同一段里别的日子有数据 ⇒ 这天确实没有）
+        # 今天按 `VPROFILE_TTL_TODAY_SEC` 重取。值是 `(取到的时刻, 分钟线, 取数那天的美东日期)`：只有「在那天之后才取的、且有数据」
+        # 才算定稿——盘中取的今天过了午夜仍是半天、不能当定稿；请求成功但那天没数据的空表也按 TTL 重取（可能是 Yahoo 一时没给）
         self.vprofile_fn = vprofile_fn
         self._vprofile_default = vprofile_fn is None and bars_fn is None and not demo
         self._vprofile_days: Dict[tuple, tuple] = {}
@@ -2256,9 +2257,15 @@ class AlphaBotService:
         out.update({"calendar_note": cal_note, "lookback_cut": cut, "wanted_days": wanted})
         failed, fail = set(), None
         with self._lock_for("vprofile:" + t):
+            floor = (now.date() - timedelta(days=VP.LOOKBACK_CAL_DAYS)).isoformat()
+            for k in [k for k in self._vprofile_days if k[0] == t and k[1] < floor]:
+                del self._vprofile_days[k]                    # 回溯上限以外的日子再也用不到
+
             def fresh(d):
                 hit = self._vprofile_days.get((t, d))
-                return hit is not None and (d < today or self.clock() - hit[0] < VPROFILE_TTL_TODAY_SEC)
+                if hit is None:
+                    return False
+                return (bool(hit[1]) and hit[2] > d) or self.clock() - hit[0] < VPROFILE_TTL_TODAY_SEC
             missing = [d for d in wanted if not fresh(d)]
             for start, end in VP.chunks(missing):
                 part = [d for d in missing if start <= d < end]
@@ -2280,7 +2287,7 @@ class AlphaBotService:
                     rows = list(got.get(d) or [])
                     if d == today:
                         rows = PI.drop_forming(rows, d, now)[0]
-                    self._vprofile_days[(t, d)] = (self.clock(), rows)
+                    self._vprofile_days[(t, d)] = (self.clock(), rows, today)
             raw = {d: self._vprofile_days[(t, d)][1] for d in wanted
                    if d not in failed and (t, d) in self._vprofile_days and self._vprofile_days[(t, d)][1]}
         daily: Dict[str, float] = {}

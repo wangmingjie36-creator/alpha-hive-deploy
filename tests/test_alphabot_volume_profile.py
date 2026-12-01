@@ -210,6 +210,11 @@ class TestWindow:
         days, cut = VP.window_days(desc, 5, "2026-11-30")
         assert days == ["2026-11-25", "2026-11-27", "2026-11-30"] and cut is True     # 10-30 早于 29 天
 
+    def test_running_out_of_candidates_also_counts_as_cut(self):
+        """服务给的候选日只往回列到回溯上限，列完了还不够 n 个也是被截短（二次检查查出：之前只在碰到更早的日子时才标，
+        而候选里根本没有更早的日子 ⇒ 这个标记恒为 False）。"""
+        assert VP.window_days(["2026-11-30", "2026-11-27"], 5, "2026-11-30") == (["2026-11-27", "2026-11-30"], True)
+
     def test_chunks_never_span_more_than_the_limit(self):
         days = ["2026-11-02", "2026-11-03", "2026-11-06", "2026-11-09", "2026-11-10", "2026-11-17"]
         out = VP.chunks(days)
@@ -379,6 +384,49 @@ class TestService:
         early = datetime(2026, 11, 30, 9, 30, 20, tzinfo=ET)
         out = _svc(tmp_path, _Recorder(), now=early).volume_profile("NVDA", "5d")
         assert "2026-11-30" not in out["wanted_days"]
+
+    def test_twenty_day_window_before_the_open_says_it_was_cut(self, tmp_path):
+        """11-30 开盘前往回 29 天只有 19 个交易日（含感恩节）：20 日窗口实为 19 天，页面要说「被截短」。"""
+        early = datetime(2026, 11, 30, 9, 0, tzinfo=ET)
+        out = _svc(tmp_path, _Recorder(), now=early).volume_profile("NVDA", "20d")
+        assert len(out["wanted_days"]) == 19 and out["lookback_cut"] is True
+
+    def test_today_fetched_intraday_is_refetched_after_midnight(self, tmp_path):
+        """盘中取的「今天」只是半天：过了午夜它变成过去的日子，但不能就此当定稿（否则对账偏低、整天被扔到重启为止）。"""
+        state, rec, clock = {"now": NOW}, _Recorder(), _Clock()
+        s = AlphaBotService(state_dir=tmp_path, bars_fn=lambda t: {"available": False}, vprofile_fn=rec,
+                            now_fn=lambda: state["now"], clock=clock)
+        s.volume_profile("NVDA", "5d")
+        state["now"], clock.t = datetime(2026, 12, 1, 12, 0, tzinfo=ET), clock.t + 86400
+        n = len(rec.calls)
+        s.volume_profile("NVDA", "5d")
+        assert any(a <= "2026-11-30" < b for a, b in rec.calls[n:])
+        assert not any(a <= "2026-11-25" < b for a, b in rec.calls[n:])   # 在之后才取的过去日子仍是定稿
+        m = len(rec.calls)
+        clock.t += 60
+        s.volume_profile("NVDA", "5d")
+        assert not any(a <= "2026-11-30" < b for a, b in rec.calls[m:])   # 12-01 取到的 11-30 是定稿了
+
+    def test_an_empty_answer_is_not_cached_forever(self, tmp_path):
+        """请求成功但没给数据（Yahoo 一时没给）的日子按 TTL 重取，不能缓存成「永远没有」。"""
+        calls, clock = [], _Clock()
+
+        def fn(t, start, end):
+            calls.append(start)
+            return ({}, {"reason": None, "empty": True}) if len(calls) == 1 else _Recorder()(t, start, end)
+        s = _svc(tmp_path, fn, clock=clock)
+        assert s.volume_profile("NVDA", "5d")["n_days_used"] < 5
+        clock.t += VPROFILE_TTL_TODAY_SEC + 1
+        assert s.volume_profile("NVDA", "5d")["n_days_used"] == 5
+
+    def test_days_beyond_the_lookback_are_pruned(self, tmp_path):
+        state = {"now": NOW}
+        s = AlphaBotService(state_dir=tmp_path, bars_fn=lambda t: {"available": False}, vprofile_fn=_Recorder(),
+                            now_fn=lambda: state["now"], clock=_Clock())
+        s.volume_profile("NVDA", "5d")
+        state["now"] = datetime(2027, 1, 15, 12, 0, tzinfo=ET)
+        s.volume_profile("NVDA", "5d")
+        assert all(d >= "2026-12-17" for (_, d) in s._vprofile_days)
 
 
 class TestRouteAndPage:

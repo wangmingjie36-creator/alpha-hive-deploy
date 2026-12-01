@@ -69,7 +69,7 @@ function render(p, sw, again) {
   if (p.lookback_cut) notes.push(h("p", { class: "note" }, `Yahoo 的 1 分钟线只能取到约 ${R.lookback_cal_days} 个日历日以内，窗口被截短了。`));
   if (p.calendar_note) notes.push(h("p", { class: "note" }, `交易日历读不了（${p.calendar_note}），按工作日判的哪几天开市。`));
   const summary = h("div", { class: "levels" },
-    card("POC（成交最多的价位）", num(p.poc), `档宽 ${num(p.step, p.step < 1 ? 2 : 0)}`),
+    card("POC（成交最多的价位）", num(p.poc), `档宽 ${stepText(p.step)}`),
     card(`价值区（${num((R.value_area || 0) * 100, 0)}% 成交）`, `${num(p.val)} ~ ${num(p.vah)}`,
       isNum(p.last_price) ? `最新收盘 ${num(p.last_price)}，${WHERE[p.where] || "—"}` : "—"),
     card("上方最近", `HVN ${lv(p.nearest_hvn?.above)} · LVN ${lv(p.nearest_lvn?.above)}`, "HVN = 成交密集，LVN = 成交稀疏"),
@@ -91,6 +91,8 @@ function render(p, sw, again) {
 }
 
 const lv = (x) => (isNum(x) ? num(x) : "—");
+// 档宽是 {1, 2, 2.5, 5} × 10^k：按它自己的小数位写（固定 0 / 2 位会把 2.5 写成 3、0.025 写成 0.03）
+const stepText = (s) => (isNum(s) ? num(s, Math.min(4, (String(s).split(".")[1] || "").length)) : "—");
 // 与「水平」子页的读数卡同一套样式（.levels / .level）
 function card(label, value, sub) {
   return h("div", { class: "level" }, h("div", { class: "k" }, label), h("div", { class: "v" }, value),
