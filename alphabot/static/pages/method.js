@@ -48,7 +48,7 @@ export async function renderMethod(root, alive) {
 
     h("h2", {}, "与 GEXBot 的差别"),
     h("ul", {},
-      h("li", {}, "数据：CBOE 15 分钟延迟快照 + 前一交易日 OI；没有逐笔成交，所以不做 GEXBot 的 State / Orderflow（靠成交分类推断仓位）。"),
+      h("li", {}, "数据：约 15 分钟延迟的行情快照（一般是 CBOE，备用名单里的票陈旧时是 Yahoo）+ 前一交易日 OI；没有逐笔成交，所以不做 GEXBot 的 State / Orderflow（靠成交分类推断仓位）。"),
       h("li", {}, "Zero Gamma 用重定价扫描；成交量口径的 GEX 只作展示（成交量看不出买卖方向）。"),
       h("li", {}, "GEXBot 没有的：delta 梯子、六种结构报价、到期盈亏、环境路由与预注册检验。")),
 

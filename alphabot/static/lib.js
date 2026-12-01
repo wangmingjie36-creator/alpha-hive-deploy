@@ -142,6 +142,20 @@ export const SOURCE_LABEL = {
   demo: "演示数据",
 };
 
+// 跨式页盘中参考：当天水平用的是哪条链。服务进程是旧版本时没有这个值 ⇒ 空串，页面不写
+export function levelsSourceText(src) {
+  if (!src) return "";
+  const name = SOURCE_LABEL[src] || src;
+  return `水平来源：${String(src).startsWith("cboe_") ? "CBOE " : ""}${name}`;
+}
+
+// 水平与报价不是同一份数据时的那句话。报价只取 CBOE，水平可能来自 Yahoo 备用链
+export function payloadMismatchNote(levelsSrc) {
+  return String(levelsSrc || "").startsWith("yfinance_")
+    ? "注意：水平用的是 Yahoo 备用链，报价来自 CBOE 文件，两者不是同一份数据。"
+    : "注意：水平与报价来自不同时刻的两份 CBOE 文件。";
+}
+
 // 盘中快照 → pathSourceNote 要的点（「盘中」页用）。映射与服务端 price_intraday.chain_source / STALE_FILE_SOURCE 同一套
 // （测试逐个取值对照）。快照原样带着 underlying_price_source，所以这页不依赖服务进程是不是新版本
 export function snapshotSourcePoints(snaps) {

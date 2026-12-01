@@ -668,6 +668,7 @@ def levels_brief(detail: Optional[dict], view: str = "le_45dte") -> dict:
     v = (d.get("views") or {}).get(view) or {}
     zg, mj = v.get("zero_gamma") or {}, v.get("majors") or {}
     return {"available": True, "view": view, "underlying_price": d.get("underlying_price"),
+            "underlying_price_source": d.get("underlying_price_source"),      # 水平用的是哪条链（可能是 Yahoo 备用链）
             "payload_last_trade_time": d.get("payload_last_trade_time"),
             "sign_at_spot": zg.get("sign_at_spot"), "curve_state": zg.get("curve_state"),
             "zg_nearest": zg.get("nearest"), "zg_below": zg.get("nearest_below"), "zg_above": zg.get("nearest_above"),
