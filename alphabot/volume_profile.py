@@ -16,7 +16,7 @@ Yahoo 的盘中线里个别 K 线的成交量是**当天截至那一刻的累计
 11-13 的 15:46 那根 3.24 亿股，当天日线才 3.66 亿）。一根这样的 K 线就能造出假 POC / 假 HVN ⇒ 必须剔除：
 · 判据 `flag_cumulative`：这一根的量 ≥ 此前已接受 K 线累计量的 `CUM_RATIO` 倍（且此前至少 `CUM_MIN_PRIOR` 根）⇒ 记缺失。
   真实的一分钟要在开盘几分钟后还顶得上「当天到此刻的全部成交」，几乎不可能；累计值则恰好约等于它（实测比值 1.0–1.05）。
-  第二道：开盘后已接受 ≥ `min_prior_ex` 根（约 30 分钟）时，再拿**不含开盘那根**的累计量比一次。11-11 NVDA 实测：开盘那根记了
+  第二道：开盘后已接受 ≥ `min_prior_ex` 根（1 分钟线 30 根、5 分钟线 12 根，按根数定、见 `INTERVALS`）时，再拿**不含开盘那根**的累计量比一次。11-11 NVDA 实测：开盘那根记了
   6700 万（比 Yahoo 自己后来的累计值里算进去的多出约一半），第一根累计值（10:17，8600 万）对「含开盘」只到 0.72 倍、漏过，
   之后的累计量被它抬高，后面五根全漏；对「不含开盘」它是 1.6 倍。
 · **5 分钟线也逐根判**（6 只票 39 天实测：真累计值对此前累计 1.01–1.32 倍，剔完对账 0.74–0.96；还有几天整天合计看着正常
@@ -70,10 +70,12 @@ SOURCE = "yfinance"
 #: 各粒度的口径（第二期起三种）：
 #: lookback = 往回最多取几个日历日（实测上限留余量）；chunk = 一次请求最多跨几个日历日；min_prior = 第一道判据至少已接受几根
 #: （60 分钟线只在整天已知对不上时才判，放到 1：NVDA 2026-07-30 / 09-14 的累计值紧跟在一根量为 0 的 K 线后面、出现在第 2–3 根，
-#: 门槛 3 根会漏）；min_prior_ex = 第二道判据的门槛（约 30 分钟，None = 不用）；filter = always（逐根判）/ when_high（整天对不上才逐根判）；exclude_open = 开盘那根不进分布；today = 窗口含今天
+#: 门槛 3 根会漏）；min_prior_ex = 第二道判据的门槛（**按根数不按分钟**：这一根要顶得上此前 N 根合计的 0.85，N 小了真放量也够得着——
+#: 5 分钟线曾按「30 分钟 = 6 根」设，BILI 2026-10-08 10:15 一根真放量（含开盘只到此前累计的 0.63、整天对账 0.92 正常）被误删；
+#: 12 / 18 / 30 根在 6 只票 39 天上结果完全相同，取 12 根（≈ 平均的 10 倍、一小时）；None = 不用）；filter = always（逐根判）/ when_high（整天对不上才逐根判）；exclude_open = 开盘那根不进分布；today = 窗口含今天
 INTERVALS = {
     "1m": {"lookback": 29, "chunk": 6, "min_prior": 3, "min_prior_ex": 30, "filter": "always", "exclude_open": True, "today": True},
-    "5m": {"lookback": 58, "chunk": 30, "min_prior": 3, "min_prior_ex": 6, "filter": "always", "exclude_open": True, "today": False},
+    "5m": {"lookback": 58, "chunk": 30, "min_prior": 3, "min_prior_ex": 12, "filter": "always", "exclude_open": True, "today": False},
     "60m": {"lookback": 729, "chunk": 200, "min_prior": 1, "min_prior_ex": None, "filter": "when_high", "exclude_open": False,
             "today": False},
 }

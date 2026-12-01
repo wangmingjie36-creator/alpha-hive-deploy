@@ -312,14 +312,24 @@ class TestCoarseIntervals:
         assert VP.INTERVALS["5m"]["lookback"] < 60                   # Yahoo 5 分钟线 60 天
         assert VP.WINDOWS["100d"]["days"] <= 118                      # 日线只有 120 根（共享入口），60 分钟线每天都要对账
 
-    def test_five_minute_bars_use_a_thirty_minute_second_rule(self):
-        """5 分钟线的第二道判据门槛是 6 根（≈ 30 分钟），不是 1 分钟线的 30 根（= 2.5 小时）。"""
-        rows = _day(n=40, vol=1000.0, open_vol=60000.0)              # 开盘那根很大：第一道（含开盘）够不着
-        bad = _with_cumulative(rows, 10)
-        bad[10]["volume"] -= 60000.0 * 0.6                           # 11-11 形状：累计值里只算进了开盘的一部分
-        _, c1 = VP.flag_cumulative(bad, min_prior_ex=VP.INTERVALS["1m"]["min_prior_ex"])
+    def test_five_minute_real_spike_is_not_taken_for_a_cumulative(self):
+        """BILI 2026-10-08 实测（千股）：10:15 那根 227 是真放量——含开盘只到此前累计 359 的 0.63（累计值应 ≈ 1.0）、整天对账 0.92
+        正常。第二道判据门槛若按「30 分钟 = 6 根」设，它对不含开盘的 168 是 1.35 倍、会被误删；按根数设（12 根）不会。"""
+        vols = [191, 53, 37, 20, 14, 9, 15, 11, 9, 227, 15, 17, 26] + [20] * 20
+        rows = [_bar(f"{9 + (30 + 5 * k) // 60:02d}:{(30 + 5 * k) % 60:02d}", 15.0, v * 1000.0) for k, v in enumerate(vols)]
+        _, c = VP.flag_cumulative(rows, min_prior_ex=VP.INTERVALS["5m"]["min_prior_ex"])
+        assert c["cumulative"] == 0
+        _, c6 = VP.flag_cumulative(rows, min_prior_ex=6)
+        assert c6["cumulative"] == 1                                  # 对照：6 根确实误删
+
+    def test_five_minute_second_rule_still_catches_an_inflated_open_case(self):
+        """11-11 形状搬到 5 分钟线：开盘那根偏大，累计值对「含开盘」够不着，对「不含开盘」够得着——开盘后第 14 根时第二道要接住。"""
+        rows = _day(n=40, vol=1000.0, open_vol=60000.0)
+        bad = _with_cumulative(rows, 14)
+        bad[14]["volume"] -= 60000.0 * 0.6
         _, c5 = VP.flag_cumulative(bad, min_prior_ex=VP.INTERVALS["5m"]["min_prior_ex"])
-        assert c1["cumulative"] == 0 and c5["cumulative"] == 1
+        _, c_none = VP.flag_cumulative(bad, min_prior_ex=None)
+        assert c5["cumulative"] == 1 and c_none["cumulative"] == 0
 
     def test_sixty_minute_day_that_reconciles_is_not_screened(self):
         """BILI 实测形状：收盘前那根顶得上此前几小时的合计，但整天对得上 ⇒ 不洗（逐根判会把它当累计值误删）。"""

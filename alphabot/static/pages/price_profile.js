@@ -40,8 +40,10 @@ function render(p, sw, again) {
   if (!p.available) {
     const why = labels[p.reason] || p.reason || "原因不明";
     const wait = p.reason === "rate_limited" && isNum(p.retry_after_sec) ? `，约 ${num(p.retry_after_sec, 0)} 秒后再点「重新拉取」` : "";
+    // 跳变后只剩一两天时会落到这里（K 线太少）：照样说出跳变，否则人只看到「K 线太少」不知道为什么
+    const jump = p.jump ? [h("p", { class: "note" }, `${p.jump[0]} → ${p.jump[1]} 价位跳了一大截（疑似拆股或数据错），只能用 ${p.jump[1]} 起的日子。`)] : [];
     return panel("价格档成交分布", { right: sw, sub },
-      h("p", { class: "callout warn" }, `分布算不出：${why}${wait}。`), retryBtn, ...(p.days ? [dayTable(p)] : []));
+      h("p", { class: "callout warn" }, `分布算不出：${why}${wait}。`), ...jump, retryBtn, ...(p.days ? [dayTable(p)] : []));
   }
   const c = C();
   const el = h("div", { class: "chart tall" });
