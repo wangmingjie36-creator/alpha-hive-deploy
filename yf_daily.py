@@ -77,6 +77,7 @@ SOURCES: Dict[str, str] = {
     "alphabot_volume_profile": "alphabot.volume_profile._fetch：标的「价格」页的价格档成交分布（1 分钟线，按 ≤6 个日历日一段取最近 29 天内的交易日，只展示）",
     "alphabot_price_ohlc": "alphabot.price_ohlc._fetch：标的「价格」页 K 线的开 / 高 / 低（只展示，按日期拼到 Twelve Data 日线上）",
     "alphabot_sector_etf": "alphabot.sector_map._fetch_closes：「板块」页顶部那排的 5 日 / 1 月涨跌——SPY + 11 只板块基金的复权日线（只展示，按日期用）",
+    "alphabot_relative_strength": "alphabot.relative_strength._fetch：标的「价格」页的相对 SPY 强弱线——个股与 SPY 的复权日线（只展示，按日期交集对齐、截到最近已收盘那场）",
     "alphabot_thesis_usdc": "alphabot.thesis_auto._fetch_usdc：深度页证伪条件「USDC 脱钩」的 USDC-USD 小时线（只展示）",
     # ── Ticker.history()：带日期窗口、按日期用（v0.45.658 迁入；此前是「dated_window」例外）──
     "backtester_history": "backtester.Backtester._history：回测缓存未命中时的逐票取价",

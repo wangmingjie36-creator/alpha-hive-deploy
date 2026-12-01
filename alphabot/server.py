@@ -116,6 +116,10 @@ def create_app(service: Optional[AlphaBotService] = None, *, poller: Optional[In
         return _json({"stopping": True})
 
     @api
+    def relative_strength(request):
+        return svc.relative_strength(request.path_params["ticker"])
+
+    @api
     def live(request):
         return svc.live(request.path_params["ticker"], force=_q(request, "force") == "1")
 
@@ -389,6 +393,7 @@ def create_app(service: Optional[AlphaBotService] = None, *, poller: Optional[In
         Route("/api/minute-bars/{ticker}", minute_bars),
         Route("/api/volume-profile/{ticker}", volume_profile),
         Route("/api/price-events/{ticker}", price_events),
+        Route("/api/relative-strength/{ticker}", relative_strength),
         Route("/api/premium/{ticker}", premium),
         Route("/api/volume-board/{ticker}", volume_board),
         Route("/api/sector-map", sector_map),

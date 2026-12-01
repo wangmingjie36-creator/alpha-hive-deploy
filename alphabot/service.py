@@ -45,6 +45,7 @@ from alphabot import price_alerts as PA
 from alphabot import sector_map as SM
 from alphabot import price_events as PE
 from alphabot import price_intraday as PI
+from alphabot import relative_strength as RS
 from alphabot import straddle as SD
 from alphabot import strangle_compare as SC
 from alphabot import tail_hedge as TH
@@ -364,7 +365,8 @@ class AlphaBotService:
                  completed_session_fn: Optional[Callable[[], Optional[str]]] = None, compare_root=None,
                  ohlc_fn=None, minute_fn=None, thesis_fetch_fn=None, thesis_config_path=None,
                  sector_holdings_fn=None, sector_quotes_fn=None, sector_etf_fn=None,
-                 flow_stock_fn=None, flow_etf_fn=None, hedge_quotes_fn=None, wheel_quote_fn=None, vprofile_fn=None):
+                 flow_stock_fn=None, flow_etf_fn=None, hedge_quotes_fn=None, wheel_quote_fn=None, vprofile_fn=None,
+                 rs_fetch_fn=None):
         self.fetch_fn = fetch_fn
         self.bars_fn = bars_fn or _default_bars
         # 价格页 K 线的开高低（v0.45.762）：`ohlc_fn(标的) -> ({日期: {open, high, low, close}}, {n, reason, …})`。
@@ -383,6 +385,10 @@ class AlphaBotService:
         # 取到就定了，今天按 `VPROFILE_TTL_TODAY_SEC` 重取。值是 `(取到的时刻, 分钟线, 取数那天的美东日期)`：只有「在那天之后才取的、且有数据」
         # 才算定稿——盘中取的今天过了午夜仍是半天、不能当定稿；请求成功但那天没数据的空表也按 TTL 重取（可能是 Yahoo 一时没给）
         self.vprofile_fn = vprofile_fn
+        # 相对 SPY 强弱线（v0.45.839）：`rs_fetch_fn(代码) -> ({日期: 复权收盘} | None, {reason, retry_after_sec?})`；缺省 yfinance。
+        # 成功的按 (代码, 美东当日) 缓存在 `_rs_cache`（SPY 全部票共用一份）；失败不入缓存
+        self.rs_fetch_fn = rs_fetch_fn
+        self._rs_cache: Dict[tuple, dict] = {}
         self._vprofile_default = vprofile_fn is None and bars_fn is None and not demo
         self._vprofile_days: Dict[tuple, tuple] = {}
         # 深度页证伪条件的自动核对（v0.45.777）：`thesis_fetch_fn(份, 标的, 今天) -> (数据, {reason, …})`。缺省接线规则同 `ohlc_fn`
@@ -509,7 +515,8 @@ class AlphaBotService:
                       "sector_holdings_fetches": 0, "sector_etf_fetches": 0, "sector_etf_gaps": 0, "sector_quote_fallbacks": 0,
                       "flow_stock_fetches": 0, "flow_etf_fetches": 0, "flow_cache_hits": 0, "flow_failures": 0,
                       "vprofile_fetches": 0, "vprofile_failures": 0,
-                      "wheel_live_failures": 0, "price_events_failures": 0, "price_events_unreadable": 0}
+                      "wheel_live_failures": 0, "price_events_failures": 0, "price_events_unreadable": 0,
+                      "rs_failures": 0}
 
     # ── 路径（调用时求值）
     def state_dir(self) -> Path:
@@ -2139,6 +2146,46 @@ class AlphaBotService:
                     continue
                 out.append((d, ent[1]))
         return out, bad
+
+    # ── 相对 SPY 强弱线（v0.45.839）：纯函数在 relative_strength，这里只取数 + 缓存
+    def _rs_closes(self, sym: str, day: str):
+        key = (sym, day)
+        with self._lock_for("rs:" + sym):
+            hit = self._rs_cache.get(key)
+            if hit is not None:
+                return hit, {"reason": None}
+            fn = self.rs_fetch_fn or RS.fetch_closes
+            try:
+                rows, info = fn(sym)
+            except Exception as exc:  # noqa: BLE001 - 注入的函数抛了也只是这块画不出
+                rows, info = None, {"reason": f"exception:{type(exc).__name__}"}
+            if rows:
+                self._rs_cache[key] = rows
+            return rows, info
+
+    def relative_strength(self, ticker) -> dict:
+        t = norm_ticker(ticker)
+        if self.demo and self.rs_fetch_fn is None:
+            return {"ticker": t, "available": False, "reason": "demo", "reasons": dict(RS.REASONS), "notes": dict(RS.NOTES)}
+        if t == RS.BENCH or t.startswith("_"):
+            return clean_json(RS.build(None, None, ticker=t, last_completed=None))      # 不取数
+        now = self.now_fn()
+        day = now.date().isoformat()
+        import yf_daily
+        lc = yf_daily.latest_completed_session(now)
+        stock, si = self._rs_closes(t, day)
+        bench, bi = (None, {"reason": "skipped"}) if stock is None else self._rs_closes(RS.BENCH, day)
+        out = RS.build(stock, bench, ticker=t, last_completed=lc.isoformat() if lc else None)
+        if not out["available"]:
+            self.stats["rs_failures"] += 1
+            bad = si if stock is None else bi
+            if bad.get("reason") == "rate_limited":
+                out.update({"reason": "rate_limited", "retry_after_sec": bad.get("retry_after_sec")})
+            elif bad.get("reason"):
+                out["fetch_reason"] = bad["reason"]
+        if lc is None:
+            out["completed_note"] = "判不了最近一个已收盘的交易日（交易日历不可用），没有丢掉可能还在走的那一根"
+        return clean_json(out)
 
     def price_events(self, ticker) -> dict:
         """价格页日 K 线上的事件标记（v0.45.834）：财报 / 除息（读每日扫描记录）、FOMC / CPI / 非农 / GDP（`economic_calendar`

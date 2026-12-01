@@ -10,6 +10,7 @@ import { volume } from "./volume.js";
 import { flow } from "./flow.js";
 import { howtoPanel } from "./howto.js";
 import { alertsPanel } from "./alerts.js";
+import { rsPanel } from "./price_rs.js";
 import { zgDecompBody, zgDecompPanel } from "./zg_decomp.js";
 import { state, tickers, refreshMeta } from "../app.js";
 import { createRetryGate } from "../retry_gate.js";
@@ -385,8 +386,10 @@ async function price(body, d, t, alive) {
   if (!alive()) return;
   if (!b.available) {
     const profBox = h("div", {});     // 分布不靠日线（日线只用来逐日对账，缺了照画、标「未对账」）
+    const rsBox = h("div", {});       // 相对 SPY 强弱（v0.45.839）用自己的复权日线，不靠这份日线
     fill(body, panel("日 K 线与今日水平", { right: priceSwitch(body, d, t, alive, "daily") }, h("div", { class: "empty" }, "日线不可得。"),
-      h("p", { class: "callout warn" }, `原因：${b.reason || "—"}（价格页只走 Twelve Data 共享入口，没配 key 就不画，不换源）`)), profBox);
+      h("p", { class: "callout warn" }, `原因：${b.reason || "—"}（价格页只走 Twelve Data 共享入口，没配 key 就不画，不换源）`)), rsBox, profBox);
+    rsPanel(rsBox, t, alive);
     profilePanel(profBox, t, alive);
     return;
   }
@@ -420,8 +423,10 @@ async function price(body, d, t, alive) {
   }
   const evBox = h("div", {}, h("p", { class: "note" }, "正在读事件（财报 / 除息 / 宏观发布 / 期权到期）…"));
   const profBox = h("div", {});      // 价格档成交分布（v0.45.835）：另一个请求，失败只影响这一块
+  const rsBox = h("div", {});        // 相对 SPY 强弱（v0.45.839）：另一个请求，失败只影响这一块
   fill(body, panel("日 K 线与今日水平", { right: priceSwitch(body, d, t, alive, "daily"),
-    sub: `最近 ${bars.length} 个交易日（${src}）；${kind}；滚轮可缩放。水平与 ±1σ 带只是今天的，历史水平叠其后价格的图在检验冻结前不提供（见口径页）` }, el, evBox, ...notes), profBox);
+    sub: `最近 ${bars.length} 个交易日（${src}）；${kind}；滚轮可缩放。水平与 ±1σ 带只是今天的，历史水平叠其后价格的图在检验冻结前不提供（见口径页）` }, el, evBox, ...notes), rsBox, profBox);
+  rsPanel(rsBox, t, alive);
   profilePanel(profBox, t, alive);
   const opts = { bars, hmarks, bands, yFmt: (x) => num(x, 2) };
   const chart = candles(el, opts);
