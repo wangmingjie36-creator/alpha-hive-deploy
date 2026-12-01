@@ -99,8 +99,10 @@ CHAIN_ARCHIVE_SUFFIX = ".chain.json.gz"
 #: 盘中（11-23 有 16 只，美东 10:09–11:53 之后再没更新，11-24 收盘后仍是原样）⇒ 次日现算页一律 `stale_vintage`。
 #: 这批票 + VKTX（文件停在 11-20）加进名单：CBOE 一恢复正常自动改回，备用源每张链仍先过 `oi_staleness`。
 #: 取证与成因见 auto-memory `alpha-hive-cboe-stale-intraday.md`；名单是「近期出现过」的票，下一批陈旧的票要再加。
+#: 2026-12-01（v0.45.841，用户定「加 XOM」）：XOM 的 CBOE 文件停在 11-24 收盘，标的页现算 `stale_vintage`；
+#: 当天 30 只自选里陈旧的 19 只，只有它不在名单里。Yahoo 链实测 463 个合约、OI 判据占比 0.98，过得了。
 _CBOE_STALE_2026_11 = ("ABBV", "BRK-B", "COST", "CRCL", "CRM", "CVX", "DE", "ENPH", "JNJ", "NEE", "QCOM", "SNOW",
-                       "T", "TMO", "TMUS", "VZ", "VKTX")
+                       "T", "TMO", "TMUS", "VZ", "VKTX", "XOM")
 #: 常年陈旧的票（盘中几乎必走 Yahoo）：一直不盯盘。其余名单票只是偶尔陈旧——盯不盯看**最近一次实际取链走了哪个源**
 #: （`AlphaBotService.watch_needs_yahoo`）。名单管「谁可以兜底」，别拿整张名单当盯盘禁令（817 这么做过，
 #: 把 CBOE 当时正常的票也一起禁了）。
