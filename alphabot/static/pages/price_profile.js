@@ -41,7 +41,7 @@ function render(p, sw, again) {
     const why = labels[p.reason] || p.reason || "原因不明";
     const wait = p.reason === "rate_limited" && isNum(p.retry_after_sec) ? `，约 ${num(p.retry_after_sec, 0)} 秒后再点「重新拉取」` : "";
     // 跳变后只剩一两天时会落到这里（K 线太少）：照样说出跳变，否则人只看到「K 线太少」不知道为什么
-    const jump = p.jump ? [h("p", { class: "note" }, `${p.jump[0]} → ${p.jump[1]} 价位跳了一大截（疑似拆股或数据错），只能用 ${p.jump[1]} 起的日子。`)] : [];
+    const jump = p.jump ? [h("p", { class: "note" }, `${p.jump[0]} → ${p.jump[1]} 价位跳了一大截（拆股、数据错或特大跳空），只能用 ${p.jump[1]} 起的日子。`)] : [];
     return panel("价格档成交分布", { right: sw, sub },
       h("p", { class: "callout warn" }, `分布算不出：${why}${wait}。`), ...jump, retryBtn, ...(p.days ? [dayTable(p)] : []));
   }
@@ -76,7 +76,7 @@ function render(p, sw, again) {
     notes.push(h("p", { class: "callout warn" }, `分布只用了 ${p.n_days_used} / ${p.n_days_wanted} 天，其余几天的原因见下表。`));
   }
   if (p.lookback_cut) notes.push(h("p", { class: "note" }, `Yahoo 的${ivName}线只能取到约 ${p.lookback_cal_days ?? R.lookback_cal_days} 个日历日以内，窗口被截短了。`));
-  if (p.jump) notes.push(h("p", { class: "callout warn" }, `${p.jump[0]} → ${p.jump[1]} 价位跳了一大截（疑似拆股或数据错），只用 ${p.jump[1]} 起的日子。`));
+  if (p.jump) notes.push(h("p", { class: "callout warn" }, `${p.jump[0]} → ${p.jump[1]} 价位跳了一大截（拆股、数据错或特大跳空），只用 ${p.jump[1]} 起的日子。`));
   if (p.calendar_note) notes.push(h("p", { class: "note" }, `交易日历读不了（${p.calendar_note}），按工作日判的哪几天开市。`));
   const summary = h("div", { class: "levels" },
     card("POC（成交最多的价位）", num(p.poc), `档宽 ${stepText(p.step)}`),
