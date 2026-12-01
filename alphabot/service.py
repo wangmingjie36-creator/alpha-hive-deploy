@@ -365,7 +365,7 @@ class AlphaBotService:
                  completed_session_fn: Optional[Callable[[], Optional[str]]] = None, compare_root=None,
                  ohlc_fn=None, minute_fn=None, thesis_fetch_fn=None, thesis_config_path=None,
                  sector_holdings_fn=None, sector_quotes_fn=None, sector_etf_fn=None,
-                 flow_stock_fn=None, flow_etf_fn=None, hedge_quotes_fn=None, wheel_quote_fn=None, vprofile_fn=None,
+                 flow_stock_fn=None, flow_etf_fn=None, hedge_quotes_fn=None, wheel_quote_fn=None, wheel_nasdaq_fn=None, vprofile_fn=None,
                  rs_fetch_fn=None):
         self.fetch_fn = fetch_fn
         self.bars_fn = bars_fn or _default_bars
@@ -418,6 +418,9 @@ class AlphaBotService:
         # （注入了日线而没给它 ⇒ 不取）。`_wheel_live` = `{标的: (取到的时刻, 报价, 美东时刻文本, 符号表)}`
         self.wheel_quote_fn = wheel_quote_fn
         self._wheel_quote_default = bars_fn is None and not demo
+        # v0.45.841：CBOE 取不到（`WHEEL_NASDAQ_FALLBACK_REASONS`）时改问纳斯达克网站的期权链（`alphabot.nasdaq_options`）。
+        # **只用于此刻浮动**（用户 12-01 定）；账本仍只认 CBOE。缺省接线同上：注入了日线 / CBOE 报价函数而没给它 ⇒ 不兜底（测试不出网）
+        self.wheel_nasdaq_fn = wheel_nasdaq_fn
         self._wheel_live: Dict[str, tuple] = {}
         self._wheel_live_lock = threading.Lock()
         self.sector_holdings_fn = sector_holdings_fn
@@ -508,7 +511,7 @@ class AlphaBotService:
         self.alert_checker: Optional["AW.AlertChecker"] = None
         self.stats = {"live_computed": 0, "live_cache_hits": 0, "live_failures": 0,
                       "premium_computed": 0, "premium_cache_hits": 0, "premium_failures": 0,
-                      "howto_failures": 0, "yf_fallback_used": 0, "yf_fallback_failed": 0,
+                      "howto_failures": 0, "yf_fallback_used": 0, "yf_fallback_failed": 0, "wheel_nasdaq_used": 0, "wheel_nasdaq_failed": 0,
                       "beta_sens_computed": 0, "beta_sens_failures": 0, "yf_rate_limited": 0,
                       "activity_failures": 0, "ohlc_failures": 0, "chain_archive_failures": 0, "zg_decompose_failures": 0,
                       "minute_fetches": 0, "minute_cache_hits": 0, "minute_failures": 0,
@@ -817,15 +820,44 @@ class AlphaBotService:
     #: 页面盘中自动刷新的间隔（前端读这个，不另抄）
     WHEEL_LIVE_REFRESH_SEC = 120
 
+    #: CBOE 报这些原因时才改问纳斯达克（v0.45.841）：文件停在旧日子 / 没返回链 / 判不了日期。快照模式、空符号表不兜底
+    WHEEL_NASDAQ_FALLBACK_REASONS = frozenset({"stale_vintage", "payload_unavailable", "vintage_unverifiable"})
+
+    def _wheel_nasdaq(self):
+        if self.wheel_nasdaq_fn is not None:
+            return self.wheel_nasdaq_fn
+        if self._wheel_quote_default and self.wheel_quote_fn is None:
+            from alphabot import nasdaq_options  # noqa: PLC0415
+            return nasdaq_options.quote_held
+        return None
+
     def _wheel_quote(self, t: str, symbols: List[str]) -> dict:
-        """一只票的此刻报价（`quote_held` 同形）。没有未到期合约、只持股的票走 Yahoo 报价只取标的现价（标明来源）。"""
+        """一只票的此刻报价（`quote_held` 同形）。没有未到期合约、只持股的票走 Yahoo 报价只取标的现价（标明来源）。
+        CBOE 取不到（`WHEEL_NASDAQ_FALLBACK_REASONS`）⇒ 改问纳斯达克（v0.45.841）：取到了 `source="nasdaq"` 并带上
+        CBOE 的原因（`cboe_reason` / `cboe_vintage_date`）；也没取到 ⇒ 仍返回 CBOE 的结果，另带 `fallback`（兜底失败的原因），不吞。"""
         if self.wheel_quote_fn is not None:
-            return self.wheel_quote_fn(t, symbols)
-        if not self._wheel_quote_default:
+            q = self.wheel_quote_fn(t, symbols)
+        elif not self._wheel_quote_default:
             return {"available": False, "reason": "no_fetcher", "quotes": {s: None for s in symbols}}
-        if symbols:
+        elif symbols:
             import cboe_options
-            return {**cboe_options.quote_held(t, symbols), "source": "cboe"}
+            q = {**cboe_options.quote_held(t, symbols), "source": "cboe"}
+        else:
+            q = None
+        if q is not None:
+            nq_fn = self._wheel_nasdaq() if symbols else None
+            if q.get("available") or q.get("reason") not in self.WHEEL_NASDAQ_FALLBACK_REASONS or nq_fn is None:
+                return q
+            try:
+                nq = nq_fn(t, symbols)
+            except Exception as exc:  # noqa: BLE001 - 兜底源自己出错：如实记原因，仍返回 CBOE 的结果
+                nq = {"available": False, "reason": f"exception:{type(exc).__name__}"}
+            if nq.get("available"):
+                self.stats["wheel_nasdaq_used"] += 1
+                return {**nq, "source": "nasdaq", "cboe_reason": q.get("reason"), "cboe_vintage_date": q.get("vintage_date")}
+            self.stats["wheel_nasdaq_failed"] += 1
+            _log.warning("[%s] 接货页此刻报价：CBOE %s，纳斯达克兜底也没取到：%s", t, q.get("reason"), nq.get("reason"))
+            return {**q, "fallback": {"source": "nasdaq", "reason": nq.get("reason"), "vintage_date": nq.get("vintage_date")}}
         q, meta = SM.fetch_quotes([SM.yahoo_symbol(t)])
         row = (q or {}).get(SM.yahoo_symbol(t).upper())
         px = HG._num((row or {}).get("price"))
