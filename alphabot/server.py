@@ -27,7 +27,7 @@ from alphabot.thesis_claude import ThesisClaude
 from alphabot.code_version import CodeVersion
 from alphabot.alert_watch import AlertChecker
 from alphabot.service import (AlphaBotService, BadRequest, IntradayPoller, MAX_FOCUS, clean_json,
-                              market_session)
+                              alert_session_day, market_session)
 from hive_logger import get_logger
 
 _log = get_logger("alphabot.server")
@@ -71,6 +71,7 @@ def create_app(service: Optional[AlphaBotService] = None, *, poller: Optional[In
     if alert_checker is None and start_poller and not svc.demo:
         alert_checker = AlertChecker(svc.alert_store, quote_fn=svc.alert_quotes,
                                      session_fn=lambda: market_session(svc.now_fn()),
+                                     session_day_fn=lambda: alert_session_day(svc.now_fn()),
                                      now_iso_fn=lambda: svc.now_fn().isoformat(timespec="seconds"))
     svc.alert_checker = alert_checker
     allowed_hosts = {f"{h}:{port}" for h in LOOPBACK_HOSTS} | set(LOOPBACK_HOSTS)

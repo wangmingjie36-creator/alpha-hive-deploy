@@ -96,6 +96,21 @@ class AlertStore:
             self._write(alerts)
         return True
 
+    def expire(self, ids: List[str], now_iso: str) -> List[str]:
+        """把这些生效提醒改成已过期（持锁重读、仍生效才改）；返回实际改了的。"""
+        if not ids:
+            return []
+        done = []
+        with ledger_io.locked(self.dir()):
+            alerts = self.load()
+            for a in alerts:
+                if a.get("id") in ids and a.get("status") == "active":
+                    a.update({"status": "expired", "expired_at": now_iso})
+                    done.append(a["id"])
+            if done:
+                self._write(alerts)
+        return done
+
     def claim(self, alert_id: str, *, price: float, quote_time: float, now_iso: str, by: str) -> Optional[dict]:
         """把一条生效的提醒改成已触发；改成功返回这条（调用方去弹），已被别人改过 ⇒ None（不弹）。"""
         with ledger_io.locked(self.dir()):
@@ -129,12 +144,13 @@ class AlertChecker:
     上次检查是几点、哪只票没判、弹通知失败几次，都在里面；失败另打 WARNING。"""
 
     def __init__(self, store: AlertStore, *, quote_fn: Callable[[Iterable[str]], Tuple[Optional[Dict[str, dict]], dict]],
-                 session_fn: Callable[[], dict], notify_fn: Callable[[str, str], Tuple[bool, Optional[str]]] = osascript_notify,
+                 session_fn: Callable[[], dict], session_day_fn: Callable[[], str], notify_fn: Callable[[str, str], Tuple[bool, Optional[str]]] = osascript_notify,
                  now_ts_fn: Callable[[], float] = time.time, now_iso_fn: Optional[Callable[[], str]] = None,
                  clock: Callable[[], float] = time.monotonic, sleep_sec: Optional[float] = None):
         self.store = store
         self.quote_fn = quote_fn
         self.session_fn = session_fn
+        self.session_day_fn = session_day_fn
         self.notify_fn = notify_fn
         self.now_ts_fn = now_ts_fn
         self.now_iso_fn = now_iso_fn or (lambda: datetime.now().astimezone().isoformat(timespec="seconds"))
@@ -166,14 +182,19 @@ class AlertChecker:
         """跑一轮。返回 `{"reason": None 或没判的原因, "fired": [...], ...}`。"""
         sess = self.session_fn()
         self.status["checks"] += 1
-        if not sess.get("live"):
-            return self._done("session_closed", sess, last_skipped={}, last_checked=[])
+        if not self.store.path().exists():
+            return self._done("session_closed" if not sess.get("live") else "no_active", sess, last_skipped={}, last_checked=[])
         try:
             alerts = self.store.load()
+            gone = self.store.expire(PA.expired(alerts, self.session_day_fn()), self.now_iso_fn())
         except ledger_io.LedgerError as exc:
             self.status["errors"] += 1
             _log.warning("到价提醒文件读不了，本轮不判：%s", exc)
             return self._done("store_unreadable", sess, last_error=str(exc)[:200])
+        if gone:
+            alerts = [{**a, "status": "expired"} if a.get("id") in gone else a for a in alerts]
+        if not sess.get("live"):
+            return self._done("session_closed", sess, last_skipped={}, last_checked=[])
         active = [a for a in alerts if a.get("status") == "active"]
         if not active:
             return self._done("no_active", sess, last_skipped={}, last_checked=[])

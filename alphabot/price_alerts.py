@@ -4,7 +4,9 @@
 · **只在本机弹**（macOS 通知），不发 Slack / 手机 / 邮件——项目规定 Bot 不发消息；
 · **只提醒、不做决定**：不下单、不改账本、不改 levels / candidates 的输出；
 · **位置是设的那一刻的数**：从 Zero Gamma / Major± 设的提醒，存的是那次现算的值，之后水平怎么变它都不跟（标签里写明）。
-  所以这里也不统计「到价后怎么走」——那等于拿历史水平叠其后价格，检验冻结前不做（见 alphabot/CLAUDE.md 盲期一条）。
+· **从水平设的只活一个交易时段**（`valid_through` = 设的时候对应的那一场；收盘前没碰到 ⇒「已过期」）：隔天才触发的记录
+  就是「D 日水平被之后的价格碰到」= 历史水平叠其后价格，全部 tenor 冻结前锁住（alphabot/CLAUDE.md 盲期一条；与盘中 1 分钟图
+  「只按单日叠水平」同一口径）。手填的价格不是模型水平，不过期。也不统计「到价后怎么走」，理由同上。
 
 一次性：穿过就弹一次、转成「已触发」，不再弹（TradingView 的 Once）。方向在设的时候按当时的价定：位置在价上 ⇒ 等涨到，
 在价下 ⇒ 等跌到；判不了当时的价就不收。只在常规交易时段、只认这一场的新鲜报价（开盘那一刻拿到的还是昨天的收盘，不算）。
@@ -44,12 +46,14 @@ REASONS = {
     "bad_ticker": "票名不对",
     "bad_level": "位置须是正数",
     "bad_source": "不认识的位置来源",
+    "no_session_day": "判不了这条水平对应哪一场，没收",
     "no_price": "拿不到现在的价，判不了该等涨到还是等跌到，所以没收",
     "level_at_price": "位置正好等于现价，分不出方向",
     "index_not_supported": "指数暂不支持（报价接口上的写法没验证过）",
     "too_many": f"生效的提醒最多 {RULES['max_active']} 条",
     "no_quote": "这一轮报价里没有这只票",
-    "stale_quote": "报价的最后成交不在这一场常规时段，或已经超过 15 分钟没更新",
+    "stale_quote": f"报价的最后成交不在这一场常规时段，或已经超过 {RULES['max_quote_age_sec'] // 60} 分钟没更新",
+    "store_unreadable": "提醒文件读不了（不当成空的，也不覆盖）",
     "session_closed": "不在常规交易时段（9:30–16:00 美东，提前收盘日按日历），不判",
 }
 
@@ -65,8 +69,9 @@ def _num(x) -> Optional[float]:
 
 
 def make_alert(*, alert_id: str, ticker: str, level, price, source: str, note: str, now_iso: str,
-               price_source: str) -> dict:
-    """新建一条提醒；不合法 ⇒ `ValueError(<REASONS 的键>)`。方向由 `price`（设的那一刻的价）定。"""
+               price_source: str, session_day: Optional[str] = None) -> dict:
+    """新建一条提醒；不合法 ⇒ `ValueError(<REASONS 的键>)`。方向由 `price`（设的那一刻的价）定。
+    `session_day`：设的时候对应的那一场（盘中 = 今天；收盘后 / 休市 = 下一个交易日）。从水平设的必须给，只在这一场有效。"""
     t = str(ticker or "").upper()
     if t.startswith("_"):
         raise ValueError("index_not_supported")
@@ -82,13 +87,21 @@ def make_alert(*, alert_id: str, ticker: str, level, price, source: str, note: s
         raise ValueError("no_price")
     if round(lv, 4) == round(p, 4):
         raise ValueError("level_at_price")
+    if source != "manual" and not session_day:
+        raise ValueError("no_session_day")
     return {
         "id": alert_id, "ticker": t, "level": round(lv, 4),
         "direction": "above" if lv > p else "below",
         "source": source, "note": str(note or "")[: RULES["max_note_len"]],
         "created_at": now_iso, "created_price": round(p, 4), "created_price_source": price_source,
-        "status": "active",
+        "status": "active", "valid_through": None if source == "manual" else session_day,
     }
+
+
+def expired(alerts: List[dict], session_day: str) -> List[str]:
+    """该转成「已过期」的生效提醒（从水平设的、那一场已经过去了）。`session_day` = 此刻所在或下一个交易时段的日期。"""
+    return [a["id"] for a in alerts
+            if a.get("status") == "active" and a.get("valid_through") and a["valid_through"] < session_day]
 
 
 def crossed(alert: dict, price: float) -> bool:
@@ -132,6 +145,8 @@ def evaluate(alerts: List[dict], quotes: Dict[str, dict], session: dict, now_ts:
         checked.append(t)
         p = float(q["price"])
         for a in alerts:
+            if a.get("valid_through") and a["valid_through"] < session.get("date_et", ""):
+                continue                       # 那一场已过（该由调用方转成已过期）：绝不拿今天的价去碰昨天的水平
             if a.get("status") == "active" and a["ticker"] == t and crossed(a, p):
                 fire.append({"id": a["id"], "price": round(p, 4), "quote_time": float(q["time"])})
     return {"fire": fire, "skipped": skipped, "checked": checked}

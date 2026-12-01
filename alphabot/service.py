@@ -255,6 +255,25 @@ def market_session(now: Optional[datetime] = None) -> dict:
             "close": close_t.isoformat(timespec="minutes"), "live": live, "calendar": calendar}
 
 
+def alert_session_day(now: Optional[datetime] = None) -> str:
+    """到价提醒（v0.45.836）用：此刻所在或下一个常规交易时段的日期（盘中 / 开盘前 = 今天；收盘后 / 休市 = 下一个交易日）。
+    从水平设的提醒只在这一场有效。日历不可用时按工作日（与 `market_session` 同一退路）。"""
+    s = market_session(now)
+    d = datetime.fromisoformat(s["date_et"]).date()
+    if s["trading_day"] and datetime.fromisoformat(s["now_et"]).time() < dtime.fromisoformat(s["close"]):
+        return d.isoformat()
+    for _ in range(14):
+        d += timedelta(days=1)
+        try:
+            import is_trading_day as itd
+            if itd.is_trading_day(d)[0]:
+                return d.isoformat()
+        except Exception:  # noqa: BLE001 - 日历坏了：按工作日（market_session 已在页面上说明日历不可用）
+            if d.weekday() < 5:
+                return d.isoformat()
+    return d.isoformat()
+
+
 def _lag_sec(fetched_at: Optional[str], last_trade_ts) -> Optional[float]:
     """取数时刻（带时区的文本）− 最后成交（epoch 秒）。判不了 / 为负（钟不同步）⇒ None，不猜。"""
     try:
@@ -2178,8 +2197,10 @@ class AlphaBotService:
             out["store_error"] = None
         except Exception as exc:  # noqa: BLE001 - 坏文档不当成空：照实报，页面红字
             rows, out["store_error"] = [], f"{type(exc).__name__}: {str(exc)[:200]}"
-        out["alerts"] = [{**a, "label": PA.label(a)} for a in rows if t is None or a.get("ticker") == t]
-        out["n_active_all"] = sum(1 for a in rows if a.get("status") == "active")
+        stale = set(PA.expired(rows, alert_session_day(self.now_fn())))   # 检查线程下一轮才改盘；显示上先按过期算
+        out["alerts"] = [{**a, "label": PA.label(a), **({"status": "expired"} if a.get("id") in stale else {})}
+                         for a in rows if t is None or a.get("ticker") == t]
+        out["n_active_all"] = sum(1 for a in rows if a.get("status") == "active" and a.get("id") not in stale)
         ck = self.alert_checker
         sess = market_session(self.now_fn())
         if self.demo:
@@ -2210,15 +2231,21 @@ class AlphaBotService:
         try:
             a = PA.make_alert(alert_id=AW.new_id(), ticker=t, level=body.get("level"), price=price,
                               source=str(body.get("source") or "manual"), note=str(body.get("note") or ""),
-                              now_iso=self.now_fn().isoformat(timespec="seconds"), price_source=price_src)
+                              now_iso=self.now_fn().isoformat(timespec="seconds"), price_source=price_src,
+                              session_day=alert_session_day(self.now_fn()))
             self.alert_store.add(a)
         except ValueError as exc:
             code = str(exc)
             raise BadRequest(PA.REASONS.get(code, code), param=code) from exc
+        except AW.ledger_io.LedgerError as exc:      # 坏文档 / 锁超时：照实拒，不覆盖（不是 500）
+            raise BadRequest(f"{PA.REASONS['store_unreadable']}：{str(exc)[:160]}", param="store_unreadable") from exc
         return {**a, "label": PA.label(a)}
 
     def cancel_alert(self, alert_id) -> dict:
-        ok = self.alert_store.cancel(str(alert_id or ""), self.now_fn().isoformat(timespec="seconds"))
+        try:
+            ok = self.alert_store.cancel(str(alert_id or ""), self.now_fn().isoformat(timespec="seconds"))
+        except AW.ledger_io.LedgerError as exc:
+            raise BadRequest(f"{PA.REASONS['store_unreadable']}：{str(exc)[:160]}", param="store_unreadable") from exc
         if not ok:
             raise BadRequest("没有这条生效的提醒（可能刚触发、或已取消）")
         return {"cancelled": True}

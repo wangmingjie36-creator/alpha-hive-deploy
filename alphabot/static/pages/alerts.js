@@ -14,7 +14,7 @@ const LAST_REASON = {
   session_closed: "不在常规时段",
   store_unreadable: "提醒文件读不了",
 };
-const STATUS = { active: "等待中", fired: "已触发", cancelled: "已取消" };
+const STATUS = { active: "等待中", fired: "已触发", cancelled: "已取消", expired: "已过期" };
 const DIR = { above: "涨到", below: "跌到" };
 
 function etStamp(d) {
@@ -77,7 +77,8 @@ export function alertsPanel(box, d, t, alive) {
       const last = st.last_check_et ? `上次检查 ${hhmm(st.last_check_et)} 美东` : "还没检查过";
       const why = st.last_reason ? `（${LAST_REASON[st.last_reason] || st.last_reason}${isNum(st.retry_after_sec) ? `，约 ${num(st.retry_after_sec, 0)} 秒后再试` : ""}）` : "";
       const skipped = Object.entries(st.last_skipped || {});
-      line.push(h("p", { class: "small muted" }, `正在检查：常规时段每 ${r.rules.check_every_sec} 秒看一次 Yahoo 报价。${last}${why}。`
+      const trouble = (st.last_reason && st.last_reason !== "no_active") || skipped.length > 0;
+      line.push(h("p", { class: trouble ? "callout warn" : "small muted" }, `正在检查：常规时段每 ${r.rules.check_every_sec} 秒看一次 Yahoo 报价。${last}${why}。`
         + (skipped.length ? `这一轮没判：${skipped.map(([k, x]) => `${k}（${r.reasons[x] || x}）`).join("、")}。` : "")
         + (st.notify_failures ? ` 弹通知失败过 ${st.notify_failures} 次，见下表。` : "")));
     } else {
@@ -89,11 +90,13 @@ export function alertsPanel(box, d, t, alive) {
     const cols = [
       { label: "状态", render: (a) => h("span", { class: `chip ${a.status === "fired" ? "warn" : ""}` }, STATUS[a.status] || a.status) },
       { label: "等", render: (a) => `${DIR[a.direction]} ${num(a.level)}`, cls: "num" },
-      { label: "位置来源", render: (a) => a.label },
+      { label: "位置来源", render: (a) => (a.valid_through ? `${a.label} · 只在 ${a.valid_through} 这一场有效` : a.label) },
       { label: "设的时候", render: (a) => `${hhmm(a.created_at)} · 价 ${num(a.created_price)}`, cls: "num" },
       { label: "触发", render: (a) => (a.status === "fired"
-        ? `${hhmm(a.fired_at)} · 价 ${num(a.fired_price)}${a.notified === false ? ` · 通知没弹出（${a.notify_error || "原因不明"}）` : ""}`
-        : a.status === "cancelled" ? `取消于 ${hhmm(a.cancelled_at)}` : "—"), cls: "num" },
+        ? `${hhmm(a.fired_at)} · 价 ${num(a.fired_price)}${a.notified === false ? ` · 通知没弹出（${a.notify_error || "原因不明"}）`
+          : a.notified == null ? " · 通知弹没弹不知道（改状态后、弹通知前进程可能中断了）" : ""}`
+        : a.status === "cancelled" ? `取消于 ${hhmm(a.cancelled_at)}`
+          : a.status === "expired" ? "那一场收盘前没碰到，已过期" : "—"), cls: "num" },
       { label: "", render: (a) => (a.status === "active" ? h("button", { class: "btn", type: "button", onclick: async () => {
         try { await api(`/api/alerts/${encodeURIComponent(a.id)}`, { method: "DELETE" }); } catch (e) { msg.textContent = `取消失败：${e.message}`; }
         load();
@@ -113,7 +116,9 @@ export function alertsPanel(box, d, t, alive) {
     h("ul", {},
       h("li", {}, "方向在设的时候按当时的价定：位置在价上就等涨到，在价下就等跌到；正好碰到也算。"),
       h("li", {}, "从 Zero Gamma / Major± 设的，存的是这次现算的值（≤45 天视图），之后水平怎么变它都不跟。想跟新值就取消、重设。"),
+      h("li", {}, "从水平设的只在对应的那一场有效（盘中设 = 今天；收盘后设 = 下一个交易日），收盘前没碰到就转成「已过期」。隔天才碰到的记录就是「历史水平叠其后价格」，检验冻结前不提供。手填的价格不过期。"),
       h("li", {}, "只在常规交易时段检查，只认这一场的报价（开盘头几秒报价接口给的还是昨天的收盘，不算）。报价会晚几秒到十几秒。"),
+      h("li", {}, "是定时看一眼，不是盯着每一笔：只看每一轮那一刻的价，两轮之间穿过去又回来的会错过。"),
       h("li", {}, "Alpha Bot 要开着才会检查；关了就不弹，开回来也不补弹错过的。两个 Alpha Bot 同时开着只弹一次。"),
       h("li", {}, "通知只在这台 Mac 上弹，不发手机、不发 Slack。系统设置里没允许通知、或开着勿扰 / 专注模式，通知会悄悄不见——所以触发记录在上表里另留一份。"),
       h("li", {}, "只是提醒，不是买卖建议；不下单、不改任何账本。")))));

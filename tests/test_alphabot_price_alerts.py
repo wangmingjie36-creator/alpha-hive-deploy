@@ -38,9 +38,9 @@ def _sess(live=True, day=DAY, now="10:00"):
     return {"live": live, "date_et": day, "open": "09:30", "close": "16:00", "now_et": f"{day}T{now}:00-05:00"}
 
 
-def _alert(aid="a1", ticker="NVDA", level=180.0, price=175.0, source="manual"):
+def _alert(aid="a1", ticker="NVDA", level=180.0, price=175.0, source="manual", session_day=DAY):
     return PA.make_alert(alert_id=aid, ticker=ticker, level=level, price=price, source=source, note="",
-                         now_iso=f"{DAY}T09:40:00-05:00", price_source="yahoo_quote")
+                         now_iso=f"{DAY}T09:40:00-05:00", price_source="yahoo_quote", session_day=session_day)
 
 
 class TestRules:
@@ -52,6 +52,7 @@ class TestRules:
         ({"price": None}, "no_price"), ({"price": float("nan")}, "no_price"),
         ({"level": 175, "price": 175}, "level_at_price"), ({"level": -1}, "bad_level"),
         ({"level": "x"}, "bad_level"), ({"ticker": "_SPX"}, "index_not_supported"), ({"source": "gex"}, "bad_source"),
+        ({"source": "zero_gamma", "session_day": None}, "no_session_day"),
     ])
     def test_rejects(self, kw, code):
         with pytest.raises(ValueError, match=f"^{code}$"):
@@ -76,6 +77,43 @@ class TestRules:
         out = PA.trim_done(rows + done)
         assert sum(a["status"] == "active" for a in out) == 3
         assert len(out) == 3 + PA.RULES["keep_done"] and out[-1]["id"] == done[-1]["id"]
+
+
+class TestLevelAlertsLiveOneSession:
+    """从水平设的只在对应那一场有效：隔天才碰到 = 历史水平叠其后价格（盲期锁住）。"""
+
+    def test_manual_never_expires_level_does(self):
+        assert _alert()["valid_through"] is None
+        lv = _alert(aid="z", source="zero_gamma")
+        assert lv["valid_through"] == DAY
+        assert PA.expired([_alert(), lv], DAY) == []
+        assert PA.expired([_alert(), lv], "2026-12-02") == ["z"]
+        assert PA.expired([{**lv, "status": "fired"}], "2026-12-02") == []
+
+    def test_evaluate_never_matches_yesterdays_level(self):
+        lv = _alert(aid="z", source="zero_gamma", session_day="2026-11-30")
+        ev = PA.evaluate([lv], {"NVDA": {"price": 999.0, "time": _ts("10:00")}}, _sess(), _ts("10:00"))
+        assert ev["fire"] == []
+
+    def test_checker_expires_even_when_closed_and_never_fires_it(self, tmp_path):
+        ck, calls = _checker(tmp_path, sess=_sess(live=False), quotes={"NVDA": {"price": 999.0, "time": _ts("10:00")}},
+                             session_day="2026-12-02")
+        ck.store.add(_alert(aid="z", source="zero_gamma"))
+        ck.store.add(_alert(aid="m"))
+        ck.check_once()
+        st = {a["id"]: a["status"] for a in ck.store.load()}
+        assert st == {"z": "expired", "m": "active"} and calls.notify == [] and calls.quote == []
+
+    @pytest.mark.parametrize("now,day", [
+        ("2026-11-30T10:00", "2026-11-30"),      # 周一盘中
+        ("2026-11-30T08:00", "2026-11-30"),      # 开盘前
+        ("2026-11-30T16:30", "2026-12-01"),      # 收盘后 ⇒ 下一个交易日
+        ("2026-12-04T17:00", "2026-12-07"),      # 周五收盘后 ⇒ 周一
+        ("2026-12-24T13:30", "2026-12-28"),      # 平安夜 13:00 提前收盘、圣诞休市 ⇒ 12-28
+    ])
+    def test_session_day(self, now, day):
+        from alphabot.service import alert_session_day
+        assert alert_session_day(datetime.fromisoformat(now).replace(tzinfo=ET)) == day
 
 
 class TestFreshness:
@@ -158,7 +196,7 @@ class TestStore:
         assert st.load()[0]["fired_by"] == "p1"
 
 
-def _checker(tmp_path, *, quotes=None, info=None, sess=None, notify=None, now=None, clock=None):
+def _checker(tmp_path, *, quotes=None, info=None, sess=None, notify=None, now=None, clock=None, session_day=DAY):
     calls = SimpleNamespace(quote=[], notify=[])
 
     def quote_fn(tickers):
@@ -170,7 +208,7 @@ def _checker(tmp_path, *, quotes=None, info=None, sess=None, notify=None, now=No
         return notify or (True, None)
 
     ck = AW.AlertChecker(AW.AlertStore(lambda: tmp_path), quote_fn=quote_fn,
-                         session_fn=lambda: sess or _sess(), notify_fn=notify_fn,
+                         session_fn=lambda: sess or _sess(), session_day_fn=lambda: session_day, notify_fn=notify_fn,
                          now_ts_fn=lambda: now or _ts("10:00") + 5, now_iso_fn=lambda: f"{DAY}T10:00:05-05:00",
                          clock=clock or (lambda: 1000.0))
     return ck, calls
@@ -325,6 +363,25 @@ class TestService:
         assert svc.alerts()["checker"]["active"] is True
         svc.now_fn = lambda: datetime(2026, 12, 1, 8, 0, tzinfo=ET)
         assert svc.alerts()["checker"]["reason"] == "session_closed"
+
+    def test_level_alert_gets_its_session_and_shows_expired(self, tmp_path):
+        svc = _svc(tmp_path)
+        a = svc.add_alert({"ticker": "NVDA", "level": 170, "source": "zero_gamma"})
+        assert a["valid_through"] == "2026-12-01"
+        svc.now_fn = lambda: datetime(2026, 12, 1, 16, 5, tzinfo=ET)
+        out = svc.alerts()
+        assert out["alerts"][0]["status"] == "expired" and out["n_active_all"] == 0
+
+    def test_corrupt_store_rejects_add_and_cancel_as_400(self, tmp_path):
+        from alphabot.service import BadRequest
+        svc = _svc(tmp_path)
+        svc.add_alert({"ticker": "NVDA", "level": 170})
+        svc.alert_store.path().write_text("{", encoding="utf-8")
+        for fn in (lambda: svc.add_alert({"ticker": "NVDA", "level": 160}), lambda: svc.cancel_alert("x")):
+            with pytest.raises(BadRequest) as ei:
+                fn()
+            assert ei.value.param == "store_unreadable"
+        assert svc.alert_store.path().read_text(encoding="utf-8") == "{"
 
     def test_corrupt_store_reported(self, tmp_path):
         svc = _svc(tmp_path)
