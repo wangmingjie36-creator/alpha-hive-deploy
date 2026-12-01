@@ -29,6 +29,7 @@ from zoneinfo import ZoneInfo
 
 import sell_strike_report as R
 import tail_budget as TB
+from alphabot import alert_watch as AW
 from alphabot import beta_long as _BL
 from alphabot import chat as CH
 from alphabot import deep_report as DR
@@ -40,6 +41,7 @@ from alphabot import macos_app as MA
 from alphabot import money_flow as MF
 from alphabot import options_compare as OC
 from alphabot import premium as PM
+from alphabot import price_alerts as PA
 from alphabot import sector_map as SM
 from alphabot import price_events as PE
 from alphabot import price_intraday as PI
@@ -474,6 +476,9 @@ class AlphaBotService:
         self._locks: Dict[str, threading.Lock] = {}
         self._locks_guard = threading.Lock()
         self._settings_lock = threading.Lock()
+        # 到价提醒（v0.45.836）：存盘在状态目录 alerts/；检查线程由 __main__ 建、create_app 起停（没有 ⇒ 页面写「没在检查」）
+        self.alert_store = AW.AlertStore(self.state_dir)
+        self.alert_checker: Optional["AW.AlertChecker"] = None
         self.stats = {"live_computed": 0, "live_cache_hits": 0, "live_failures": 0,
                       "premium_computed": 0, "premium_cache_hits": 0, "premium_failures": 0,
                       "howto_failures": 0, "yf_fallback_used": 0, "yf_fallback_failed": 0,
@@ -2154,6 +2159,76 @@ class AlphaBotService:
         if not out.get("available"):
             self.stats["price_events_failures"] += 1
         return clean_json({**out, "ticker": t})
+
+    # ── 到价提醒（v0.45.836）：规则在 price_alerts，存盘 / 取价 / 弹通知 / 线程在 alert_watch
+    def alert_quotes(self, tickers) -> Tuple[Optional[Dict[str, dict]], dict]:
+        """Yahoo 报价接口（与「板块」页同一个，一次请求带全部票、过限流闸）→ 按本仓票名。"""
+        sym = {SM.yahoo_symbol(t): t for t in tickers}
+        got, info = SM.fetch_quotes(list(sym))
+        if got is None:
+            return None, info
+        return {sym[k]: v for k, v in got.items() if k in sym}, info
+
+    def alerts(self, ticker=None) -> dict:
+        t = norm_ticker(ticker) if ticker else None
+        out = {"rules": dict(PA.RULES), "sources": dict(PA.SOURCES), "reasons": dict(PA.REASONS),
+               "path": str(self.alert_store.path())}
+        try:
+            rows = self.alert_store.load()
+            out["store_error"] = None
+        except Exception as exc:  # noqa: BLE001 - 坏文档不当成空：照实报，页面红字
+            rows, out["store_error"] = [], f"{type(exc).__name__}: {str(exc)[:200]}"
+        out["alerts"] = [{**a, "label": PA.label(a)} for a in rows if t is None or a.get("ticker") == t]
+        out["n_active_all"] = sum(1 for a in rows if a.get("status") == "active")
+        ck = self.alert_checker
+        sess = market_session(self.now_fn())
+        if self.demo:
+            chk = {"active": False, "reason": "demo"}
+        elif ck is None or not ck.status.get("running"):
+            chk = {"active": False, "reason": "no_checker"}
+        elif out["store_error"]:
+            chk = {"active": False, "reason": "store_unreadable"}
+        elif not sess["live"]:
+            chk = {"active": False, "reason": "session_closed"}
+        else:
+            chk = {"active": True, "reason": None}
+        out["checker"] = {**chk, "status": dict(ck.status) if ck else None, "session": sess}
+        return out
+
+    def add_alert(self, body: dict) -> dict:
+        if not isinstance(body, dict):
+            raise BadRequest("须为 JSON 对象")
+        t = norm_ticker(body.get("ticker"))
+        price, price_src = None, None
+        if not self.demo and not t.startswith("_"):
+            got, info = self.alert_quotes([t])
+            q = (got or {}).get(t) or {}
+            if PA.num(q.get("price")):
+                price, price_src = q["price"], "yahoo_quote"
+        if price is None and PA.num(body.get("ref_price")):
+            price, price_src = body["ref_price"], "page"        # 报价接口取不到：方向按页面上显示的价定（照实记下来源）
+        try:
+            a = PA.make_alert(alert_id=AW.new_id(), ticker=t, level=body.get("level"), price=price,
+                              source=str(body.get("source") or "manual"), note=str(body.get("note") or ""),
+                              now_iso=self.now_fn().isoformat(timespec="seconds"), price_source=price_src)
+            self.alert_store.add(a)
+        except ValueError as exc:
+            code = str(exc)
+            raise BadRequest(PA.REASONS.get(code, code), param=code) from exc
+        return {**a, "label": PA.label(a)}
+
+    def cancel_alert(self, alert_id) -> dict:
+        ok = self.alert_store.cancel(str(alert_id or ""), self.now_fn().isoformat(timespec="seconds"))
+        if not ok:
+            raise BadRequest("没有这条生效的提醒（可能刚触发、或已取消）")
+        return {"cancelled": True}
+
+    def alert_test_notify(self) -> dict:
+        if self.demo:
+            return {"ok": False, "detail": "demo"}
+        notify = self.alert_checker.notify_fn if self.alert_checker else AW.osascript_notify
+        ok, detail = notify("Alpha Bot · 测试通知", "看到这条，说明到价提醒能弹出来。没看到：查系统设置 → 通知，以及勿扰 / 专注模式。")
+        return {"ok": ok, "detail": detail}
 
     def minute_bars(self, ticker, date_et: Optional[str] = None) -> dict:
         """某票某个美东日的 1 分钟 K 线 + 同一天盘中快照里的水平路径（**只给单日**，理由同 `intraday`）。

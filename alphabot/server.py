@@ -25,6 +25,7 @@ from alphabot import __version__
 from alphabot.chat import ChatEngine, ChatError
 from alphabot.thesis_claude import ThesisClaude
 from alphabot.code_version import CodeVersion
+from alphabot.alert_watch import AlertChecker
 from alphabot.service import (AlphaBotService, BadRequest, IntradayPoller, MAX_FOCUS, clean_json,
                               market_session)
 from hive_logger import get_logger
@@ -49,7 +50,8 @@ def create_app(service: Optional[AlphaBotService] = None, *, poller: Optional[In
                port: int = 8765, start_poller: bool = False,
                on_shutdown: Optional[Callable[[], None]] = None, from_app: bool = False,
                chat: Optional[ChatEngine] = None, outbound: Optional[dict] = None,
-               code_version: Optional[CodeVersion] = None, thesis_claude: Optional[ThesisClaude] = None) -> Starlette:
+               code_version: Optional[CodeVersion] = None, thesis_claude: Optional[ThesisClaude] = None,
+               alert_checker: Optional[AlertChecker] = None) -> Starlette:
     """`on_shutdown`：页面「停止服务」调它（`alphabot.__main__` 传入 uvicorn 的退出开关）；
     不传 ⇒ `/api/shutdown` 答 400，页面也不显示该按钮。
     `from_app`：由 Alpha Bot.app 起的（`--from-app`）——`/api/ping` 报出来，启动器据此决定关窗时停不停它；
@@ -65,6 +67,12 @@ def create_app(service: Optional[AlphaBotService] = None, *, poller: Optional[In
     # 「让 Claude 核对」（v0.45.794）：花钱走 `chat` 的同一道闸；测试可换（配假引擎 / 同步 spawn）
     thesis_claude = thesis_claude or ThesisClaude(svc, chat, conditions_fn=svc.thesis_manual, dates_fn=svc.compare_dates)
     code_version = code_version or CodeVersion()
+    # 到价提醒（v0.45.836）：与盘中轮询同一个开关（`--no-poll` / 演示模式不起）；测试可换（配假报价 / 假通知）
+    if alert_checker is None and start_poller and not svc.demo:
+        alert_checker = AlertChecker(svc.alert_store, quote_fn=svc.alert_quotes,
+                                     session_fn=lambda: market_session(svc.now_fn()),
+                                     now_iso_fn=lambda: svc.now_fn().isoformat(timespec="seconds"))
+    svc.alert_checker = alert_checker
     allowed_hosts = {f"{h}:{port}" for h in LOOPBACK_HOSTS} | set(LOOPBACK_HOSTS)
 
     def _q(request: Request, name: str) -> Optional[str]:
@@ -265,6 +273,26 @@ def create_app(service: Optional[AlphaBotService] = None, *, poller: Optional[In
         except BadRequest as exc:
             return _json({"error": str(exc)}, 400)
 
+    async def alerts_api(request: Request):
+        """GET = 列表 + 检查状态（`?ticker=` 只列这只）；POST = 新建；DELETE /api/alerts/{id} = 取消。"""
+        from starlette.concurrency import run_in_threadpool
+        try:
+            if request.method == "GET":
+                return _json(await run_in_threadpool(svc.alerts, _q(request, "ticker")))
+            if request.method == "DELETE":
+                return _json(await run_in_threadpool(svc.cancel_alert, request.path_params.get("aid")))
+            try:
+                body = await request.json()
+            except (ValueError, UnicodeDecodeError):
+                return _json({"error": "请求体须为 JSON"}, 400)
+            return _json(await run_in_threadpool(svc.add_alert, body))
+        except BadRequest as exc:
+            return _json({"error": str(exc), "param": getattr(exc, "param", None)}, 400)
+
+    async def alerts_test(request: Request):
+        from starlette.concurrency import run_in_threadpool
+        return _json(await run_in_threadpool(svc.alert_test_notify))
+
     async def chat_api(request: Request):
         """GET = 状态（开没开、今天花了多少、上限）；POST = 问一句（同步调 API，可能要一两分钟——放线程池）。"""
         from starlette.concurrency import run_in_threadpool
@@ -389,6 +417,9 @@ def create_app(service: Optional[AlphaBotService] = None, *, poller: Optional[In
         Route("/api/straddle/live/{ticker}", straddle_live),
         Route("/api/straddle/compare/{ticker}", straddle_compare),
         Route("/api/settings", settings, methods=["GET", "PUT"]),
+        Route("/api/alerts", alerts_api, methods=["GET", "POST"]),
+        Route("/api/alerts/test-notify", alerts_test, methods=["POST"]),
+        Route("/api/alerts/{aid}", alerts_api, methods=["DELETE"]),
         Route("/api/chat", chat_api, methods=["GET", "POST"]),
         Route("/api/chat/conversations", chat_conversations),
         Route("/api/chat/conversations/{cid}", chat_conversation, methods=["GET", "POST"]),
@@ -399,11 +430,15 @@ def create_app(service: Optional[AlphaBotService] = None, *, poller: Optional[In
     async def lifespan(app):
         if poller is not None and start_poller:
             poller.start()
+        if alert_checker is not None and start_poller:
+            alert_checker.start()
         try:
             yield
         finally:
             if poller is not None:
                 poller.stop()
+            if alert_checker is not None:
+                alert_checker.stop()
 
     app = Starlette(routes=routes, lifespan=lifespan)
     app.state.service = svc

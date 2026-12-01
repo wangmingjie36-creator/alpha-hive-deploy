@@ -9,6 +9,7 @@ import { premium } from "./premium.js";
 import { volume } from "./volume.js";
 import { flow } from "./flow.js";
 import { howtoPanel } from "./howto.js";
+import { alertsPanel } from "./alerts.js";
 import { zgDecompBody, zgDecompPanel } from "./zg_decomp.js";
 import { state, tickers, refreshMeta } from "../app.js";
 import { createRetryGate } from "../retry_gate.js";
@@ -98,8 +99,10 @@ export function sidebar(current, pattern) {
 }
 
 // ─────────────────────────────── 水平
-function levels(body, d) {
+function levels(body, d, t, alive) {
   let view = pref("levelsView", "le_45dte");
+  const alertBox = h("div", {});      // 到价提醒（v0.45.836）：只建一次，切视图时原样挂回去
+  alertsPanel(alertBox, d, d.ticker, alive);
   // 日间拆解只算一次（两份存档不随视图切换而变）；失败照实显示，不吞成「没有这一栏」
   const zgd = api(`/api/zg-decompose/${encodeURIComponent(d.ticker)}`).catch((e) => ({ available: false, reason: `exception:${e.message}` }));
   let mode = pref("levelsMode", "net");
@@ -141,6 +144,8 @@ function levels(body, d) {
         }, controls, h("div", { style: { height: "10px" } }), rows.length ? ladderEl : h("div", { class: "empty" }, "这个视图没有可用合约。"),
         h("p", { class: "note" }, "正值（绿）= 做市商被假设为净多 gamma，价格波动时倾向反向对冲、压低波动；负值（红）相反。符号用朴素 OI 口径：call 记正、put 记负——个股上 put 侧可能整个反了，所以只作环境参考。")),
         panel("水平", { sub: `${VIEWS.find((x) => x[0] === view)[1]} · ${v.n_contracts ?? "—"} 个合约（行权价 × call/put）` }, levelCards(d, v, S))),
+      h("div", { style: { height: "20px" } }),
+      alertBox,
       h("div", { style: { height: "20px" } }),
       panel("Gamma 曲线", { sub: "每个合约固定自身 IV，在现价 ±20% 的假想价格上重算总 GEX；过零点就是 Zero Gamma（路由读的正是 ≤45 天视图的这条线）" },
         (v.curve?.total || []).length ? curveEl : h("div", { class: "empty" }, "没有可用于扫描的合约（需要 IV 与 OI）。")),
