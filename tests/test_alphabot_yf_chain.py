@@ -334,12 +334,12 @@ class TestServiceFallback:
         名单里的票走 Yahoo；名单外的票（NVDA）即使 stale_vintage 也不走。"""
         from config import WATCHLIST
         assert set(SV._CBOE_STALE_2026_11) <= set(WATCHLIST), "名单里的票须是监控名单里的"
-        assert len(SV._CBOE_STALE_2026_11) == 17
+        assert len(SV._CBOE_STALE_2026_11) == 18     # 11-24 的 17 只 + 12-01 加的 XOM（v0.45.841）
         self._cboe(monkeypatch, seen, (None, "stale_vintage"))
-        for t in ("TMUS", "VKTX", "BRK-B"):
+        for t in ("TMUS", "VKTX", "BRK-B", "XOM"):
             raw, why = svc._chain_fetch(invalidate=False)(t, as_of=None)
             assert why is None and raw["data_source"] == "yfinance"
-        assert seen["yf"] == ["TMUS", "VKTX", "BRK-B"]
+        assert seen["yf"] == ["TMUS", "VKTX", "BRK-B", "XOM"]
         raw, why = svc._chain_fetch(invalidate=False)("NVDA", as_of=None)
         assert raw is None and why == "stale_vintage" and "NVDA" not in seen["yf"]
 

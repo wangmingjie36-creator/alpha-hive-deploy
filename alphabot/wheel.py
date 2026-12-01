@@ -180,6 +180,10 @@ QUOTE_REASON_ZH = {
     "stale_vintage": "CBOE 的文件还停在上一个交易日", "payload_unavailable": "CBOE 没返回期权链",
     "vintage_unverifiable": "判断不了报价是哪一天的", "price_unavailable": "报价里没有标的现价",
     "snapshot_mode": "快照模式没有此刻报价", "no_symbols": "没有要报价的合约",
+    # 纳斯达克兜底（v0.45.841，`alphabot.nasdaq_options`）自己的原因码
+    "nasdaq_symbol_not_found": "纳斯达克说没有这只票", "nasdaq_bad_json": "纳斯达克返回的不是能读的数据",
+    "nasdaq_body_too_large": "纳斯达克返回的数据大得反常，没读", "nasdaq_as_of_unparsable": "纳斯达克页头的「AS OF」时刻读不出来",
+    "nasdaq_bad_symbol": "合约代码认不出", "nasdaq_fetch_error": "纳斯达克没连上（网络 / HTTP 错误）",
 }
 
 
@@ -248,7 +252,8 @@ def live_view(state: dict, quotes: Dict[str, dict], *, today: Optional[str] = No
         rows.append(row)
     nav = round(cash + shares_value - liability, 2) if (cash is not None and not missing) else None
     sessions = {tk: {k: (q or {}).get(k) for k in ("available", "reason", "session_live", "vintage_date",
-                                                     "payload_last_trade_time", "underlying_price", "expected_date")}
+                                                     "payload_last_trade_time", "underlying_price", "expected_date",
+                                                     "source", "cboe_reason", "cboe_vintage_date", "fallback")}
                 for tk, q in (quotes or {}).items()}
     return {"available": True, "as_of": meta.get("last_run_date") or last.get("date"), "rows": rows, "missing": missing,
             "nav": nav, "close_nav": close_nav, "starting_capital": start,

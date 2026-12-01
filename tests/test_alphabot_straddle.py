@@ -12,6 +12,8 @@
 from __future__ import annotations
 
 import json
+import shutil
+import subprocess
 from datetime import datetime
 from pathlib import Path
 
@@ -745,3 +747,54 @@ class TestEntryWindowStatus:
         out = {r["ticker"]: r["status"] for r in SD.signals_today(sigs, "2026-11-02", set(), skipped)["eligible"]}
         assert out == {"AAA": "等待：进入财报前开仓窗口后再开", "BBB": "跳过：cheap side disabled",
                        "CCC": "未开仓（原因未记录）"}
+
+
+# ───────────────────────────── 当天水平的链来源（v0.45.842） ─────────────────────────────
+
+def _lib_texts(calls: dict) -> dict:
+    """在 node 里真跑 `lib.js` 的两个来源说明函数。node 缺失 ⇒ **红**（不 skip）。"""
+    node = shutil.which("node")
+    assert node, "需要 node 来真跑跨式页的来源说明；本机 / CI 都应有 node"
+    lib = STATIC / "lib.js"
+    assert "export function levelsSourceText" in lib.read_text(encoding="utf-8")       # 让选测登记表看得见
+    script = (f"import * as L from {json.dumps(lib.as_uri())};\n"
+              f"const c = {json.dumps(calls)};\n"
+              "console.log(JSON.stringify(Object.fromEntries(Object.entries(c).map(([k, [f, a]]) => [k, L[f](a)]))));")
+    r = subprocess.run([node, "--input-type=module", "-e", script], capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0, r.stderr[:600]
+    return json.loads(r.stdout.strip().splitlines()[-1])
+
+
+class TestLevelsSource:
+    """盘中参考的报价只取 CBOE，当天水平走 `live()`、可能是 Yahoo 备用链——那一行得写它用的哪条链。"""
+
+    def test_yahoo_levels_are_named_while_the_cboe_quote_is_stale(self, root):
+        p = syn.demo_straddle_ledger(AS_OF)["positions"][0]
+        raw = {**syn.demo_payload(p["ticker"], AS_OF), "underlying_price_source": "yfinance_intraday"}
+        svc = AlphaBotService(straddle_root=root, now_fn=lambda: _et(10, 30), fetch_fn=lambda t, as_of=None: (raw, None),
+                              straddle_quote_fn=lambda t, syms: _stale_q(syms))
+        r = svc.straddle_live(p["ticker"])
+        assert r["available"] is False and r["levels"]["available"] is True
+        assert r["levels"]["underlying_price_source"] == "yfinance_intraday"
+
+    def test_texts_say_which_chain(self):
+        n = _lib_texts({"yf": ["levelsSourceText", "yfinance_intraday"], "cboe": ["levelsSourceText", "cboe_intraday"],
+                        "demo": ["levelsSourceText", "demo"], "old": ["levelsSourceText", None],
+                        "mix": ["payloadMismatchNote", "yfinance_intraday"], "two": ["payloadMismatchNote", "cboe_close"],
+                        "unknown": ["payloadMismatchNote", None]})
+        assert n["yf"].startswith("水平来源：Yahoo 备用源") and "CBOE 盘中" not in n["yf"], n["yf"]
+        assert n["cboe"] == "水平来源：CBOE 盘中（15 分钟延迟）" and n["demo"] == "水平来源：演示数据"
+        assert n["old"] == "", "服务是旧版本（没有这个值）时不写，不能编一个来源"
+        assert "Yahoo 备用链" in n["mix"] and "两份 CBOE" not in n["mix"], "水平来自 Yahoo 时不能说成两份 CBOE 文件"
+        assert n["two"] == n["unknown"] == "注意：水平与报价来自不同时刻的两份 CBOE 文件。"
+
+    def test_the_page_uses_both(self):
+        assert "levelsSourceText(lv.underlying_price_source)" in _body("levelsLine")
+        assert "payloadMismatchNote(r.levels?.underlying_price_source)" in _body("renderLive")
+        assert "两份 CBOE 文件" not in _straddle_js()
+
+    def test_pages_no_longer_claim_the_raw_chain_is_never_stored(self):
+        # 815 起每只票每天留最后一份原始链
+        for rel in ("pages/intraday.js", "pages/help.js"):
+            text = (STATIC / rel).read_text(encoding="utf-8")
+            assert "不存原始链" not in text and "不存原始期权链" not in text and "只留最后" in text, rel

@@ -1,6 +1,7 @@
 // 跨式账本：财报跨式纸面账本（持仓 / 平仓 / 净值 / 逐仓风险）+ 盘中参考报价。全部只读，不写账本。
 // 盲期：任何一笔的 GEX 都不和它之后的盈亏放在一起（服务端就不给）；GEX 影子记录只显示计数。
-import { api, h, helpLink, num, money, pctPts, signedPct, panel, table, isNum, fill, signChip, plain } from "../lib.js";
+import { api, h, helpLink, num, money, pctPts, signedPct, panel, table, isNum, fill, signChip, plain, levelsSourceText,
+  payloadMismatchNote } from "../lib.js";
 import { lines, scatter, C } from "../charts.js";
 import { state } from "../app.js";
 
@@ -90,7 +91,8 @@ function levelsLine(lv, be) {
   if (!lv?.available) return h("div", { class: "small muted" }, `当天 GEX 水平不可得：${lv?.reason_zh || lv?.reason || "—"}`);
   const rel = (x) => (!isNum(x) || !be?.available ? "" : x < be.lo ? "（带下方）" : x > be.hi ? "（带上方）" : "（带内）");
   return h("div", { class: "sd-row" }, h("span", { class: "grade", title: "证据等级：Zero Gamma C、Major D" }, "C/D"), " 当天 GEX（≤45 天视图）：现价处 ", signChip(lv.sign_at_spot),
-    ` · 最近零点 ${num(lv.zg_nearest)}${rel(lv.zg_nearest)} · 净 Major+ ${num(lv.net_major_pos, 0)}${rel(lv.net_major_pos)} · 净 Major− ${num(lv.net_major_neg, 0)}${rel(lv.net_major_neg)}`);
+    ` · 最近零点 ${num(lv.zg_nearest)}${rel(lv.zg_nearest)} · 净 Major+ ${num(lv.net_major_pos, 0)}${rel(lv.net_major_pos)} · 净 Major− ${num(lv.net_major_neg, 0)}${rel(lv.net_major_neg)}`,
+    lv.underlying_price_source ? ` · ${levelsSourceText(lv.underlying_price_source)}` : null);
 }
 
 // ── 跨式 vs 宽跨 并排对比卡（v0.45.584）：只并排事实，不给「选哪个」（没有推荐 / 综合分字段，守卫钉住）
@@ -174,7 +176,7 @@ function renderLive(el, r, p, warnAt) {
     h("div", { class: "sd-row" }, bandText(p.side, r.band)),
     greeksGrid(r.greeks, warnAt),
     levelsLine(r.levels, r.breakeven),
-    r.same_payload === false ? h("div", { class: "small muted" }, "注意：水平与报价来自不同时刻的两份 CBOE 文件。") : null);
+    r.same_payload === false ? h("div", { class: "small muted" }, payloadMismatchNote(r.levels?.underlying_price_source)) : null);
 }
 
 // 账本 mark 冻结（某条腿报价不合账本口径）时，卡片上的「账本浮动盈亏」是旧价：标的在 mark 之后走了多远它都不知道。

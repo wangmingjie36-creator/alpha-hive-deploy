@@ -29,6 +29,7 @@ from zoneinfo import ZoneInfo
 
 import sell_strike_report as R
 import tail_budget as TB
+from alphabot import alert_watch as AW
 from alphabot import beta_long as _BL
 from alphabot import chat as CH
 from alphabot import deep_report as DR
@@ -40,13 +41,16 @@ from alphabot import macos_app as MA
 from alphabot import money_flow as MF
 from alphabot import options_compare as OC
 from alphabot import premium as PM
+from alphabot import price_alerts as PA
 from alphabot import sector_map as SM
 from alphabot import price_events as PE
 from alphabot import price_intraday as PI
+from alphabot import relative_strength as RS
 from alphabot import straddle as SD
 from alphabot import strangle_compare as SC
 from alphabot import tail_hedge as TH
 from alphabot import volume_board as VB
+from alphabot import volume_profile as VP
 from alphabot import thesis_auto as TA
 from alphabot import wheel as WH
 from alphabot import wheel_prices as WP
@@ -61,6 +65,9 @@ LIVE_TTL_SEC = 60.0
 #: 盘中分钟线（v0.45.763）同一只票多久内不重取：盘中略短于页面的刷新间隔（开两个窗口也只发一次）；不在盘中时没有新线可取
 MINUTE_TTL_LIVE_SEC = 55.0
 MINUTE_TTL_IDLE_SEC = 1800.0
+#: 价格档成交分布（v0.45.835）里「今天」那一天的分钟线多久内不重取（过去的日子取到一次就定了）。分布看的是几天的累积，
+#: 盘中几分钟的新线挪不动它；盘中每次重取今天都是一个请求
+VPROFILE_TTL_TODAY_SEC = 300.0
 #: 「盯盘」（v0.45.764）：开着盘中图的那一只票每隔这么久拍一张快照（其余关注票仍按 `interval_min`）。
 #: CBOE 延迟行情约每分钟更新一次（2026-11-11 从 NVDA / TSLA 各 21 张快照的落后幅度推断），更密拿到的多是同一份
 WATCH_INTERVAL_SEC = 60.0
@@ -92,8 +99,10 @@ CHAIN_ARCHIVE_SUFFIX = ".chain.json.gz"
 #: 盘中（11-23 有 16 只，美东 10:09–11:53 之后再没更新，11-24 收盘后仍是原样）⇒ 次日现算页一律 `stale_vintage`。
 #: 这批票 + VKTX（文件停在 11-20）加进名单：CBOE 一恢复正常自动改回，备用源每张链仍先过 `oi_staleness`。
 #: 取证与成因见 auto-memory `alpha-hive-cboe-stale-intraday.md`；名单是「近期出现过」的票，下一批陈旧的票要再加。
+#: 2026-12-01（v0.45.841，用户定「加 XOM」）：XOM 的 CBOE 文件停在 11-24 收盘，标的页现算 `stale_vintage`；
+#: 当天 30 只自选里陈旧的 19 只，只有它不在名单里。Yahoo 链实测 463 个合约、OI 判据占比 0.98，过得了。
 _CBOE_STALE_2026_11 = ("ABBV", "BRK-B", "COST", "CRCL", "CRM", "CVX", "DE", "ENPH", "JNJ", "NEE", "QCOM", "SNOW",
-                       "T", "TMO", "TMUS", "VZ", "VKTX")
+                       "T", "TMO", "TMUS", "VZ", "VKTX", "XOM")
 #: 常年陈旧的票（盘中几乎必走 Yahoo）：一直不盯盘。其余名单票只是偶尔陈旧——盯不盯看**最近一次实际取链走了哪个源**
 #: （`AlphaBotService.watch_needs_yahoo`）。名单管「谁可以兜底」，别拿整张名单当盯盘禁令（817 这么做过，
 #: 把 CBOE 当时正常的票也一起禁了）。
@@ -249,6 +258,25 @@ def market_session(now: Optional[datetime] = None) -> dict:
             "close": close_t.isoformat(timespec="minutes"), "live": live, "calendar": calendar}
 
 
+def alert_session_day(now: Optional[datetime] = None) -> str:
+    """到价提醒（v0.45.836）用：此刻所在或下一个常规交易时段的日期（盘中 / 开盘前 = 今天；收盘后 / 休市 = 下一个交易日）。
+    从水平设的提醒只在这一场有效。日历不可用时按工作日（与 `market_session` 同一退路）。"""
+    s = market_session(now)
+    d = datetime.fromisoformat(s["date_et"]).date()
+    if s["trading_day"] and datetime.fromisoformat(s["now_et"]).time() < dtime.fromisoformat(s["close"]):
+        return d.isoformat()
+    for _ in range(14):
+        d += timedelta(days=1)
+        try:
+            import is_trading_day as itd
+            if itd.is_trading_day(d)[0]:
+                return d.isoformat()
+        except Exception:  # noqa: BLE001 - 日历坏了：按工作日（market_session 已在页面上说明日历不可用）
+            if d.weekday() < 5:
+                return d.isoformat()
+    return d.isoformat()
+
+
 def _lag_sec(fetched_at: Optional[str], last_trade_ts) -> Optional[float]:
     """取数时刻（带时区的文本）− 最后成交（epoch 秒）。判不了 / 为负（钟不同步）⇒ None，不猜。"""
     try:
@@ -339,7 +367,8 @@ class AlphaBotService:
                  completed_session_fn: Optional[Callable[[], Optional[str]]] = None, compare_root=None,
                  ohlc_fn=None, minute_fn=None, thesis_fetch_fn=None, thesis_config_path=None,
                  sector_holdings_fn=None, sector_quotes_fn=None, sector_etf_fn=None,
-                 flow_stock_fn=None, flow_etf_fn=None, hedge_quotes_fn=None, wheel_quote_fn=None):
+                 flow_stock_fn=None, flow_etf_fn=None, hedge_quotes_fn=None, wheel_quote_fn=None, wheel_nasdaq_fn=None, vprofile_fn=None,
+                 rs_fetch_fn=None):
         self.fetch_fn = fetch_fn
         self.bars_fn = bars_fn or _default_bars
         # 价格页 K 线的开高低（v0.45.762）：`ohlc_fn(标的) -> ({日期: {open, high, low, close}}, {n, reason, …})`。
@@ -353,6 +382,19 @@ class AlphaBotService:
         self.minute_fn = minute_fn
         self._minute_default = minute_fn is None and bars_fn is None and not demo
         self._minute_cache: Dict[tuple, tuple] = {}
+        # 价格档成交分布（v0.45.835；v0.45.837 起三种粒度）：`vprofile_fn(标的, 起, 止, 粒度) -> ({日期: K 线}, {reason, …})`
+        # （`[起, 止)`）。缺省接线规则同 `minute_fn`（注入了日线而没给它 ⇒ 不取；演示 ⇒ 合成）。缓存键 `(标的, 粒度, 日期)`：过去的日子
+        # 取到就定了，今天按 `VPROFILE_TTL_TODAY_SEC` 重取。值是 `(取到的时刻, 分钟线, 取数那天的美东日期)`：只有「在那天之后才取的、且有数据」
+        # 才算定稿——盘中取的今天过了午夜仍是半天、不能当定稿；请求成功但那天没数据的空表也按 TTL 重取（可能是 Yahoo 一时没给）
+        self.vprofile_fn = vprofile_fn
+        # 相对 SPY 强弱线（v0.45.839）：`rs_fetch_fn(代码) -> ({日期: 复权收盘} | None, {reason, retry_after_sec?})`；缺省 yfinance。
+        # 成功的按 (代码, 美东当日, 最近一个已收盘交易日) 缓存在 `_rs_cache`（SPY 全部票共用一份）；失败不入缓存。
+        # 键里带「最近已收盘日」：盘中取的那份里今天那根是盘中价（当时被当成「还在走」丢掉），收盘后它就算「已收盘」了——
+        # 不换键就会把早上的盘中价当今天的收盘画到线尾、算进区间收益（v0.45.839 二次检查实测）
+        self.rs_fetch_fn = rs_fetch_fn
+        self._rs_cache: Dict[tuple, dict] = {}
+        self._vprofile_default = vprofile_fn is None and bars_fn is None and not demo
+        self._vprofile_days: Dict[tuple, tuple] = {}
         # 深度页证伪条件的自动核对（v0.45.777）：`thesis_fetch_fn(份, 标的, 今天) -> (数据, {reason, …})`。缺省接线规则同 `ohlc_fn`
         # （注入了日线而没给它 ⇒ 不取，免得测试出网；演示 ⇒ 不核对）。`{份的键: (取到的时刻, 数据, meta)}`，成功留
         # `TA.RULES["cache_ttl_sec"]`、失败留 `fail_ttl_sec`（限流时按冷却剩余），免得每次开页都去撞。
@@ -378,6 +420,9 @@ class AlphaBotService:
         # （注入了日线而没给它 ⇒ 不取）。`_wheel_live` = `{标的: (取到的时刻, 报价, 美东时刻文本, 符号表)}`
         self.wheel_quote_fn = wheel_quote_fn
         self._wheel_quote_default = bars_fn is None and not demo
+        # v0.45.841：CBOE 取不到（`WHEEL_NASDAQ_FALLBACK_REASONS`）时改问纳斯达克网站的期权链（`alphabot.nasdaq_options`）。
+        # **只用于此刻浮动**（用户 12-01 定）；账本仍只认 CBOE。缺省接线同上：注入了日线 / CBOE 报价函数而没给它 ⇒ 不兜底（测试不出网）
+        self.wheel_nasdaq_fn = wheel_nasdaq_fn
         self._wheel_live: Dict[str, tuple] = {}
         self._wheel_live_lock = threading.Lock()
         self.sector_holdings_fn = sector_holdings_fn
@@ -463,17 +508,22 @@ class AlphaBotService:
         self._locks: Dict[str, threading.Lock] = {}
         self._locks_guard = threading.Lock()
         self._settings_lock = threading.Lock()
+        # 到价提醒（v0.45.836）：存盘在状态目录 alerts/；检查线程由 __main__ 建、create_app 起停（没有 ⇒ 页面写「没在检查」）
+        self.alert_store = AW.AlertStore(self.state_dir)
+        self.alert_checker: Optional["AW.AlertChecker"] = None
         self.stats = {"live_computed": 0, "live_cache_hits": 0, "live_failures": 0,
                       "premium_computed": 0, "premium_cache_hits": 0, "premium_failures": 0,
-                      "howto_failures": 0, "yf_fallback_used": 0, "yf_fallback_failed": 0,
+                      "howto_failures": 0, "yf_fallback_used": 0, "yf_fallback_failed": 0, "wheel_nasdaq_used": 0, "wheel_nasdaq_failed": 0,
                       "beta_sens_computed": 0, "beta_sens_failures": 0, "yf_rate_limited": 0,
                       "activity_failures": 0, "ohlc_failures": 0, "chain_archive_failures": 0, "zg_decompose_failures": 0,
                       "minute_fetches": 0, "minute_cache_hits": 0, "minute_failures": 0,
-                      "thesis_fetches": 0, "thesis_cache_hits": 0, "thesis_failures": 0,
+                      "thesis_fetches": 0, "thesis_cache_hits": 0, "thesis_failures": 0, "thesis_incomplete": 0,
                       "sector_quote_fetches": 0, "sector_cache_hits": 0, "sector_failures": 0,
                       "sector_holdings_fetches": 0, "sector_etf_fetches": 0, "sector_etf_gaps": 0, "sector_quote_fallbacks": 0,
                       "flow_stock_fetches": 0, "flow_etf_fetches": 0, "flow_cache_hits": 0, "flow_failures": 0,
-                      "wheel_live_failures": 0, "price_events_failures": 0, "price_events_unreadable": 0}
+                      "vprofile_fetches": 0, "vprofile_failures": 0,
+                      "wheel_live_failures": 0, "price_events_failures": 0, "price_events_unreadable": 0,
+                      "rs_failures": 0}
 
     # ── 路径（调用时求值）
     def state_dir(self) -> Path:
@@ -665,6 +715,7 @@ class AlphaBotService:
             "deep": DR.public_rules(),
             "volume_board": VB.public_rules() | {"raw_keep": RAW_KEEP},
             "money_flow": MF.public_rules(),
+            "volume_profile": dict(VP.RULES),
             "zg_decompose": ZD.public_rules(),
             # 帮助页「程序类」里给人抄的命令：进本代码目录、用运行本服务的解释器（从 .app 打开时就是 .app 记下的那个），
             # 不写死缺省、不假设人站在代码目录里（v0.45.611）
@@ -771,15 +822,44 @@ class AlphaBotService:
     #: 页面盘中自动刷新的间隔（前端读这个，不另抄）
     WHEEL_LIVE_REFRESH_SEC = 120
 
+    #: CBOE 报这些原因时才改问纳斯达克（v0.45.841）：文件停在旧日子 / 没返回链 / 判不了日期。快照模式、空符号表不兜底
+    WHEEL_NASDAQ_FALLBACK_REASONS = frozenset({"stale_vintage", "payload_unavailable", "vintage_unverifiable"})
+
+    def _wheel_nasdaq(self):
+        if self.wheel_nasdaq_fn is not None:
+            return self.wheel_nasdaq_fn
+        if self._wheel_quote_default and self.wheel_quote_fn is None:
+            from alphabot import nasdaq_options  # noqa: PLC0415
+            return nasdaq_options.quote_held
+        return None
+
     def _wheel_quote(self, t: str, symbols: List[str]) -> dict:
-        """一只票的此刻报价（`quote_held` 同形）。没有未到期合约、只持股的票走 Yahoo 报价只取标的现价（标明来源）。"""
+        """一只票的此刻报价（`quote_held` 同形）。没有未到期合约、只持股的票走 Yahoo 报价只取标的现价（标明来源）。
+        CBOE 取不到（`WHEEL_NASDAQ_FALLBACK_REASONS`）⇒ 改问纳斯达克（v0.45.841）：取到了 `source="nasdaq"` 并带上
+        CBOE 的原因（`cboe_reason` / `cboe_vintage_date`）；也没取到 ⇒ 仍返回 CBOE 的结果，另带 `fallback`（兜底失败的原因），不吞。"""
         if self.wheel_quote_fn is not None:
-            return self.wheel_quote_fn(t, symbols)
-        if not self._wheel_quote_default:
+            q = self.wheel_quote_fn(t, symbols)
+        elif not self._wheel_quote_default:
             return {"available": False, "reason": "no_fetcher", "quotes": {s: None for s in symbols}}
-        if symbols:
+        elif symbols:
             import cboe_options
-            return {**cboe_options.quote_held(t, symbols), "source": "cboe"}
+            q = {**cboe_options.quote_held(t, symbols), "source": "cboe"}
+        else:
+            q = None
+        if q is not None:
+            nq_fn = self._wheel_nasdaq() if symbols else None
+            if q.get("available") or q.get("reason") not in self.WHEEL_NASDAQ_FALLBACK_REASONS or nq_fn is None:
+                return q
+            try:
+                nq = nq_fn(t, symbols)
+            except Exception as exc:  # noqa: BLE001 - 兜底源自己出错：如实记原因，仍返回 CBOE 的结果
+                nq = {"available": False, "reason": f"exception:{type(exc).__name__}"}
+            if nq.get("available"):
+                self.stats["wheel_nasdaq_used"] += 1
+                return {**nq, "source": "nasdaq", "cboe_reason": q.get("reason"), "cboe_vintage_date": q.get("vintage_date")}
+            self.stats["wheel_nasdaq_failed"] += 1
+            _log.warning("[%s] 接货页此刻报价：CBOE %s，纳斯达克兜底也没取到：%s", t, q.get("reason"), nq.get("reason"))
+            return {**q, "fallback": {"source": "nasdaq", "reason": nq.get("reason"), "vintage_date": nq.get("vintage_date")}}
         q, meta = SM.fetch_quotes([SM.yahoo_symbol(t)])
         row = (q or {}).get(SM.yahoo_symbol(t).upper())
         px = HG._num((row or {}).get("price"))
@@ -879,7 +959,13 @@ class AlphaBotService:
             if meta["reason"] == "rate_limited" and isinstance(meta.get("retry_after_sec"), (int, float)):
                 ttl = float(meta["retry_after_sec"])
         else:
-            ttl = TA.RULES["cache_ttl_sec"]
+            # 数据返回了但不完整（`incomplete`：income 的 SEC 补数没补上）⇒ 只留短 TTL，别把一次瞬时失败当「季报一季才变一次」
+            # 缓存 6 小时（v0.45.806）；短 TTL 同时是「核对不上」这类稳定失败的节流
+            if meta.get("incomplete"):
+                self.stats["thesis_incomplete"] += 1
+                ttl = TA.RULES["fail_ttl_sec"]
+            else:
+                ttl = TA.RULES["cache_ttl_sec"]
             meta["fetched_at"] = self.now_fn().isoformat(timespec="minutes")
         self._thesis_cache[key] = (self.clock() + ttl, data, meta)
         return data, meta
@@ -2035,13 +2121,23 @@ class AlphaBotService:
     def bars(self, ticker) -> dict:
         t = norm_ticker(ticker)
         key = (t, now_et().date().isoformat())
+        res = self._plain_bars(t, key)
+        if not res.get("available"):
+            return clean_json({**res, "ticker": t})
+        return clean_json({**self._with_ohlc(t, key, res), "ticker": t})
+
+    def _plain_bars(self, t: str, key: Optional[tuple] = None) -> dict:
+        """Twelve Data 共享入口的日线（按美东日缓存，失败不入缓存），**不拼开高低**。只要日期 / 收盘 / 成交量的地方
+        （事件标记、成交分布对账）用它：拼开高低是一次 Yahoo 请求、失败不缓存，走 `bars()` 会每开一次页面多打一次
+        并重复计 `ohlc_failures`（v0.45.834 二次检查实测）。"""
+        key = key or (t, now_et().date().isoformat())
         with self._lock_for("bars:" + t):
             if key not in self._bars_cache:
                 res = self.bars_fn(t)
                 if not res.get("available"):
-                    return clean_json({**res, "ticker": t})     # 失败不入缓存，下次再试
+                    return res                                  # 失败不入缓存，下次再试
                 self._bars_cache[key] = res
-            return clean_json({**self._with_ohlc(t, key, self._bars_cache[key]), "ticker": t})
+            return self._bars_cache[key]
 
     def _with_ohlc(self, t: str, key: tuple, res: dict) -> dict:
         """给日线拼上开 / 高 / 低（纯新增字段 + `ohlc` 说明块）。取不到不影响日线本身：`ohlc.available=False` + 原因，
@@ -2103,11 +2199,54 @@ class AlphaBotService:
                 out.append((d, ent[1]))
         return out, bad
 
+    # ── 相对 SPY 强弱线（v0.45.839）：纯函数在 relative_strength，这里只取数 + 缓存
+    def _rs_closes(self, sym: str, day: str, last_completed: Optional[str] = None):
+        key = (sym, day, last_completed)
+        with self._lock_for("rs:" + sym):
+            for k in [k for k in self._rs_cache if k[0] == sym and k != key]:
+                del self._rs_cache[k]                         # 旧日子 / 收盘前取的那份再也用不到
+            hit = self._rs_cache.get(key)
+            if hit is not None:
+                return hit, {"reason": None}
+            fn = self.rs_fetch_fn or RS.fetch_closes
+            try:
+                rows, info = fn(sym)
+            except Exception as exc:  # noqa: BLE001 - 注入的函数抛了也只是这块画不出
+                rows, info = None, {"reason": f"exception:{type(exc).__name__}"}
+            if rows:
+                self._rs_cache[key] = rows
+            return rows, info
+
+    def relative_strength(self, ticker) -> dict:
+        t = norm_ticker(ticker)
+        if self.demo and self.rs_fetch_fn is None:
+            return {"ticker": t, "available": False, "reason": "demo", "reasons": dict(RS.REASONS), "notes": dict(RS.NOTES)}
+        if t == RS.BENCH or t.startswith("_"):
+            return clean_json(RS.build(None, None, ticker=t, last_completed=None))      # 不取数
+        now = self.now_fn()
+        day = now.date().isoformat()
+        import yf_daily
+        lc = yf_daily.latest_completed_session(now)
+        lcs = lc.isoformat() if lc else None
+        stock, si = self._rs_closes(t, day, lcs)
+        bench, bi = (None, {"reason": "skipped"}) if stock is None else self._rs_closes(RS.BENCH, day, lcs)
+        out = RS.build(stock, bench, ticker=t, last_completed=lcs)
+        if not out["available"]:
+            self.stats["rs_failures"] += 1
+            bad = si if stock is None else bi
+            if bad.get("reason") == "rate_limited":
+                out.update({"reason": "rate_limited", "retry_after_sec": bad.get("retry_after_sec")})
+            elif bad.get("reason"):
+                out["fetch_reason"] = bad["reason"]
+        if lc is None:
+            out["completed_note"] = "判不了最近一个已收盘的交易日（交易日历不可用），没有丢掉可能还在走的那一根"
+        return clean_json(out)
+
     def price_events(self, ticker) -> dict:
         """价格页日 K 线上的事件标记（v0.45.834）：财报 / 除息（读每日扫描记录）、FOMC / CPI / 非农 / GDP（`economic_calendar`
         官方日程表）、月度期权到期（第三个周五，休市往前挪）。**不打网**；与 `/api/bars` 分开——这块失败不影响 K 线。"""
         t = norm_ticker(ticker)
-        b = self.bars(t)
+        b = self._plain_bars(t)
         if not b.get("available"):
             return clean_json({"available": False, "ticker": t, "reason": "bars_unavailable"})
         bar_dates = [str(r.get("date"))[:10] for r in b.get("bars") or [] if isinstance(r, dict) and r.get("date")]
@@ -2141,6 +2280,84 @@ class AlphaBotService:
         if not out.get("available"):
             self.stats["price_events_failures"] += 1
         return clean_json({**out, "ticker": t})
+
+    # ── 到价提醒（v0.45.836）：规则在 price_alerts，存盘 / 取价 / 弹通知 / 线程在 alert_watch
+    def alert_quotes(self, tickers) -> Tuple[Optional[Dict[str, dict]], dict]:
+        """Yahoo 报价接口（与「板块」页同一个，一次请求带全部票、过限流闸）→ 按本仓票名。"""
+        sym = {SM.yahoo_symbol(t): t for t in tickers}
+        got, info = SM.fetch_quotes(list(sym))
+        if got is None:
+            return None, info
+        return {sym[k]: v for k, v in got.items() if k in sym}, info
+
+    def alerts(self, ticker=None) -> dict:
+        t = norm_ticker(ticker) if ticker else None
+        out = {"rules": dict(PA.RULES), "sources": dict(PA.SOURCES), "reasons": dict(PA.REASONS),
+               "path": str(self.alert_store.path())}
+        try:
+            rows = self.alert_store.load()
+            out["store_error"] = None
+        except Exception as exc:  # noqa: BLE001 - 坏文档不当成空：照实报，页面红字
+            rows, out["store_error"] = [], f"{type(exc).__name__}: {str(exc)[:200]}"
+        stale = set(PA.expired(rows, alert_session_day(self.now_fn())))   # 检查线程下一轮才改盘；显示上先按过期算
+        out["alerts"] = [{**a, "label": PA.label(a), **({"status": "expired"} if a.get("id") in stale else {})}
+                         for a in rows if t is None or a.get("ticker") == t]
+        out["n_active_all"] = sum(1 for a in rows if a.get("status") == "active" and a.get("id") not in stale)
+        ck = self.alert_checker
+        sess = market_session(self.now_fn())
+        if self.demo:
+            chk = {"active": False, "reason": "demo"}
+        elif ck is None or not ck.status.get("running"):
+            chk = {"active": False, "reason": "no_checker"}
+        elif out["store_error"]:
+            chk = {"active": False, "reason": "store_unreadable"}
+        elif not sess["live"]:
+            chk = {"active": False, "reason": "session_closed"}
+        else:
+            chk = {"active": True, "reason": None}
+        out["checker"] = {**chk, "status": dict(ck.status) if ck else None, "session": sess}
+        return out
+
+    def add_alert(self, body: dict) -> dict:
+        if not isinstance(body, dict):
+            raise BadRequest("须为 JSON 对象")
+        t = norm_ticker(body.get("ticker"))
+        price, price_src = None, None
+        if not self.demo and not t.startswith("_"):
+            got, info = self.alert_quotes([t])
+            q = (got or {}).get(t) or {}
+            if PA.num(q.get("price")):
+                price, price_src = q["price"], "yahoo_quote"
+        if price is None and PA.num(body.get("ref_price")):
+            price, price_src = body["ref_price"], "page"        # 报价接口取不到：方向按页面上显示的价定（照实记下来源）
+        try:
+            a = PA.make_alert(alert_id=AW.new_id(), ticker=t, level=body.get("level"), price=price,
+                              source=str(body.get("source") or "manual"), note=str(body.get("note") or ""),
+                              now_iso=self.now_fn().isoformat(timespec="seconds"), price_source=price_src,
+                              session_day=alert_session_day(self.now_fn()))
+            self.alert_store.add(a)
+        except ValueError as exc:
+            code = str(exc)
+            raise BadRequest(PA.REASONS.get(code, code), param=code) from exc
+        except AW.ledger_io.LedgerError as exc:      # 坏文档 / 锁超时：照实拒，不覆盖（不是 500）
+            raise BadRequest(f"{PA.REASONS['store_unreadable']}：{str(exc)[:160]}", param="store_unreadable") from exc
+        return {**a, "label": PA.label(a)}
+
+    def cancel_alert(self, alert_id) -> dict:
+        try:
+            ok = self.alert_store.cancel(str(alert_id or ""), self.now_fn().isoformat(timespec="seconds"))
+        except AW.ledger_io.LedgerError as exc:
+            raise BadRequest(f"{PA.REASONS['store_unreadable']}：{str(exc)[:160]}", param="store_unreadable") from exc
+        if not ok:
+            raise BadRequest("没有这条生效的提醒（可能刚触发、或已取消）")
+        return {"cancelled": True}
+
+    def alert_test_notify(self) -> dict:
+        if self.demo:
+            return {"ok": False, "detail": "demo"}
+        notify = self.alert_checker.notify_fn if self.alert_checker else AW.osascript_notify
+        ok, detail = notify("Alpha Bot · 测试通知", "看到这条，说明到价提醒能弹出来。没看到：查系统设置 → 通知，以及勿扰 / 专注模式。")
+        return {"ok": ok, "detail": detail}
 
     def minute_bars(self, ticker, date_et: Optional[str] = None) -> dict:
         """某票某个美东日的 1 分钟 K 线 + 同一天盘中快照里的水平路径（**只给单日**，理由同 `intraday`）。
@@ -2193,6 +2410,116 @@ class AlphaBotService:
             if hit:      # 刷新失败：上一次取到的照旧画，页面写明它停在哪
                 return clean_json({**out, "available": True, "reason": None, "bars": hit[1], "refresh_failed": fail})
             return clean_json({**out, "available": False, "bars": [], **fail})
+
+    def _vprofile_trading_days(self, now: datetime, lookback: int = VP.LOOKBACK_CAL_DAYS, *, with_today: bool = True,
+                               need: Optional[int] = None) -> Tuple[List[str], Optional[str]]:
+        """往回 `lookback` 天里的交易日（降序；够 `need` 个就停，免得 60 分钟线一次查两年的日历）。今天只在 `with_today`
+        且开盘满 1 分钟后才算（之前一根收完的线都没有）。交易日历坏了 ⇒ 按工作日判并返回说明（不静默）。"""
+        today = now.date()
+        out, note = [], None
+        for k in range(lookback + 1):
+            if need is not None and len(out) > need:      # 多留一个，让 `window_days` 判得出「够不够」
+                break
+            d = (today - timedelta(days=k)).isoformat()
+            if k == 0 and (not with_today or now.time() < dtime(9, 31)):
+                continue
+            try:
+                ok = _is_trading_iso(d)
+            except Exception as exc:  # noqa: BLE001 - 日历坏了：按工作日判，但要说出来
+                ok, note = datetime.fromisoformat(d).weekday() < 5, f"calendar_unavailable:{type(exc).__name__}"
+            if ok:
+                out.append(d)
+        return out, note
+
+    def volume_profile(self, ticker, window: Optional[str] = None) -> dict:
+        """标的「价格」页的价格档成交分布（v0.45.835）：最近 N 个交易日的 1 分钟线 → 清洗累计值坏 K 线 → 逐日对日线成交量
+        → 按价位分摊。口径全在 `alphabot/volume_profile.py`，这里只管取数、缓存、对账用的日线。
+
+        取数按缺的日子合成 ≤ `VP.CHUNK_CAL_DAYS` 天一段；一段被限流 ⇒ 后面的段不再发（冷却期内发了也是被拒），已有的照算、
+        写明缺了哪几天（`partial`）；一天都没有 ⇒ `available=False` + 原因。只展示，不进评分、不落盘。"""
+        t = norm_ticker(ticker)
+        w = window if window in VP.WINDOWS else VP.DEFAULT_WINDOW
+        iv = VP.WINDOWS[w]["interval"]
+        cfg = VP.INTERVALS[iv]
+        now = self.now_fn()
+        today = now.date().isoformat()
+        out = {"ticker": t, "window": w, "windows": VP.WINDOWS, "source": VP.SOURCE,
+               "interval": iv, "rules": VP.RULES, "reason_labels": VP.REASONS,
+               "day_reason_labels": VP.DAY_REASONS, "daily_source": None, "includes_today": cfg["today"]}
+        fn = self.vprofile_fn
+        if fn is None:
+            if self.demo:
+                from alphabot import synthetic as syn
+
+                def fn(tk, start, end, interval):
+                    # 演示数据只有 1 分钟线；粗粒度窗口也拿它（价位分布的形状一样，演示不讲究）
+                    d0, d1 = datetime.fromisoformat(start).date(), datetime.fromisoformat(end).date()
+                    days = [(d0 + timedelta(days=k)).isoformat() for k in range((d1 - d0).days)]
+                    return {d: syn.demo_minutes(tk, d) for d in days if datetime.fromisoformat(d).weekday() < 5}, {"reason": None}
+                out["source"] = "demo"
+            elif self._vprofile_default:
+                def fn(tk, start, end, interval):
+                    return VP.fetch_range(tk, start, end, interval=interval)
+            else:
+                return clean_json({**out, "available": False, "reason": "not_wired"})
+        n_days = VP.WINDOWS[w]["days"]
+        cands, cal_note = self._vprofile_trading_days(now, cfg["lookback"], with_today=cfg["today"], need=n_days)
+        wanted, cut = VP.window_days(cands, n_days, today, cfg["lookback"])
+        out.update({"calendar_note": cal_note, "lookback_cut": cut, "wanted_days": wanted,
+                    "lookback_cal_days": cfg["lookback"]})
+        failed, fail = set(), None
+        with self._lock_for("vprofile:" + t):
+            floor = (now.date() - timedelta(days=cfg["lookback"])).isoformat()
+            for k in [k for k in self._vprofile_days if k[0] == t and k[1] == iv and k[2] < floor]:
+                del self._vprofile_days[k]                    # 回溯上限以外的日子再也用不到
+
+            def fresh(d):
+                hit = self._vprofile_days.get((t, iv, d))
+                if hit is None:
+                    return False
+                return (bool(hit[1]) and hit[2] > d) or self.clock() - hit[0] < VPROFILE_TTL_TODAY_SEC
+            missing = [d for d in wanted if not fresh(d)]
+            for start, end in VP.chunks(missing, cfg["chunk"]):
+                part = [d for d in missing if start <= d < end]
+                if fail and fail.get("reason") == "rate_limited":
+                    failed.update(part)
+                    continue
+                self.stats["vprofile_fetches"] += 1
+                try:
+                    got, info = fn(t, start, end, iv)
+                except Exception as exc:  # noqa: BLE001 - 注入的函数抛了也要带原因返回
+                    got, info = {}, {"reason": "exception", "detail": type(exc).__name__}
+                if info.get("reason"):
+                    fail = fail or {k: info[k] for k in ("reason", "retry_after_sec", "detail") if info.get(k) is not None}
+                    if info.get("reason") == "rate_limited":
+                        fail = {k: info[k] for k in ("reason", "retry_after_sec") if info.get(k) is not None}
+                    failed.update(part)
+                    continue
+                for d in part:
+                    rows = list(got.get(d) or [])
+                    if d == today:
+                        rows = PI.drop_forming(rows, d, now)[0]
+                    self._vprofile_days[(t, iv, d)] = (self.clock(), rows, today)
+            raw = {d: self._vprofile_days[(t, iv, d)][1] for d in wanted
+                   if d not in failed and (t, iv, d) in self._vprofile_days and self._vprofile_days[(t, iv, d)][1]}
+        daily: Dict[str, float] = {}
+        if out["source"] != "demo":       # 演示的日线与合成分钟线不是同一套量，对账没有意义
+            try:
+                b = self._plain_bars(t)
+                if b.get("available"):
+                    out["daily_source"] = b.get("source")
+                    daily = {str(r.get("date"))[:10]: r.get("volume") for r in b.get("bars") or []
+                             if isinstance(r, dict) and r.get("date") and str(r.get("date"))[:10] < today}
+            except Exception as exc:  # noqa: BLE001 - 日线取不到 ⇒ 不对账，照画但写明
+                _log.warning("[%s] 价格档成交分布：对账用的日线不可得：%s: %s", t, type(exc).__name__, exc)
+        prof = VP.assemble(raw, wanted, daily, failed=failed, interval=iv)
+        if not prof.get("available"):
+            self.stats["vprofile_failures"] += 1
+            if fail and not prof.get("n_days_used"):          # 一天都没取到：报取数的原因，不报「没有分钟线」
+                return clean_json({**out, **prof, **fail, "available": False})
+        if fail:
+            prof["partial"] = fail
+        return clean_json({**out, **prof})
 
     # ── 盯盘（v0.45.764）
     def watch_ticker(self) -> Optional[str]:

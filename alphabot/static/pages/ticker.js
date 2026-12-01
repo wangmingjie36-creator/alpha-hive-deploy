@@ -4,10 +4,13 @@ import { api, h, helpLink, num, money, pct, pctPts, usdShort, signedPct, distPct
   EARN_LABEL, SOURCE_LABEL, fill, plain, reasonInfo, fetchReasonText } from "../lib.js";
 import { strikeBars, gammaCurve, lines, columns, payoff, candles, release, C } from "../charts.js";
 import { minutePrice } from "./price_minute.js";
+import { profilePanel } from "./price_profile.js";
 import { premium } from "./premium.js";
 import { volume } from "./volume.js";
 import { flow } from "./flow.js";
 import { howtoPanel } from "./howto.js";
+import { alertsPanel } from "./alerts.js";
+import { rsPanel } from "./price_rs.js";
 import { zgDecompBody, zgDecompPanel } from "./zg_decomp.js";
 import { state, tickers, refreshMeta } from "../app.js";
 import { createRetryGate } from "../retry_gate.js";
@@ -97,8 +100,10 @@ export function sidebar(current, pattern) {
 }
 
 // ─────────────────────────────── 水平
-function levels(body, d) {
+function levels(body, d, t, alive) {
   let view = pref("levelsView", "le_45dte");
+  const alertBox = h("div", {});      // 到价提醒（v0.45.836）：只建一次，切视图时原样挂回去
+  alertsPanel(alertBox, d, d.ticker, alive);
   // 日间拆解只算一次（两份存档不随视图切换而变）；失败照实显示，不吞成「没有这一栏」
   const zgd = api(`/api/zg-decompose/${encodeURIComponent(d.ticker)}`).catch((e) => ({ available: false, reason: `exception:${e.message}` }));
   let mode = pref("levelsMode", "net");
@@ -140,6 +145,8 @@ function levels(body, d) {
         }, controls, h("div", { style: { height: "10px" } }), rows.length ? ladderEl : h("div", { class: "empty" }, "这个视图没有可用合约。"),
         h("p", { class: "note" }, "正值（绿）= 做市商被假设为净多 gamma，价格波动时倾向反向对冲、压低波动；负值（红）相反。符号用朴素 OI 口径：call 记正、put 记负——个股上 put 侧可能整个反了，所以只作环境参考。")),
         panel("水平", { sub: `${VIEWS.find((x) => x[0] === view)[1]} · ${v.n_contracts ?? "—"} 个合约（行权价 × call/put）` }, levelCards(d, v, S))),
+      h("div", { style: { height: "20px" } }),
+      alertBox,
       h("div", { style: { height: "20px" } }),
       panel("Gamma 曲线", { sub: "每个合约固定自身 IV，在现价 ±20% 的假想价格上重算总 GEX；过零点就是 Zero Gamma（路由读的正是 ≤45 天视图的这条线）" },
         (v.curve?.total || []).length ? curveEl : h("div", { class: "empty" }, "没有可用于扫描的合约（需要 IV 与 OI）。")),
@@ -378,8 +385,12 @@ async function price(body, d, t, alive) {
   const b = await api(`/api/bars/${encodeURIComponent(t)}`);
   if (!alive()) return;
   if (!b.available) {
+    const profBox = h("div", {});     // 分布不靠日线（日线只用来逐日对账，缺了照画、标「未对账」）
+    const rsBox = h("div", {});       // 相对 SPY 强弱（v0.45.839）用自己的复权日线，不靠这份日线
     fill(body, panel("日 K 线与今日水平", { right: priceSwitch(body, d, t, alive, "daily") }, h("div", { class: "empty" }, "日线不可得。"),
-      h("p", { class: "callout warn" }, `原因：${b.reason || "—"}（价格页只走 Twelve Data 共享入口，没配 key 就不画，不换源）`)));
+      h("p", { class: "callout warn" }, `原因：${b.reason || "—"}（价格页只走 Twelve Data 共享入口，没配 key 就不画，不换源）`)), rsBox, profBox);
+    rsPanel(rsBox, t, alive);
+    profilePanel(profBox, t, alive);
     return;
   }
   const c = C();
@@ -411,8 +422,12 @@ async function price(body, d, t, alive) {
       + `${o.missing || 0} 根 ${o.source} 没有这一天，${o.close_mismatch || 0} 根两个源的收盘相差超过 ${num((o.close_tol || 0) * 100, 1)}%（口径不同，不硬拼）。`));
   }
   const evBox = h("div", {}, h("p", { class: "note" }, "正在读事件（财报 / 除息 / 宏观发布 / 期权到期）…"));
+  const profBox = h("div", {});      // 价格档成交分布（v0.45.835）：另一个请求，失败只影响这一块
+  const rsBox = h("div", {});        // 相对 SPY 强弱（v0.45.839）：另一个请求，失败只影响这一块
   fill(body, panel("日 K 线与今日水平", { right: priceSwitch(body, d, t, alive, "daily"),
-    sub: `最近 ${bars.length} 个交易日（${src}）；${kind}；滚轮可缩放。水平与 ±1σ 带只是今天的，历史水平叠其后价格的图在检验冻结前不提供（见口径页）` }, el, evBox, ...notes));
+    sub: `最近 ${bars.length} 个交易日（${src}）；${kind}；滚轮可缩放。水平与 ±1σ 带只是今天的，历史水平叠其后价格的图在检验冻结前不提供（见口径页）` }, el, evBox, ...notes), rsBox, profBox);
+  rsPanel(rsBox, t, alive);
+  profilePanel(profBox, t, alive);
   const opts = { bars, hmarks, bands, yFmt: (x) => num(x, 2) };
   const chart = candles(el, opts);
   // 事件标记（v0.45.834）：K 线先画，事件另一个请求、到了再重画——这块失败只影响标记，不影响 K 线

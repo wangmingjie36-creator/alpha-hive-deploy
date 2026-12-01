@@ -119,6 +119,7 @@ SITE_ARTIFACTS: dict = {
     'alphabot/chat.py::ChatEngine._record': ('alphabot_state/chat/spend.jsonl',),
     # v0.45.808 对话落盘（一场一个文件、整份覆盖写）；v0.45.812 补登记
     'alphabot/chat.py::ChatEngine._save_conv': ('alphabot_state/chat/conversations/<id>.json',),
+    'alphabot/alert_watch.py::AlertStore._write': ('alphabot_state/alerts/alerts.json',),
     'alphabot/launcher.py::_open_server_log': ('Alpha Bot server.log',),
     'alphabot/launcher.py::_present': ('Alpha Bot window.pid',),
     'alphabot/launcher.py::announce_app_shell': ('Alpha Bot shell_drift_seen.json',),
@@ -278,6 +279,8 @@ ARTIFACTS: dict = {
         '日报主 JSON；仪表板历史、告警、orchestrator_steps 读（Slack 推送 Step7 v0.45.571 删）'),
     'alpha-hive-daily-*.md (+thread txt/index.html/rss.xml)': (READ, [('dashboard_renderer.py::render_dashboard_html', 'alpha-hive-daily-'), ('report_deployer.py::deploy_static_to_ghpages', 'alpha-hive-daily-'), ('alpha_hive_bot/push_job.py::fetch_daily_md', 'alpha-hive-daily-')],
         '日报 MD 被仪表板嵌入、部署到 gh-pages 后 Telegram 推送拉取；X 线程 txt 只给人看；index/rss 经部署上网站'),
+    'alphabot_state/alerts/alerts.json': (READ, [('alphabot/alert_watch.py::AlertStore.path', 'alerts.json')],
+                                          "到价提醒（v0.45.836）：检查线程每轮读回判穿越 / 过期，页面列表读回显示"),
     'alphabot_state/chat/spend.jsonl': (READ, [('alphabot/chat.py::ChatEngine._spend_path', 'spend.jsonl')],
         '对话花费流水（v0.45.614，每次 API 调用一行）；spent_today() 经 _spend_path 读回，做每日上限预检与抽屉显示'),
     'alphabot_state/chat/conversations/<id>.json': (READ, [('alphabot/chat.py::ChatEngine._conv_dir', 'conversations'), ('alphabot/chat.py::ChatEngine._read_conv', '.json'), ('alphabot/chat.py::ChatEngine.list_conversations', '*.json')],

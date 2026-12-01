@@ -1,4 +1,4 @@
-// 接货页「此刻浮动」（v0.45.801）：账本持仓 × 现取 CBOE 报价 → 每条腿 / 每笔持股此刻的浮动、此刻净值。数都由 /api/wheel/live 算好，这里只排版。
+// 接货页「此刻浮动」（v0.45.801）：账本持仓 × 现取 CBOE 报价（CBOE 取不到时纳斯达克兜底，v0.45.841） → 每条腿 / 每笔持股此刻的浮动、此刻净值。数都由 /api/wheel/live 算好，这里只排版。
 // 只显示：不写账本、不改任何开仓 / 结算决定（账本仍只在每日扫描收盘后盯市）。
 // 续刷：盘中每 `refresh_sec` 秒、其余时间每 15 分钟问一次本机服务；真正下不下载 CBOE 文件由服务端缓存决定。
 import { api, h, num, money, isNum, panel, table, fill } from "../lib.js";
@@ -11,6 +11,14 @@ const kpi = (k, v, cls = "", sub) => h("div", { class: "kpi" }, h("div", { class
 const IDLE_SEC = 900;
 const AUTO_KEY = "wheel.live.auto";
 const etTime = (iso) => (iso ? String(iso).slice(11, 19) : "—");
+
+// 原因码 → 人话；带「:细节」的（如 nasdaq_fetch_error:HTTPError:403）按冒号前那段查、细节照附
+function quoteReason(r, code) {
+  if (!code) return "未知";
+  const map = r.quote_reasons || {};
+  const head = String(code).split(":")[0];
+  return map[code] || (map[head] ? `${map[head]}（${String(code).slice(head.length + 1)}）` : code);
+}
 
 function readAuto() { try { return localStorage.getItem(AUTO_KEY) !== "0"; } catch { return true; } }
 function saveAuto(v) { try { localStorage.setItem(AUTO_KEY, v ? "1" : "0"); } catch { /* 无痕窗口等：只是不记 */ } }
@@ -54,6 +62,12 @@ export function renderWheelLive(host, routeAlive) {
     const bits = [s.live ? "盘中" : `不在交易时段（${s.trading_day ? "今天已收盘或未开盘" : "今天不是交易日"}）：报价是最近一次收盘的`];
     for (const [tk, f] of Object.entries(r.fetched || {})) {
       const q = (r.quotes || {})[tk] || {};
+      if (f.source === "nasdaq") {
+        // v0.45.841：CBOE 取不到时的兜底。纳斯达克的合约报价各自不带时刻，只有页头一个 AS OF 时刻
+        bits.push(`${tk}：纳斯达克网站期权链（CBOE 取不到：${q.cboe_reason === "stale_vintage" && q.cboe_vintage_date ? `文件停在 ${q.cboe_vintage_date}` : quoteReason(r, q.cboe_reason)}，改用它），取于 ${etTime(f.fetched_at)} ET`
+          + `${q.payload_last_trade_time ? `，页头时刻 ${String(q.payload_last_trade_time).slice(11, 16)}（合约报价不带时刻）` : ""}`);
+        continue;
+      }
       const src = f.source === "yahoo_quote" ? "Yahoo 报价（只有标的价）" : "CBOE 延迟报价";
       bits.push(`${tk}：${src}，取于 ${etTime(f.fetched_at)} ET${q.payload_last_trade_time ? `，文件里最后成交 ${String(q.payload_last_trade_time).slice(11, 16)}` : ""}`);
     }
@@ -100,7 +114,10 @@ export function renderWheelLive(host, routeAlive) {
     const warns = [];
     if (err) warns.push(`最近一次没问到本机服务（${err}），下面是上一次的结果。`);
     for (const [tk, q] of Object.entries(r.quotes || {})) {
-      if (q && !q.available) warns.push(`${tk} 报价没取到：${(r.quote_reasons || {})[q.reason] || q.reason || "未知"}${q.vintage_date ? `（文件日期 ${q.vintage_date}）` : ""}——这只票的行算不出来。`);
+      if (q && !q.available) {
+        const fb = q.fallback ? `；纳斯达克兜底也没取到：${quoteReason(r, q.fallback.reason)}${q.fallback.vintage_date ? `（页头日期 ${q.fallback.vintage_date}）` : ""}` : "";
+        warns.push(`${tk} 报价没取到：${quoteReason(r, q.reason)}${q.vintage_date ? `（文件日期 ${q.vintage_date}）` : ""}${fb}——这只票的行算不出来。`);
+      }
     }
     if ((r.missing || []).length) warns.push(`${r.missing.join("、")} 此刻算不出来，所以合计净值不给（不拿收盘 mark 顶上）。`);
     const cols = [
@@ -123,7 +140,7 @@ export function renderWheelLive(host, routeAlive) {
         kpi("较收盘变动", sMoney(r.since_close_usd), tone(r.since_close_usd)),
         kpi("持仓合计浮动", sMoney(r.unrealized_usd), tone(r.unrealized_usd), "卖出腿 =（权利金 − 此刻 mid）× 100 × 张数")),
       rows.length ? table(cols, rows) : h("div", { class: "empty" }, "现在没有持仓。"),
-      h("p", { class: "note small muted" }, "CBOE 的文件是延迟报价（约 15 分钟），服务端最多每 90 秒换一份；mid 判据与账本盯市相同（bid > 0 且 ask ≥ bid）。"
+      h("p", { class: "note small muted" }, "CBOE 的文件是延迟报价（约 15 分钟），服务端最多每 90 秒换一份；CBOE 那只票的文件停在旧日子或没返回时，改用纳斯达克网站的期权链（非公开接口，随时可能失效；只用在这块面板，账本仍只认 CBOE）。mid 判据与账本盯市相同（bid > 0 且 ask ≥ bid）。"
         + "卖出的 put / call：mid 跌 = 赚、涨 = 亏。")));
   }
 

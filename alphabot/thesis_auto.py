@@ -769,7 +769,15 @@ def fetch_part(part: str, ticker: str, *, today: date, yf_module=None, http_get=
             if part == "income" and sec_get is not None:
                 rows = fill_income_from_press(rows, ticker, sec_get)
         # 空表不当「取到了」：yfinance 被限流时有的成员不抛、只给空表——当成功缓存 6 小时，页面就一直「数据不够」
-        return (rows, {"reason": None}) if rows else (None, {"reason": "empty"})
+        if not rows:
+            return None, {"reason": "empty"}
+        # 同一类教训的另一半（v0.45.806）：最新一季带 `fill_note` = SEC 补数没补上（瞬时取不到 / 还没有 8-K / 核对不过）。
+        # 数据照常返回（其余季度有用、判定要靠它写原因），`reason` 仍为 None（页面不把整张表当取不到），
+        # 但标 `incomplete`——缓存时长跟「结果完整不完整」走、不跟「调用抛没抛」走，service 据此只留短 TTL
+        meta: dict = {"reason": None}
+        if part == "income" and rows[0].get("fill_note"):
+            meta["incomplete"] = True
+        return rows, meta
     except Exception as exc:  # noqa: BLE001 - 取不到只是这几条判不了，页面照实写
         if BL._rate_limited(exc):
             return None, {"reason": "rate_limited", "retry_after_sec": BL._retry_after()}
