@@ -236,6 +236,21 @@ class TestBackfill:
         assert _det(swarm, "A")["pc_near_unfiltered"]["ratio"] == 0.5
         assert sum("/A/" in u for u in net.urls) == 2 and st["requests"] == 3
 
+    def test_malformed_payload_is_retried_once(self):
+        """v0.45.838：11-30 生产 BRK-B 一次空内容（HTTP 200、`data` 为空）就记 bad_payload，事后重取正常。
+        内容不成形与抛异常同样重试一次；两次都不成形才记 bad_payload，不多发第三次。"""
+        swarm = _base_swarm(A=_rec(pc=None))
+        net = FakeNet({"AAPL": _payload("AAPL"), "A": [{"data": None}, _payload("A")]})
+        st = _run(swarm, net)
+        assert _det(swarm, "A")["pc_near_unfiltered"]["ratio"] == 0.5
+        assert sum("/A/" in u for u in net.urls) == 2 and st["requests"] == 3 and st["reasons"] == {"ok": 1}
+
+        swarm2 = _base_swarm(A=_rec(pc=None))
+        net2 = FakeNet({"AAPL": _payload("AAPL"), "A": [{"data": None}, "not-a-dict"]})
+        st2 = _run(swarm2, net2)
+        assert _det(swarm2, "A")["pc_near_unfiltered_reason"] == "bad_payload"
+        assert sum("/A/" in u for u in net2.urls) == 2 and st2["reasons"] == {"bad_payload": 1}
+
     @pytest.mark.parametrize("payload,why", [
         (_payload("A", total_delta=5), "truncated"),
         (_payload("A", extra_rows=[{"strike": "9.00", "drillDownURL": "/weird"}]), "unparsed_rows"),
@@ -312,6 +327,11 @@ class TestBackfill:
         assert PN.fetch_one("B", session=SESSION, window_days=45, get_json=failing,
                             out_of_time=lambda: True)[1] == "fetch_failed"
         assert len(failing.urls) == 1, "过线后不重试"
+
+        empty = FakeNet({"C": [{"data": None}, _payload("C")]})
+        assert PN.fetch_one("C", session=SESSION, window_days=45, get_json=empty,
+                            out_of_time=lambda: True)[1] == "bad_payload"
+        assert len(empty.urls) == 1, "过线后内容不成形也不重试"
 
     def test_never_raises(self, monkeypatch):
         swarm = _base_swarm(A=_rec(pc=None))

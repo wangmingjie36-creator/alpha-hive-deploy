@@ -29,6 +29,8 @@ v0.45.819 的不过滤近端 P/C（≤45 天全部到期日、行权价不过滤
   `cboe_options.pc_near_unfiltered`——汇总只有那一份公式；`_parse_occ` 照旧挡掉 CVX1 这类带数字的调整合约 root。
   root 与标的对不上（去掉 `.` `-` 后）且不是「标的 + 数字」⇒ 不算进来、计 `foreign_root`。年份取符号里的 yymmdd。
 - **403 / 429 ⇒ 整步停**（`nasdaq_blocked`），不重试；别的网络错误重试 `FETCH_RETRIES` 次，仍失败只记这一只（`fetch_failed`）。
+  返回了但内容不成形（`data` 不是 dict）同样重试 `FETCH_RETRIES` 次，仍不成形记 `bad_payload`（v0.45.838：11-30 生产
+  BRK-B 一次空内容就放弃，事后重取正常——只包住抛异常的那条路，漏了「200 但内容空」那条）。
 - **两道时间闸**：开跑前扫描已用时间 + 本步预算超过编排器 Step 2 超时的 `ELAPSED_SKIP_FRACTION` ⇒ 整步跳过
   （`skipped_late`）；开跑后墙钟超过 `BUDGET_S` ⇒ 剩下的票记 `budget_exhausted`（过线后不再重试、不再补取 `/info`，
   最多越线一个请求）。
@@ -238,7 +240,6 @@ def fetch_one(ticker: str, *, session: str, window_days: int, get_json: Callable
     for attempt in range(1 + FETCH_RETRIES):
         try:
             payload = get_json(url)
-            break
         except NasdaqBlocked:
             raise
         except Exception as exc:  # noqa: BLE001
@@ -247,7 +248,12 @@ def fetch_one(ticker: str, *, session: str, window_days: int, get_json: Callable
                 continue
             _log.warning("[%s] Nasdaq 补算 P/C：取链失败 %s: %s", ticker, type(exc).__name__, exc)
             return None, "fetch_failed", []
-    if not isinstance(payload, dict) or not isinstance(payload.get("data"), dict):
+        if isinstance(payload, dict) and isinstance(payload.get("data"), dict):
+            break
+        if attempt < FETCH_RETRIES and not out_of_time():
+            _log.info("[%s] Nasdaq 返回内容不成形，重试一次", ticker)
+            continue
+        _log.warning("[%s] Nasdaq 补算 P/C：返回内容不成形（%s）", ticker, type(payload).__name__)
         return None, "bad_payload", []
     opts, info = parse_chain(payload, ticker)
     if info["total"] is None or info["total"] != info["rows"]:
