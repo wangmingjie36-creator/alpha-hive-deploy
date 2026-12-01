@@ -104,6 +104,34 @@ def expired(alerts: List[dict], session_day: str) -> List[str]:
             if a.get("status") == "active" and a.get("valid_through") and a["valid_through"] < session_day]
 
 
+def record_problem(a: dict) -> Optional[str]:
+    """一条存着的提醒能不能用：`None` = 能；否则是哪里坏了（`AlertStore.load` 据此把整份当坏文档）。
+    已结束的只要求有 `id` / `status`（只用来列历史）；生效的还要能判穿越。"""
+    if not isinstance(a.get("id"), str) or not a["id"]:
+        return "没有 id"
+    if not isinstance(a.get("status"), str):
+        return "没有 status"
+    if a["status"] != "active":
+        return None
+    if not isinstance(a.get("ticker"), str) or not a["ticker"]:
+        return "生效的提醒没有 ticker"
+    lv = a.get("level")
+    if isinstance(lv, bool) or not isinstance(lv, (int, float)) or _num(lv) is None or lv <= 0:
+        return "生效的提醒 level 不是有限正数"          # 字符串 "200" 也不行：判穿越时直接拿它和价比
+    if a.get("direction") not in ("above", "below"):
+        return "生效的提醒 direction 不是 above / below"
+    return None
+
+
+def duplicate_of(alerts: List[dict], new: dict) -> Optional[dict]:
+    """已有一条生效、同票同位置同方向同有效期的提醒 ⇒ 返回它（不再存第二条），否则 None。"""
+    for a in alerts:
+        if (a.get("status") == "active" and a.get("ticker") == new.get("ticker") and a.get("direction") == new.get("direction")
+                and a.get("level") == new.get("level") and a.get("valid_through") == new.get("valid_through")):
+            return a
+    return None
+
+
 def crossed(alert: dict, price: float) -> bool:
     """穿过了没有：等涨到 ⇒ 价 ≥ 位置；等跌到 ⇒ 价 ≤ 位置。正好碰到也算。"""
     if alert["direction"] == "above":
@@ -173,10 +201,10 @@ def notification_text(alert: dict, price: float, quote_time: float) -> Tuple[str
 
 
 def trim_done(alerts: List[dict]) -> List[dict]:
-    """生效的全留；已触发 / 已取消的只留最近 `keep_done` 条（按结束时刻）。"""
+    """生效的全留；已触发 / 已取消 / 已过期的只留最近 `keep_done` 条（按结束时刻）。"""
     active = [a for a in alerts if a.get("status") == "active"]
     done = [a for a in alerts if a.get("status") != "active"]
-    done.sort(key=lambda a: a.get("fired_at") or a.get("cancelled_at") or a.get("created_at") or "")
+    done.sort(key=lambda a: a.get("fired_at") or a.get("cancelled_at") or a.get("expired_at") or a.get("created_at") or "")
     return active + done[-RULES["keep_done"]:]
 
 

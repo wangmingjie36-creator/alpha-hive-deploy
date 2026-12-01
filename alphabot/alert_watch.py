@@ -63,11 +63,18 @@ class AlertStore:
         return self.dir() / "alerts.json"
 
     def load(self) -> List[dict]:
-        """缺文件 ⇒ []；坏文档 ⇒ `LedgerCorrupt`（不当成空）。"""
+        """缺文件 ⇒ []；坏文档 ⇒ `LedgerCorrupt`（不当成空）。
+
+        逐条也查（v0.45.836 二次检查）：一条生效记录缺 `direction` / 位置不是数，原先要到判穿越时才 `KeyError`，
+        每一轮都在那里断掉——**别的好提醒也一起不判**，页面还显示「正在检查」。现在读的时候就当坏文档，页面写「提醒文件读不了」。"""
         doc = ledger_io.load_json(self.path(), default={"alerts": []})
         alerts = doc.get("alerts")
         if not isinstance(alerts, list) or not all(isinstance(a, dict) for a in alerts):
             raise ledger_io.LedgerCorrupt(f"{self.path()} 的 alerts 不是对象列表")
+        for k, a in enumerate(alerts):
+            why = PA.record_problem(a)
+            if why:
+                raise ledger_io.LedgerCorrupt(f"{self.path()} 第 {k + 1} 条提醒坏了：{why}")
         return alerts
 
     def _write(self, alerts: List[dict]) -> None:
@@ -77,6 +84,9 @@ class AlertStore:
         self.dir().mkdir(parents=True, exist_ok=True)
         with ledger_io.locked(self.dir()):
             alerts = self.load()
+            same = PA.duplicate_of(alerts, alert)
+            if same is not None:
+                return {**same, "duplicate": True}       # 连点两下 / 重复设：不再存一条（否则到价时弹两次）
             if sum(1 for a in alerts if a.get("status") == "active") >= PA.RULES["max_active"]:
                 raise ValueError("too_many")
             alerts.append(alert)

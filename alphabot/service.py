@@ -386,7 +386,9 @@ class AlphaBotService:
         # 才算定稿——盘中取的今天过了午夜仍是半天、不能当定稿；请求成功但那天没数据的空表也按 TTL 重取（可能是 Yahoo 一时没给）
         self.vprofile_fn = vprofile_fn
         # 相对 SPY 强弱线（v0.45.839）：`rs_fetch_fn(代码) -> ({日期: 复权收盘} | None, {reason, retry_after_sec?})`；缺省 yfinance。
-        # 成功的按 (代码, 美东当日) 缓存在 `_rs_cache`（SPY 全部票共用一份）；失败不入缓存
+        # 成功的按 (代码, 美东当日, 最近一个已收盘交易日) 缓存在 `_rs_cache`（SPY 全部票共用一份）；失败不入缓存。
+        # 键里带「最近已收盘日」：盘中取的那份里今天那根是盘中价（当时被当成「还在走」丢掉），收盘后它就算「已收盘」了——
+        # 不换键就会把早上的盘中价当今天的收盘画到线尾、算进区间收益（v0.45.839 二次检查实测）
         self.rs_fetch_fn = rs_fetch_fn
         self._rs_cache: Dict[tuple, dict] = {}
         self._vprofile_default = vprofile_fn is None and bars_fn is None and not demo
@@ -2079,13 +2081,23 @@ class AlphaBotService:
     def bars(self, ticker) -> dict:
         t = norm_ticker(ticker)
         key = (t, now_et().date().isoformat())
+        res = self._plain_bars(t, key)
+        if not res.get("available"):
+            return clean_json({**res, "ticker": t})
+        return clean_json({**self._with_ohlc(t, key, res), "ticker": t})
+
+    def _plain_bars(self, t: str, key: Optional[tuple] = None) -> dict:
+        """Twelve Data 共享入口的日线（按美东日缓存，失败不入缓存），**不拼开高低**。只要日期 / 收盘 / 成交量的地方
+        （事件标记、成交分布对账）用它：拼开高低是一次 Yahoo 请求、失败不缓存，走 `bars()` 会每开一次页面多打一次
+        并重复计 `ohlc_failures`（v0.45.834 二次检查实测）。"""
+        key = key or (t, now_et().date().isoformat())
         with self._lock_for("bars:" + t):
             if key not in self._bars_cache:
                 res = self.bars_fn(t)
                 if not res.get("available"):
-                    return clean_json({**res, "ticker": t})     # 失败不入缓存，下次再试
+                    return res                                  # 失败不入缓存，下次再试
                 self._bars_cache[key] = res
-            return clean_json({**self._with_ohlc(t, key, self._bars_cache[key]), "ticker": t})
+            return self._bars_cache[key]
 
     def _with_ohlc(self, t: str, key: tuple, res: dict) -> dict:
         """给日线拼上开 / 高 / 低（纯新增字段 + `ohlc` 说明块）。取不到不影响日线本身：`ohlc.available=False` + 原因，
@@ -2148,9 +2160,11 @@ class AlphaBotService:
         return out, bad
 
     # ── 相对 SPY 强弱线（v0.45.839）：纯函数在 relative_strength，这里只取数 + 缓存
-    def _rs_closes(self, sym: str, day: str):
-        key = (sym, day)
+    def _rs_closes(self, sym: str, day: str, last_completed: Optional[str] = None):
+        key = (sym, day, last_completed)
         with self._lock_for("rs:" + sym):
+            for k in [k for k in self._rs_cache if k[0] == sym and k != key]:
+                del self._rs_cache[k]                         # 旧日子 / 收盘前取的那份再也用不到
             hit = self._rs_cache.get(key)
             if hit is not None:
                 return hit, {"reason": None}
@@ -2173,9 +2187,10 @@ class AlphaBotService:
         day = now.date().isoformat()
         import yf_daily
         lc = yf_daily.latest_completed_session(now)
-        stock, si = self._rs_closes(t, day)
-        bench, bi = (None, {"reason": "skipped"}) if stock is None else self._rs_closes(RS.BENCH, day)
-        out = RS.build(stock, bench, ticker=t, last_completed=lc.isoformat() if lc else None)
+        lcs = lc.isoformat() if lc else None
+        stock, si = self._rs_closes(t, day, lcs)
+        bench, bi = (None, {"reason": "skipped"}) if stock is None else self._rs_closes(RS.BENCH, day, lcs)
+        out = RS.build(stock, bench, ticker=t, last_completed=lcs)
         if not out["available"]:
             self.stats["rs_failures"] += 1
             bad = si if stock is None else bi
@@ -2191,7 +2206,7 @@ class AlphaBotService:
         """价格页日 K 线上的事件标记（v0.45.834）：财报 / 除息（读每日扫描记录）、FOMC / CPI / 非农 / GDP（`economic_calendar`
         官方日程表）、月度期权到期（第三个周五，休市往前挪）。**不打网**；与 `/api/bars` 分开——这块失败不影响 K 线。"""
         t = norm_ticker(ticker)
-        b = self.bars(t)
+        b = self._plain_bars(t)
         if not b.get("available"):
             return clean_json({"available": False, "ticker": t, "reason": "bars_unavailable"})
         bar_dates = [str(r.get("date"))[:10] for r in b.get("bars") or [] if isinstance(r, dict) and r.get("date")]
@@ -2450,7 +2465,7 @@ class AlphaBotService:
         daily: Dict[str, float] = {}
         if out["source"] != "demo":       # 演示的日线与合成分钟线不是同一套量，对账没有意义
             try:
-                b = self.bars(t)
+                b = self._plain_bars(t)
                 if b.get("available"):
                     out["daily_source"] = b.get("source")
                     daily = {str(r.get("date"))[:10]: r.get("volume") for r in b.get("bars") or []

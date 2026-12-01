@@ -13,7 +13,8 @@ export async function rsPanel(box, t, alive) {
   const reasons = r.reasons || {};
   if (!r.available) {
     let why = r.reason === "demo" ? "演示模式不取。" : (reasons[r.reason] || `取不到（${r.reason || "原因不明"}）`);
-    if (r.reason === "rate_limited" && isNum(r.retry_after_sec)) why += `约 ${num(r.retry_after_sec, 0)} 秒后再打开这页。`;
+    // 服务端那句已带「稍后再打开这页」：有秒数时整句换掉，别接在后面说两遍
+    if (r.reason === "rate_limited" && isNum(r.retry_after_sec)) why = `Yahoo 限流，约 ${num(r.retry_after_sec, 0)} 秒后再打开这页。`;
     if (r.fetch_reason) why += `（${r.fetch_reason}）`;
     if (r.reason === "too_short" && isNum(r.n)) why += `（现在 ${r.n} 天）`;
     const quiet = r.reason === "is_bench" || r.reason === "index_not_supported" || r.reason === "demo";

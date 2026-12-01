@@ -141,16 +141,29 @@ def confirmed(series: Sequence[Tuple[str, Optional[List[str]]]], start: str, end
 
 
 def latest_upcoming(series: Sequence[Tuple[str, Optional[List[str]]]], today: str,
-                    window_days: int = RULES["upcoming_stale_days"]) -> Tuple[Optional[str], List[str]]:
+                    window_days: int = RULES["upcoming_stale_days"],
+                    confirm_days: int = RULES["confirm_window_days"]) -> Tuple[Optional[str], List[str]]:
     """最近一次观测里 ≥ today 的日期 → `(观测日, 日期表)`；最近一次观测离今天超过 `window_days` ⇒ `(观测日, [])`
-    且由调用方写「记录过旧」。一次观测都没有 ⇒ `(None, [])`。"""
+    且由调用方写「记录过旧」。一次观测都没有 ⇒ `(None, [])`。
+
+    最近一次是**空表**时与 `confirmed` 同一口径（空表不算改期——实测 Yahoo 在事件前一两周就把它拿掉）：退回最近一次
+    写了日期的观测，只收离那次观测 ≤ `confirm_days` 天的日期（到那天 `confirmed` 也会画上它）。v0.45.834 二次检查：
+    原先空表直接当「接下来没有」，JNJ 除息前十来天「接下来」一栏一直是空的（实测扫描记录里 68 次）。"""
     obs = [(d, v) for d, v in series if v is not None and d <= today]
     if not obs:
         return None, []
     d, v = max(obs)
     if (_d(today) - _d(d)).days > int(window_days):
         return d, []
-    return d, sorted(x for x in v if x >= today)
+    if v:
+        return d, sorted(x for x in v if x >= today)
+    filled = [(d0, v0) for d0, v0 in obs if v0]
+    if filled:
+        d0, v0 = max(filled)
+        keep = sorted(x for x in v0 if x >= today and (_d(x) - _d(d0)).days <= int(confirm_days))
+        if keep:
+            return d0, keep
+    return d, []
 
 
 # ─────────────────────────────────────────────── 月度期权到期
@@ -258,8 +271,10 @@ def build(*, bar_dates: Sequence[str], today: str, scan_days: Optional[Sequence[
                 items.append(_item(k, ds, "官方日程表上的发布日"))
         status["macro"] = {"ok": True}
         if macro_health and macro_health.get("status") not in (None, "ok"):
-            status["macro"]["horizon_note"] = (f"宏观日程表需要续抄（{macro_health.get('binding_table')} 表只到 "
-                                               f"{macro_health.get('last_date')}），更远的发布日没有")
+            # `last_date` 是最短那张表的表尾，未必是 binding 表的：要报 binding 表自己的（同 economic_calendar 的节流键）
+            bt = macro_health.get("binding_table")
+            own = ((macro_health.get("per_table") or {}).get(bt) or {}).get("last_date") or macro_health.get("last_date")
+            status["macro"]["horizon_note"] = f"宏观日程表需要续抄（{bt} 表只到 {own}），更远的发布日没有"
         notes["macro"] = NOTES["macro"]
 
     # 月度到期

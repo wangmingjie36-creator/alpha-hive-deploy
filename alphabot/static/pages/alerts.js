@@ -38,15 +38,20 @@ export function alertsPanel(box, d, t, alive) {
   const listBox = h("div", {}, h("div", { class: "empty" }, "读提醒中…"));
   const statusBox = h("div", {});
 
+  let busy = false;      // 连点两下只提交一次（服务端也按同票同位置同方向去重）
   async function add(source, level, note) {
+    if (busy) return;
+    busy = true;
     msg.textContent = "提交中…";
     try {
       const a = await api("/api/alerts", { method: "POST", body: { ticker: t, level, source, note, ref_price: d.underlying_price } });
-      msg.textContent = `已设：${t} ${DIR[a.direction]} ${num(a.level)}（设的时候价 ${num(a.created_price)}，`
+      msg.textContent = a.duplicate ? `已经有这条了：${t} ${DIR[a.direction]} ${num(a.level)}，没再加一条。`
+        : `已设：${t} ${DIR[a.direction]} ${num(a.level)}（设的时候价 ${num(a.created_price)}，`
         + `${a.created_price_source === "yahoo_quote" ? "Yahoo 报价" : "页面上的价，报价接口没取到"}）。`;
     } catch (e) {
       msg.textContent = `没设上：${e.message}`;
     }
+    busy = false;
     load();
   }
 
@@ -97,7 +102,8 @@ export function alertsPanel(box, d, t, alive) {
           : a.notified == null ? " · 通知弹没弹不知道（改状态后、弹通知前进程可能中断了）" : ""}`
         : a.status === "cancelled" ? `取消于 ${hhmm(a.cancelled_at)}`
           : a.status === "expired" ? "那一场收盘前没碰到，已过期" : "—"), cls: "num" },
-      { label: "", render: (a) => (a.status === "active" ? h("button", { class: "btn", type: "button", onclick: async () => {
+      { label: "", render: (a) => (a.status === "active" ? h("button", { class: "btn", type: "button", onclick: async (e) => {
+        e.target.disabled = true;      // 连点两下第二下会回「没有这条生效的提醒」，把成功说成失败
         try { await api(`/api/alerts/${encodeURIComponent(a.id)}`, { method: "DELETE" }); } catch (e) { msg.textContent = `取消失败：${e.message}`; }
         load();
       } }, "取消") : "") },

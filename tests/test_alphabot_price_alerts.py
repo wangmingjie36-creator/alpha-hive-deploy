@@ -79,6 +79,14 @@ class TestRules:
         assert len(out) == 3 + PA.RULES["keep_done"] and out[-1]["id"] == done[-1]["id"]
 
 
+    def test_trim_orders_expired_by_when_they_expired(self):
+        old_fired = [{"id": f"f{i}", "status": "fired", "created_at": "2026-01-01", "fired_at": f"2026-02-{i + 1:02d}"}
+                     for i in range(PA.RULES["keep_done"])]
+        just_expired = {"id": "e", "status": "expired", "created_at": "2025-12-01", "expired_at": "2026-12-01"}
+        out = PA.trim_done(old_fired + [just_expired])
+        assert out[-1]["id"] == "e" and "f0" not in {a["id"] for a in out}
+
+
 class TestLevelAlertsLiveOneSession:
     """从水平设的只在对应那一场有效：隔天才碰到 = 历史水平叠其后价格（盲期锁住）。"""
 
@@ -184,9 +192,36 @@ class TestStore:
     def test_active_cap(self, tmp_path):
         st = AW.AlertStore(lambda: tmp_path)
         for i in range(PA.RULES["max_active"]):
-            st.add(_alert(aid=f"x{i}"))
+            st.add(_alert(aid=f"x{i}", level=180.0 + i))
         with pytest.raises(ValueError, match="too_many"):
-            st.add(_alert(aid="over"))
+            st.add(_alert(aid="over", level=999.0))
+
+    def test_same_alert_twice_is_stored_once(self, tmp_path):
+        """二次检查实测：连点两下「Zero Gamma 150」存两条一样的，到价时弹两次通知。同票同位置同方向同有效期 ⇒ 不再存。"""
+        st = AW.AlertStore(lambda: tmp_path)
+        st.add(_alert(aid="a1"))
+        again = st.add(_alert(aid="a2"))
+        assert again["id"] == "a1" and again["duplicate"] is True
+        assert [a["id"] for a in st.load()] == ["a1"]
+        st.add(_alert(aid="a3", level=181.0))                        # 位置不同照常加
+        st.cancel("a1", "now")
+        assert st.add(_alert(aid="a4"))["id"] == "a4"                 # 取消掉的不算重复
+        assert sorted(a["id"] for a in st.load()) == ["a1", "a3", "a4"]
+
+    def test_bad_record_makes_the_file_corrupt_not_a_silent_stall(self, tmp_path):
+        """二次检查实测：一条生效记录缺 direction ⇒ 每轮判穿越时 KeyError，别的好提醒也一起不判、页面还写「正在检查」。
+        现在读的时候就当坏文档（页面与检查器都报「提醒文件读不了」）。"""
+        st = AW.AlertStore(lambda: tmp_path)
+        st.add(_alert())
+        good = st.load()
+        for bad in ({k: v for k, v in good[0].items() if k != "direction"}, {**good[0], "level": "200"},
+                    {k: v for k, v in good[0].items() if k != "id"}):
+            st.path().write_text(json.dumps({"alerts": [bad]}), encoding="utf-8")
+            with pytest.raises(ledger_io.LedgerCorrupt):
+                st.load()
+        done = {"id": "old", "status": "fired"}                       # 已结束的只要 id / status
+        st.path().write_text(json.dumps({"alerts": [done, good[0]]}), encoding="utf-8")
+        assert len(st.load()) == 2
 
     def test_claim_is_compare_and_set(self, tmp_path):
         st = AW.AlertStore(lambda: tmp_path)

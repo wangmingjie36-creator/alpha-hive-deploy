@@ -193,6 +193,20 @@ class TestUnknownIsNotNone:
         out = _build(macro_health={"status": "stale", "binding_table": "gdp", "last_date": "2026-10-28"})
         assert "gdp" in out["status"]["macro"]["horizon_note"]
 
+    def test_horizon_note_uses_the_binding_tables_own_end(self):
+        """`last_date` 是最短那张表的表尾；binding 表自己的表尾在 `per_table` 里（二次检查实测两者不同）。"""
+        out = _build(macro_health={"status": "stale", "binding_table": "fomc", "last_date": "2027-10-28",
+                                   "per_table": {"fomc": {"last_date": "2028-01-26"}}})
+        assert "fomc 表只到 2028-01-26" in out["status"]["macro"]["horizon_note"]
+
+    def test_empty_latest_table_does_not_hide_a_known_upcoming_date(self):
+        """二次检查实测（JNJ 08-13 写着 08-24 除息、08-14 起空表）：空表不算改期，「接下来」照样列出 08-24。"""
+        ser = [("2026-08-13", ["2026-08-24"]), ("2026-08-14", [])]
+        assert PE.latest_upcoming(ser, "2026-08-14") == ("2026-08-13", ["2026-08-24"])
+        far = [("2026-07-01", ["2026-08-24"]), ("2026-08-14", [])]          # 离那次观测超过确认窗口 ⇒ 到时也画不上，不列
+        assert PE.latest_upcoming(far, "2026-08-14") == ("2026-08-14", [])
+        assert PE.latest_upcoming([("2026-08-14", [])], "2026-08-14") == ("2026-08-14", [])
+
 
 # ─────────────────────────────── 接口
 
@@ -219,6 +233,21 @@ class TestService:
         assert _kinds_on(svc.price_events("AAA"), "2026-09-18")[0] == "earnings"
         _write(tmp_path, "2026-09-10", {"AAA": _entry(earn=["2026-09-25"])})    # 改了 ⇒ 重读
         assert _kinds_on(svc.price_events("AAA"), "2026-09-25")[0] == "earnings"
+
+    def test_events_do_not_refetch_ohlc(self, tmp_path):
+        """二次检查实测：事件标记经 `bars()` 拼开高低，开高低失败不缓存 ⇒ 每开一次页面多打一次 Yahoo、重复计失败。"""
+        calls = []
+
+        def ohlc(t):
+            calls.append(t)
+            return None, {"reason": "rate_limited"}
+        svc = AlphaBotService(bars_fn=lambda t: {"available": True, "source": "test",
+                                                  "bars": [{"date": d, "close": 100.0} for d in BARS]},
+                              ohlc_fn=ohlc, compare_root=tmp_path, now_fn=lambda: datetime.fromisoformat(f"{TODAY}T15:00:00"))
+        svc.bars("AAA")
+        svc.price_events("AAA")
+        svc.price_events("AAA")
+        assert calls == ["AAA"] and svc.stats["ohlc_failures"] == 1
 
     def test_no_scan_dir_is_unknown_not_none(self, tmp_path):
         out = self._svc(tmp_path / "nope").price_events("AAA")

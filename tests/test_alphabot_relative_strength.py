@@ -142,6 +142,30 @@ class TestService:
         assert a["available"] and a["end"] == "2026-12-01"
         assert calls == ["NVDA", "SPY", "AMD"]
 
+    def test_intraday_fetch_is_not_reused_after_the_close(self, tmp_path):
+        """二次检查实测：上午取的那份里今天那根是盘中价（当时丢掉、算「还在走」）；收盘后今天算「已收盘」了，
+        若沿用上午的缓存，盘中价就被当成收盘画到线尾、算进区间收益。收盘后必须重取（个股与 SPY 都要）。"""
+        from alphabot.service import AlphaBotService
+        clock = {"now": datetime(2026, 12, 1, 10, 0, tzinfo=ET), "last": 50.0}
+        calls = []
+        ds = [d for d in _days(200, "2026-05-01") if d <= "2026-12-01"]
+
+        def fetch(sym):
+            calls.append(sym)
+            r = {d: 100.0 for d in ds}
+            if sym != "SPY":
+                r["2026-12-01"] = clock["last"]
+            return r, {"reason": None}
+        svc = AlphaBotService(rs_fetch_fn=fetch, now_fn=lambda: clock["now"], state_dir=tmp_path)
+        am = svc.relative_strength("NVDA")
+        assert am["end"] == "2026-11-30"
+        clock.update(now=datetime(2026, 12, 1, 17, 0, tzinfo=ET), last=100.0)
+        pm = svc.relative_strength("NVDA")
+        assert calls == ["NVDA", "SPY", "NVDA", "SPY"]
+        assert pm["end"] == "2026-12-01" and pm["points"][-1]["rs"] == 100.0
+        svc.relative_strength("NVDA")
+        assert len(calls) == 4                                       # 收盘后那份照常缓存
+
     def test_completed_session_cut(self, tmp_path):
         calls = []
         svc = _svc(self._fetch(calls), now=datetime(2026, 12, 1, 11, 0, tzinfo=ET), tmp=tmp_path)
