@@ -96,6 +96,20 @@ def _lot_view(lot: dict, as_of: Optional[str], prices: dict) -> dict:
     return out
 
 
+def cycle_pnl(e: dict) -> Optional[float]:
+    """这条事件让一圈结束时，那一圈的盈亏（美元）；没结束一圈的事件（开仓 / 接货 / call 作废）⇒ None。
+    被叫走：账本已算好 `cycle_pnl_usd`；买回 put：`realized_usd`；put 作废：那一圈只有这笔权利金。"""
+    kind = e.get("event")
+    if kind == "call_called_away":
+        return _num(e.get("cycle_pnl_usd"))
+    if kind in ("put_closed_manual", "put_closed_auto"):
+        return _num(e.get("realized_usd"))
+    if kind == "put_expired":
+        prem = _num(e.get("premium"))
+        return round(prem * CONTRACT * int(e.get("contracts") or 1), 2) if prem is not None else None
+    return None
+
+
 def _benchmarks(events: List[dict], equity: List[dict]) -> List[dict]:
     """已结算的 put 逐笔与两条基准并排（只看到期那一场，不含 covered call）。"""
     opened = {e["cycle"]: e for e in events if e.get("event") == "put_sold"}
@@ -159,7 +173,7 @@ def build_overview(state: dict, *, rules: Optional[dict] = None) -> dict:
                     "cash": _num(meta.get("cash")), "reserved_puts": last.get("reserved_puts"),
                     "shares_value": last.get("shares_value"), "liability": last.get("liability"), "n_lots": last.get("n_lots")},
         "lots": [_lot_view(l, as_of, prices) for l in state.get("lots") or []],
-        "events": [{**e, "event_zh": EVENT_ZH.get(e.get("event"), e.get("event"))}
+        "events": [{**e, "event_zh": EVENT_ZH.get(e.get("event"), e.get("event")), "pnl_usd": cycle_pnl(e)}
                    for e in sorted(events, key=lambda e: (e.get("date", ""), e.get("ticker", "")), reverse=True)[:EVENTS_SHOWN]],
         "benchmarks": _benchmarks(events, equity),
         "skipped": skipped, "close_unjudged": unjudged,

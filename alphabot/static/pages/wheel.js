@@ -74,12 +74,9 @@ function eventsPanel(d) {
     { label: "到期", render: (r) => r.expiry || "—" },
     { label: "权利金", cls: "r", render: (r) => (isNum(r.premium) ? num(r.premium, 2) : "—") },
     { label: "到期收盘", cls: "r", render: (r) => (isNum(r.close) ? num(r.close, 2) : "—") },
-    { label: "一圈盈亏", cls: "r", render: (r) => {
-      const v = isNum(r.cycle_pnl_usd) ? r.cycle_pnl_usd : r.realized_usd;      // 买回 put 的那一圈记在 realized_usd
-      return isNum(v) ? h("b", { class: tone(v) }, sMoney(v)) : "—";
-    } },
+    { label: "一圈盈亏", cls: "r", render: (r) => (isNum(r.pnl_usd) ? h("b", { class: tone(r.pnl_usd) }, sMoney(r.pnl_usd)) : "—") },
   ];
-  return panel("事件流（最近的在前）", {}, d.events.length ? table(cols, d.events) : h("div", { class: "empty" }, "还没有事件。"));
+  return panel("事件流（最近的在前）", { sub: "一圈结束那一行才有盈亏（作废 / 买回 / 被叫走）；开仓行是「—」，还没结束的看上面「此刻浮动」" }, d.events.length ? table(cols, d.events) : h("div", { class: "empty" }, "还没有事件。"));
 }
 
 export async function renderWheel(root, alive) {

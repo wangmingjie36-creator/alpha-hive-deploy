@@ -119,6 +119,29 @@ class TestOverview:
                                     "put_closed_manual", "put_closed_auto"}
 
 
+class TestCyclePnl:
+    """事件流「一圈盈亏」：每种结束一圈的事件都要有数（此前只认被叫走，买回 / 作废一直是「—」）。"""
+
+    @pytest.mark.parametrize("e, want", [
+        ({"event": "call_called_away", "cycle_pnl_usd": 321.0}, 321.0),
+        ({"event": "put_closed_manual", "realized_usd": 531.0}, 531.0),
+        ({"event": "put_closed_auto", "realized_usd": 525.0}, 525.0),
+        ({"event": "put_expired", "premium": 1.57, "contracts": 2}, 314.0),
+        ({"event": "put_sold", "premium": 5.75, "contracts": 1}, None),
+        ({"event": "put_assigned", "premium": 5.75, "contracts": 1}, None),
+        ({"event": "call_sold", "premium": 2.0, "contracts": 1}, None),
+        ({"event": "call_expired", "premium": 2.0, "contracts": 1}, None)])
+    def test_each_event_kind(self, e, want):
+        assert WH.cycle_pnl(e) == (pytest.approx(want) if want is not None else None)
+
+    def test_overview_carries_it_and_the_page_reads_it(self):
+        st = _state()
+        st["events"].append({"date": "2026-12-02", "ticker": "ZZZ", "event": "put_closed_manual", "realized_usd": 531.0})
+        ev = {e["ticker"]: e for e in WH.build_overview(st)["events"] if e["event"] == "put_closed_manual"}
+        assert ev["ZZZ"]["pnl_usd"] == 531.0
+        assert "r.pnl_usd" in (REPO / "alphabot/static/pages/wheel.js").read_text(encoding="utf-8")
+
+
 class TestBenchmarks:
     """已结算的 put 与两条基准并排：到期那一场收盘上的手工数字。"""
 
