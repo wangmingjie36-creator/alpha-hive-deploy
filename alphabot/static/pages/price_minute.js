@@ -22,7 +22,7 @@ const WATCH_OFF = {
   poll_disabled: "盘中快照在设置里关着，不盯盘",
   session_closed: "不在交易时段，不盯盘",
   index_not_supported: "指数票不盯盘",
-  yf_fallback_ticker: "这只票的期权链要改走 Yahoo（一次十来个请求），不逐分钟拍，免得把 Yahoo 打到限流。NVDL、BILI 一直如此；其它票是最近一次取链发现 CBOE 文件旧了，CBOE 恢复后、盘中快照开着时，这页会自动盯上",
+  yf_fallback_ticker: "这只票的期权链要改走 Yahoo（一次十来个请求），不逐分钟拍，免得把 Yahoo 打到限流。NVDL、BILI 一直如此；其它票（含你自己加进 Yahoo 备用名单的）是最近一次取链发现 CBOE 文件旧了，CBOE 恢复后、盘中快照开着时，这页会自动盯上",
   error: "盯盘续期失败",
 };
 const RETRY_NOTE = {

@@ -362,3 +362,133 @@ class TestServiceFallback:
         monkeypatch.setattr(Y, "fetch_yf_raw_contracts", lambda t, as_of=None, **k: (None, reason))
         assert svc._chain_fetch(invalidate=False)("BILI", as_of=None) == (None, reason)
         assert svc.stats["yf_fallback_failed"] == 1 and svc.stats["yf_fallback_used"] == 0
+
+
+class TestUserExtendedList:
+    """v0.45.846：备用名单 = 内置（代码）+ 你在页面上追加的（设置 `yf_fallback_extra`）。语义不变——名单内且 CBOE 陈旧才用。
+
+    谁会红：追加的票没生效 / 没追加的票被兜底（语义变成「凡陈旧都走 Yahoo」）/ 移出后还在兜底 / 开盘头一阵给了按钮
+    （顺手一点，这只票以后每天开盘都去打 Yahoo）/ 指数被加进去 / 设置文件坏了时把内置名单也丢了。"""
+
+    @pytest.fixture
+    def svc(self, tmp_path):
+        return SV.AlphaBotService(state_dir=tmp_path / "st", ledger_dir=tmp_path / "led", now_fn=lambda: NOW)
+
+    @pytest.fixture
+    def wire(self, monkeypatch):
+        seen = {"yf": []}
+        monkeypatch.setattr(R, "_invalidate_cached_payload", lambda t: None)
+        monkeypatch.setattr(R.LG, "_default_fetch", lambda t, *, as_of: (None, "stale_vintage"))
+
+        def yf(t, as_of=None, **k):
+            seen["yf"].append(t)
+            return ({"ticker": t, "contracts": [{"x": 1}], "data_source": "yfinance"}, None)
+        monkeypatch.setattr(Y, "fetch_yf_raw_contracts", yf)
+        return seen
+
+    def test_positive_control_unlisted_ticker_is_not_rescued(self, svc, wire):
+        assert "NVDA" not in SV.YF_FALLBACK_TICKERS and svc.settings()["yf_fallback_extra"] == []
+        assert svc._chain_fetch(invalidate=False)("NVDA", as_of=None) == (None, "stale_vintage") and wire["yf"] == []
+
+    def test_added_ticker_takes_effect_at_once_and_removal_undoes_it(self, svc, wire):
+        svc.update_settings({"yf_fallback_extra": ["nvda"]})
+        assert svc.settings()["yf_fallback_extra"] == ["NVDA"] and "NVDA" in svc.yf_fallback_tickers()
+        raw, why = svc._chain_fetch(invalidate=False)("NVDA", as_of=None)
+        assert why is None and raw["data_source"] == "yfinance" and wire["yf"] == ["NVDA"]
+        assert svc._chain_fetch(invalidate=False)("MSFT", as_of=None) == (None, "stale_vintage"), "没加的票仍不兜底"
+        svc.update_settings({"yf_fallback_extra": []})
+        assert svc._chain_fetch(invalidate=False)("NVDA", as_of=None) == (None, "stale_vintage") and wire["yf"] == ["NVDA"]
+
+    def test_list_survives_a_new_service_on_the_same_state_dir(self, tmp_path, wire):
+        a = SV.AlphaBotService(state_dir=tmp_path / "st", ledger_dir=tmp_path / "led", now_fn=lambda: NOW)
+        a.update_settings({"yf_fallback_extra": ["NVDA"]})
+        b = SV.AlphaBotService(state_dir=tmp_path / "st", ledger_dir=tmp_path / "led", now_fn=lambda: NOW)
+        assert "NVDA" in b.yf_fallback_tickers()
+
+    def test_builtin_list_is_never_stored_or_lost(self, svc):
+        out = svc.update_settings({"yf_fallback_extra": ["NVDL", "NVDA", "nvda", "XOM"]})
+        assert out["yf_fallback_extra"] == ["NVDA"], "内置的不重复存、重复的去掉"
+        assert SV.YF_FALLBACK_TICKERS < svc.yf_fallback_tickers()
+        svc.update_settings({"favorites": ["AAPL"]})
+        assert svc.settings()["yf_fallback_extra"] == ["NVDA"], "改别的设置不许把它冲掉"
+
+    def test_unreadable_settings_keep_the_builtin_list(self, svc):
+        svc.update_settings({"yf_fallback_extra": ["NVDA"]})
+        svc._settings_path().write_text("{坏的", encoding="utf-8")
+        assert svc.yf_fallback_tickers() == SV.YF_FALLBACK_TICKERS
+
+    @pytest.mark.parametrize("bad,match", [
+        (["SPX"], "指数"), (["_XSP", "NVDA"], "指数"), ("NVDA", "列表"), (None, "列表"), (["不是代码!"], "不合法"),
+    ])
+    def test_bad_input_is_refused_and_nothing_is_saved(self, svc, bad, match):
+        with pytest.raises(SV.BadRequest, match=match):
+            svc.update_settings({"yf_fallback_extra": bad})
+        assert svc.settings()["yf_fallback_extra"] == []
+
+    def test_size_cap(self, svc):
+        many = [f"T{i:03d}" for i in range(SV.YF_EXTRA_MAX + 1)]
+        with pytest.raises(SV.BadRequest, match="最多"):
+            svc.update_settings({"yf_fallback_extra": many})
+        assert len(svc.update_settings({"yf_fallback_extra": many[:-1]})["yf_fallback_extra"]) == SV.YF_EXTRA_MAX
+
+    def test_added_ticker_follows_the_occasional_stale_watch_rule(self, svc, wire, monkeypatch):
+        """追加的票按「偶尔陈旧」对待：见到陈旧才不盯，CBOE 给了能用的链就放开——不是恒不盯。"""
+        svc.update_settings({"yf_fallback_extra": ["NVDA"]})
+        assert svc.watch_needs_yahoo("NVDA") is False
+        svc._chain_fetch(invalidate=False)("NVDA", as_of=None)
+        assert svc.watch_needs_yahoo("NVDA") is True
+        monkeypatch.setattr(R.LG, "_default_fetch", lambda t, *, as_of: ({"ticker": t, "contracts": [{"x": 1}]}, None))
+        svc._chain_fetch(invalidate=False)("NVDA", as_of=None)
+        assert svc.watch_needs_yahoo("NVDA") is False
+
+
+class TestOffer:
+    """现算报陈旧时页面给不给「这只改用 Yahoo」。"""
+
+    def _svc(self, tmp_path, hm, day="2026-10-22", **kw):
+        now = datetime.fromisoformat(f"{day}T{hm}:00").replace(tzinfo=ET)
+        return SV.AlphaBotService(state_dir=tmp_path / "st", ledger_dir=tmp_path / "led", now_fn=lambda: now, **kw)
+
+    @pytest.mark.parametrize("hm,can,why", [
+        ("09:31", False, "opening_window"), ("09:49", False, "opening_window"),
+        ("09:50", True, None), ("11:00", True, None),
+        ("16:30", True, None),               # 收盘后还停在上一场 = 文件卡住了，可以加
+        ("08:00", True, None),               # 开盘前：昨天的文件到现在都没翻，同上
+    ])
+    def test_opening_window_is_the_only_time_based_refusal(self, tmp_path, hm, can, why):
+        o = self._svc(tmp_path, hm).yf_fallback_offer("NVDA")
+        assert (o["can_add"], o["why_not"]) == (can, why) and o["listed"] is False and o["add_after_et"] == "09:50"
+
+    def test_non_trading_day_morning_is_not_an_opening_window(self, tmp_path):
+        assert self._svc(tmp_path, "09:35", day="2026-10-24").yf_fallback_offer("NVDA")["can_add"] is True     # 周六
+
+    def test_index_listed_and_demo_are_refused_with_reasons(self, tmp_path):
+        s = self._svc(tmp_path, "11:00")
+        assert s.yf_fallback_offer("_SPX")["why_not"] == "index"
+        o = s.yf_fallback_offer("NVDL")
+        assert o["why_not"] == "already_listed" and o["builtin"] is True and o["can_add"] is False
+        s.update_settings({"yf_fallback_extra": ["NVDA"]})
+        o = s.yf_fallback_offer("NVDA")
+        assert o["why_not"] == "already_listed" and o["builtin"] is False
+        from alphabot import synthetic as syn
+        d = self._svc(tmp_path, "11:00", fetch_fn=syn.demo_fetch, demo=True)
+        assert d.yf_fallback_offer("NVDA")["why_not"] == "demo"
+
+    def test_live_attaches_the_offer_only_to_stale_results(self, tmp_path, monkeypatch):
+        s = self._svc(tmp_path, "11:00")
+        monkeypatch.setattr(R, "_invalidate_cached_payload", lambda t: None)
+        monkeypatch.setattr(R.LG, "_default_fetch", lambda t, *, as_of: (None, "stale_vintage"))
+        r = s.live("NVDA", force=True)
+        assert r["data_available"] is False and r["reason"] == "stale_vintage" and r["yf_fallback"]["can_add"] is True
+        monkeypatch.setattr(R.LG, "_default_fetch", lambda t, *, as_of: (None, "payload_unavailable"))
+        r = s.live("NVDA", force=True)
+        assert r["reason"] == "payload_unavailable" and "yf_fallback" not in r, "网络不通不是换源能解决的"
+
+    def test_page_shows_the_button_only_when_the_server_offers_it(self):
+        from pathlib import Path
+        js = (Path(SV.__file__).parent / "static" / "pages" / "ticker.js").read_text(encoding="utf-8")
+        assert "if (!o) return null;" in js and "if (!o.can_add)" in js
+        assert "yfOffer(d.yf_fallback, setYfExtra)" in js and "yf_fallback_extra: next" in js
+        assert js.index('await api("/api/settings")).yf_fallback_extra') < js.index("yf_fallback_extra: next"), \
+            "存整份名单之前要现读一次（否则两个窗口互相盖掉）"
+        assert js.count("yfRemoveBtn") >= 3, "名单里是你加的票：不可得与可得两种页头都要有「移出」"
