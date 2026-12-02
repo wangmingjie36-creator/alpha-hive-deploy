@@ -439,19 +439,27 @@ PROXY_URL="${ALPHA_HIVE_PROXY:-http://127.0.0.1:7897}"
 # 代理 / 节点常是几分钟内自己恢复。默认 4 次、间隔 60s（最多多等 3 分钟）；两个值都可用环境变量覆盖（测试设 0）。
 PROXY_PROBE_ATTEMPTS="${ALPHA_HIVE_PROXY_PROBE_ATTEMPTS:-4}"
 PROXY_PROBE_INTERVAL="${ALPHA_HIVE_PROXY_PROBE_INTERVAL:-60}"
+# v0.45.848：失败时把原因放进全局 _PROBE_WHY（端口连不上 / HTTPS 隧道不可用 + 异常名），由调用方写进日志。
+# 2026-12-01 四连败，日志只有「探活失败」，事后分不出断在哪一层。用全局变量而不是让调用方 $(…) 包本函数：
+# 包了就在子 shell 里跑，函数体内的其它赋值会丢。退出码语义不变：0 = 通，非 0 = 不通。
+_PROBE_WHY=""
 _probe_proxy_once() {
+    local _rc
     # 只探端口不够——端口开着但代理转发是坏的，会把整轮拖死。
     # 这里连一次真实 HTTPS（CBOE 根域，几百字节），8 秒超时。
-    "$PYTHON3" -c '
+    _PROBE_WHY=$("$PYTHON3" -c '
 import os, sys, socket, urllib.request
+def fail(stage, e):
+    print("%s（%s: %s）" % (stage, type(e).__name__, " ".join(str(e).split())[:200]))
+    sys.exit(1)
 url = sys.argv[1]
 host = url.split("//")[-1].split("/")[0]
 h, _, prt = host.partition(":")
 s = socket.socket(); s.settimeout(3)
 try:
     s.connect((h, int(prt or 80)))
-except Exception:
-    sys.exit(1)
+except Exception as e:
+    fail("端口连不上", e)
 finally:
     s.close()
 op = urllib.request.build_opener(urllib.request.ProxyHandler({"http": url, "https": url}))
@@ -460,10 +468,13 @@ try:
             headers={"User-Agent": "alpha-hive/1.0"}), timeout=8)
 except urllib.error.HTTPError:
     sys.exit(0)          # 4xx/5xx 说明隧道通了，目标站怎么答不重要
-except Exception:
-    sys.exit(1)
+except Exception as e:
+    fail("HTTPS 隧道不可用", e)
 sys.exit(0)
-' "$PROXY_URL" 2>/dev/null
+' "$PROXY_URL" 2>&1)
+    _rc=$?
+    _PROBE_WHY="${_PROBE_WHY##*$'\n'}"   # 解释器自己崩了会是多行 traceback，最后一行才是原因
+    return $_rc
 }
 # 定出站方式（代理 / 直连）并导出相应环境变量。Step 2 被输入闸拒绝后重试前会再调一次——代理恢复了就切回代理。
 _configure_outbound() {
@@ -477,7 +488,7 @@ if [ "$PROXY_URL" != "none" ]; then
             break
         fi
         [ "$_probe_i" -ge "$PROXY_PROBE_ATTEMPTS" ] && break
-        log "WARN" "⚠️ 代理 $PROXY_URL 探活失败（第 ${_probe_i}/${PROXY_PROBE_ATTEMPTS} 次），${PROXY_PROBE_INTERVAL}s 后重探"
+        log "WARN" "⚠️ 代理 $PROXY_URL 探活失败（第 ${_probe_i}/${PROXY_PROBE_ATTEMPTS} 次）：${_PROBE_WHY:-原因未知}，${PROXY_PROBE_INTERVAL}s 后重探"
         sleep "$PROXY_PROBE_INTERVAL"
         _probe_i=$((_probe_i + 1))
     done
@@ -515,7 +526,7 @@ sys.exit(1 if p else 0)
     if [ "$PROXY_URL" = "none" ]; then
         log "INFO" "🌐 出站直连（ALPHA_HIVE_PROXY=none，显式关闭，非故障）"
     else
-        log "WARN" "⚠️ 代理 $PROXY_URL 探活 ${PROXY_PROBE_ATTEMPTS} 次全部失败 —— 本轮退回直连（no_proxy=*，系统代理也不走）。"
+        log "WARN" "⚠️ 代理 $PROXY_URL 探活 ${PROXY_PROBE_ATTEMPTS} 次全部失败 —— 本轮退回直连（no_proxy=*，系统代理也不走）。最后一次原因：${_PROBE_WHY:-原因未知}"
         log "WARN" "   直连下 yfinance 历来 403/429（rv_30d、催化剂受影响），"
         log "WARN" "   期权链走 CBOE 不受影响。若 429 计数暴涨，先查代理是否在跑。"
     fi
