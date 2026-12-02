@@ -1515,15 +1515,9 @@ class AlphaBotService:
                            "rows": WS.build_rows(tickers, rows, stats, accepts, as_of=as_of, in_universe=W_CONFIG_UNIVERSE()),
                            "stats_cached": sorted(stats), "rules": rules})
 
-    def wheel_screen_prices(self, tickers, force: bool = False) -> dict:
-        """行情层：补取缺的 / 过期的日线（6 小时缓存），回统计。被限流 ⇒ 带原因与 `retry_after_sec`，已有的照给。"""
-        if self.demo:
-            return clean_json({"available": False, "state_reason": "demo"})
-        ts = list(dict.fromkeys(norm_ticker(t) for t in (tickers or [])))[:max(WS.MAX_WATCH, 40)]
-        if not ts:
-            raise BadRequest("没有给标的", param="tickers")
-        as_of, _rows, _err = self._wheel_ledger()
-        need = [t for t in ts if force or self._wheel_cached_closes(t) is None]
+    def _wheel_fetch_closes(self, need) -> Dict[str, dict]:
+        """取 `need` 里每只的日线并写进 6 小时缓存，回 `{标的: {n, reason, retry_after_sec?}}`（`reason` 为 None = 取到了）。
+        「取行情统计」与取链层的自动取日线（v0.45.847）共用这一份：先记已收盘场次、再取的顺序只在这里。"""
         info: Dict[str, dict] = {}
         if need:
             fn = self.wheel_prices_fn or WP.fetch_closes
@@ -1535,6 +1529,18 @@ class AlphaBotService:
             for t, c in (got or {}).items():
                 if c:
                     self._wheel_closes[t] = (self.clock(), c, completed)
+        return info or {}
+
+    def wheel_screen_prices(self, tickers, force: bool = False) -> dict:
+        """行情层：补取缺的 / 过期的日线（6 小时缓存），回统计。被限流 ⇒ 带原因与 `retry_after_sec`，已有的照给。"""
+        if self.demo:
+            return clean_json({"available": False, "state_reason": "demo"})
+        ts = list(dict.fromkeys(norm_ticker(t) for t in (tickers or [])))[:max(WS.MAX_WATCH, 40)]
+        if not ts:
+            raise BadRequest("没有给标的", param="tickers")
+        as_of, _rows, _err = self._wheel_ledger()
+        need = [t for t in ts if force or self._wheel_cached_closes(t) is None]
+        info = self._wheel_fetch_closes(need)
         stats = {}
         for t in ts:
             c = self._wheel_cached_closes(t)
@@ -1562,11 +1568,22 @@ class AlphaBotService:
         _as_of_ledger, rows, _err = self._wheel_ledger()
         accept = (self.settings().get("wheel_accept") or {}).get(t)
         closes = self._wheel_cached_closes(t)
+        auto = None
+        if closes is None:
+            # v0.45.847：缺日线（没取过 / 过了 6 小时）⇒ 自动取这一只，一次点击只试一次；链与现价都拿到了才花这次 Yahoo 请求。
+            # 没取到不换原因码（仍是 no_rv + replay_needs_prices），失败原因另写进 `prices_auto`，卡片照着说
+            why_px = (self._wheel_fetch_closes([t]).get(t) or {})
+            closes = self._wheel_cached_closes(t)
+            auto = {"fetched": closes is not None}
+            if closes is None:
+                auto.update({"reason": why_px.get("reason") or "unavailable", "retry_after_sec": why_px.get("retry_after_sec")})
         out = WS.pick_for_accept(raw["contracts"], float(spot), accept, raw.get("as_of") or self.now_fn().date().isoformat(),
                                  closes=closes, earnings_date=(rows.get(t) or {}).get("earnings_date"),
                                  closes_completed=self._wheel_cached_completed(t))
         out.update({"ticker": t, "chain_as_of": raw.get("as_of"), "session_live": raw.get("session_live"),
                     "price_source": raw.get("underlying_price_source"), "replay_needs_prices": closes is None})
+        if auto is not None:
+            out["prices_auto"] = auto
         return clean_json(out)
 
     # ── 对冲账本（v0.45.459，只读）：组合 Greeks 的纸面 SPY 覆盖
