@@ -587,9 +587,10 @@ class TestRouteAndPage:
     def test_glossary_is_shown_next_to_the_cards(self):
         """读数卡下面常显名词说明（不折叠）：POC / VAH / VAL / HVN / LVN 都要讲到，且写明「没检验过」。"""
         page = (REPO / "alphabot/static/pages/price_profile.js").read_text(encoding="utf-8")
-        assert "summary, glossary(R), el" in page
+        assert "summary, glossary(p, R), el" in page
         body = page[page.index("function glossary("):]
         body = body[:body.index("\n}\n")]
+        assert "li(`VAH（" in body and "li(`VAL（" in body            # 各自单独一条，不夹在「价值区」那句里
         for word in ("POC", "VAH", "VAL", "Value Area High", "Value Area Low", "HVN", "LVN", "没检验过"):
             assert word in body, word
 
