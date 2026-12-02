@@ -1561,10 +1561,10 @@ class AlphaBotService:
         t = norm_ticker(ticker)
         raw, why = self._live_fetch(t)(t, as_of=None)
         if raw is None:
-            return clean_json({"ok": False, "reason": "no_chain", "detail": why, "ticker": t})
+            return clean_json({"ok": False, "reason": "no_chain", "reason_text": WS.REASONS["no_chain"], "detail": why, "ticker": t})
         spot = raw.get("underlying_price")
         if not isinstance(spot, (int, float)) or spot <= 0:
-            return clean_json({"ok": False, "reason": "no_price", "ticker": t})
+            return clean_json({"ok": False, "reason": "no_price", "reason_text": WS.REASONS["no_price"], "ticker": t})
         _as_of_ledger, rows, _err = self._wheel_ledger()
         accept = (self.settings().get("wheel_accept") or {}).get(t)
         closes = self._wheel_cached_closes(t)

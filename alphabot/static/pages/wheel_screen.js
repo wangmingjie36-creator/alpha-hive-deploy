@@ -55,8 +55,16 @@ function chainFailText(c) {
   if (c.reason === "no_rv" && c.replay_needs_prices) return "选合约要用实际波动率（IV ÷ RV 门槛与综合分）：先点「取行情统计」取日线。";
   if (c.reason === "no_rv" && c.rv_detail === "closes_lag")
     return `算不了实际波动率：日线最后一根是 ${c.rv_end || "—"}，应为 ${c.rv_expected || "—"}（缓存是那一场收盘前取的，或数据源还没给出）。不把窗口往前挪一天顶替——稍后重新「取行情统计」。`;
-  return `取链 / 选合约：${c.reason}${c.detail ? `（${c.detail}）` : ""}`
-    + (c.accept_price ? `；接货价 ${num(c.accept_price, 2)}（${c.accept_price_source === "user" ? "你给的" : "占位"}）` : "");
+  const accept = c.accept_price ? `；接货价 ${num(c.accept_price, 2)}（${c.accept_price_source === "user" ? "你给的" : "占位"}）` : "";
+  // 没有 `reason_text`（旧服务进程、或还在取）⇒ 照旧只写原因码，不猜
+  if (!c.reason_text) return `取链 / 选合约：${c.reason}${c.detail ? `（${c.detail}）` : ""}` + accept;
+  if (c.reason === "no_chain" || c.reason === "no_price") return `${c.reason_text}${c.detail ? `（${c.detail}）` : ""}`;
+  // 都不合格时账本规则报的是「最高行权价、最晚到期」那一张的原因（`sell_put_wheel.pick_put`）——照这个说，不说成每一张
+  let facts = "";
+  if (c.reason === "iv_below_rv")
+    facts = `；门槛 ${isNum(c.min_iv_rv) ? num(c.min_iv_rv, 2) : "—"}，30 日实际波动 ${isNum(c.rv_pct) ? num(c.rv_pct, 1) + "%" : "—"}（收盘截至 ${c.rv_end || "—"}）`;
+  if (!c.reason_per_contract) return `没选出合约：${c.reason_text}` + accept;
+  return `没有合格合约。不高于接货价的档里，最高行权价、最晚到期那张的原因：${c.reason_text}${facts}` + accept;
 }
 
 export function chainDetail(c) {
