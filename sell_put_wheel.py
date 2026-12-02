@@ -383,7 +383,7 @@ def put_buyback_ask(c: Optional[dict], strike: float, spot: Optional[float]) -> 
         return None, "bad_quote"
     if spot is None:
         return None, "no_price"
-    if ask < strike - spot:
+    if ask < strike - spot - 1e-6:         # 容差：160 − 159.7 = 0.30000000000001137，恰好等于内在价值的卖价不算坏报价
         return None, "ask_below_intrinsic"
     return ask, None
 
@@ -1177,6 +1177,9 @@ def kpis(state: Optional[Dict] = None) -> Dict:
     return {"available": True, "n_put_sold": len(by("put_sold")), "n_put_expired": len(by("put_expired")),
             "n_assigned": len(by("put_assigned")), "n_call_sold": len(by("call_sold")),
             "n_called_away": len(by("call_called_away")), "premium_collected_usd": round(prem, 2),
+            # 买回 put 花掉的钱：累计权利金是毛收入，不减它就会把已经付出去的那部分也当成赚到的
+            "buyback_cost_usd": round(sum((_num(e.get("close_price")) or 0.0) * CONTRACT * int(e.get("contracts") or 1)
+                                          for e in by("put_closed_manual") + by("put_closed_auto")), 2),
             "n_put_closed_manual": len(by("put_closed_manual")), "n_put_closed_auto": len(by("put_closed_auto")),
             # v0.45.809：按 bid 成交比按 mid 少收的合计（只数记了 fill 的开仓；之前的与手动开仓没有这项）
             "mid_gap_usd": round(sum((e.get("fill") or {}).get("mid_gap_usd") or 0.0 for e in ev
@@ -1199,7 +1202,7 @@ def render_markdown(state: Optional[Dict] = None) -> str:
     L = [f"## 接货型卖 put 账本（只记录，非检验；规则见 experiments/sell_put_wheel_prereg.md）", "",
          f"- 最近运行：{k['last_run_date']} · NAV {k['nav']} · 起始 {k['starting_capital']} · 收益 {k['return_pct']}%",
          f"- 卖 put {k['n_put_sold']} 次 · 作废 {k['n_put_expired']} · 自动买回 {k['n_put_closed_auto']} · 被行权接货 {k['n_assigned']} · 卖 call {k['n_call_sold']} · "
-         f"被叫走 {k['n_called_away']} · 累计权利金 ${k['premium_collected_usd']}", ""]
+         f"被叫走 {k['n_called_away']} · 累计权利金 ${k['premium_collected_usd']}（买回花掉 ${k['buyback_cost_usd']}）", ""]
     for l in st["lots"]:
         leg = l.get("put") or l.get("call") or {}
         L.append(f"- {l['ticker']}：{l['state']} · {leg.get('symbol', '—')} · 到期 {leg.get('expiry', '—')} · "

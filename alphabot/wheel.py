@@ -164,8 +164,10 @@ def build_overview(state: dict, *, rules: Optional[dict] = None) -> dict:
     skipped = [{**s, "reason_zh": W.SKIP_REASONS.get(s.get("reason"), s.get("reason"))} for s in raw_skipped]
     chain_errors = {**(opened.get("chain_errors") or {} if open_fresh else {}), **(run.get("chain_errors") or {})}
     # v0.45.850：盘中那一轮判不了「要不要自动买回」的持仓（链没取到 / 不是盘中报价 / 报价坏）——不是「没到门槛」
+    # 只留还在账上的：之后手动平掉 / 已结算的那笔不再提示「没有平」
+    held = {l.get("cycle") for l in state.get("lots") or [] if l.get("put")}
     unjudged = [{**x, "reason_zh": W.SKIP_REASONS.get(x.get("reason"), x.get("reason"))}
-                for x in (opened.get("close_unjudged") or [] if open_fresh else [])]
+                for x in (opened.get("close_unjudged") or [] if open_fresh else []) if x.get("cycle") in held]
     return {
         "available": True, "as_of": as_of, "rules": rules or {},
         "account": {"nav": nav, "starting_capital": start,

@@ -105,7 +105,7 @@ export async function renderWheel(root, alive) {
   }
   for (const x of d.deferred || []) warns.push(`${x.ticker} 的 ${x.leg === "put" ? "put" : "call"}（到期 ${x.expiry}）还没结算：${x.reason_zh || x.reason}——拿不到到期那一场的收盘，不会拿前一天的价顶替。`);
   for (const [tk, why] of Object.entries(d.chain_errors || {})) warns.push(`${tk} 今天没取到期权链：${why}`);
-  for (const x of d.close_unjudged || []) warns.push(`${x.ticker} put ${num(x.strike, 2)} · ${x.expiry}：盘中那一轮判不了要不要自动买回——${x.reason_zh || x.reason}${x.detail ? `（${x.detail}）` : ""}；没有平，下一个交易日再判。`);
+  for (const x of d.close_unjudged || []) warns.push(`${x.ticker} put ${num(x.strike, 2)} · ${x.expiry}：盘中那一轮判不了要不要自动买回——${x.reason_zh || x.reason}${x.detail ? `（${x.detail}）` : ""}；没有平，${d.open_run?.date >= x.expiry ? "今天到期，等到期结算" : "下一个交易日再判"}。`);
   const o = d.open_run;
   if (o && o.outcome && o.outcome !== "ran") warns.push(`盘中开仓 ${o.date}：${o.outcome_zh}${o.detail ? `（${o.detail}）` : ""}`);
   const skippedBits = (d.skipped || []).map((s) => `${s.ticker} ${s.leg === "put" ? "put" : "call"}：${s.reason_zh}${s.leg === "call" && s.detail ? `（${s.detail}）` : ""}`);
@@ -113,14 +113,15 @@ export async function renderWheel(root, alive) {
     kpi("净值", money(a.nav, 0), "", `起始 ${money(a.starting_capital, 0)}`),
     kpi("收益", sPct(a.return_pct, 2), tone(a.return_pct)),
     kpi("现金", money(a.cash, 0)), kpi("put 担保占用", money(a.reserved_puts, 0)),
-    kpi("持股市值", money(a.shares_value, 0)), kpi("累计权利金", money(d.kpis?.premium_collected_usd, 0)),
+    kpi("持股市值", money(a.shares_value, 0)), kpi("累计权利金", money(d.kpis?.premium_collected_usd, 0), "",
+      d.kpis?.buyback_cost_usd ? `毛收入，买回 put 另花掉 ${money(d.kpis.buyback_cost_usd, 0)}` : ""),
     d.kpis?.n_with_mid ? kpi("按 mid 会多收", money(d.kpis.mid_gap_usd, 0), "", `${d.kpis.n_with_mid} 笔有开仓 mid（0.45.809 起）`) : null);
   const liveHost = h("div");     // 此刻浮动（v0.45.801）：另一个接口、现取 CBOE 报价，盘中自动续刷，不阻塞本页其余部分
   fill(root, head, tabs, ...warns.map((w) => h("p", { class: "callout warn" }, w)), kpis,
     o && o.outcome === "ran" ? h("p", { class: "small muted" }, `盘中开仓 ${o.date}：${o.outcome_zh}`) : null,
     skippedBits.length ? h("p", { class: "small muted" }, `今天没开 / 没卖的：${skippedBits.join("；")}`) : null,
     lotsPanel(d), liveHost, benchmarkPanel(d), eventsPanel(d),
-    h("p", { class: "note small muted" }, "成交一律按 bid（保守）、未到期的腿按 mid 盯市，所以刚开仓那天净值会比起始略低（点差）。0.45.809 起每笔开仓另记当时的 mid，「按 mid 会多收」= 若挂 mid 成交多收的合计——能不能真按 mid 成交没有核对。"
+    h("p", { class: "note small muted" }, "卖出按 bid、买回 put 按 ask 成交（保守）、未到期的腿按 mid 盯市，所以刚开仓那天净值会比起始略低（点差）。0.45.809 起每笔开仓另记当时的 mid，「按 mid 会多收」= 若挂 mid 成交多收的合计——能不能真按 mid 成交没有核对。"
       + "美式提前行权、保证金、分红、手续费都不建模。"));
   renderWheelLive(liveHost, alive);
 }

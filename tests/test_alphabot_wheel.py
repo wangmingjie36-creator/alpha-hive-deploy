@@ -94,10 +94,11 @@ class TestOverview:
         st = _state()
         st["meta"]["last_open_run"] = {"date": "2026-12-03", "outcome": "ran", "quote_times": {"AAA": "2026-12-03T15:14:00"},
                                        "skipped": [{"ticker": "DDD", "leg": "put", "reason": "quote_not_intraday"}],
-                                       "close_unjudged": [{"ticker": "AAA", "cycle": "AAA-x", "strike": 90.0,
-                                                           "expiry": "2027-01-15", "reason": "no_ask"}],
+                                       "close_unjudged": [{"ticker": "AAA", "cycle": c, "strike": 90.0, "expiry": "2027-01-15",
+                                                           "reason": "no_ask"} for c in ("AAA-2026-11-04", "AAA-已平掉")],
                                        "chain_errors": {"FFF": "timeout"}}
         v = WH.build_overview(st)
+        assert [x["cycle"] for x in v["close_unjudged"]] == ["AAA-2026-11-04"]          # 之后手动平掉的不再提示「没有平」
         assert v["close_unjudged"][0]["reason_zh"] == W.SKIP_REASONS["no_ask"]
         assert "d.close_unjudged" in (REPO / "alphabot/static/pages/wheel.js").read_text(encoding="utf-8")
         assert [s["ticker"] for s in v["skipped"]] == ["DDD", "CCC"]

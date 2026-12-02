@@ -924,6 +924,7 @@ class TestAutoClose:
         assert st["lots"] == [] and st["meta"]["cash"] == pytest.approx(100_200.0 - 20.0)
         assert [x["reason"] for x in r["skipped"]] == ["closed_today"]
         k = W.kpis()
+        assert k["premium_collected_usd"] == 200.0 and k["buyback_cost_usd"] == 20.0
         assert k["n_put_closed_auto"] == 1 and k["cycles_closed"] == 1 and k["n_put_closed_manual"] == 0
 
     def test_one_cent_above_the_limit_is_held_and_not_reported(self):
@@ -951,6 +952,12 @@ class TestAutoClose:
         u, = r["close_unjudged"]
         assert u["reason"] == why and u["reason"] in W.SKIP_REASONS
         assert _state()["meta"]["last_open_run"]["close_unjudged"] == [u]           # 页面从这里读
+
+    def test_ask_exactly_at_intrinsic_is_not_a_bad_quote(self):
+        """行权价 − 现价的浮点尾巴不许把恰好等于内在价值的卖价判成坏报价。"""
+        assert 160 - 159.7 > 0.3
+        assert W.put_buyback_ask({"bid": 0.2, "ask": 0.3}, 160.0, 159.7) == (0.3, None)
+        assert W.put_buyback_ask({"bid": 0.2, "ask": 0.29}, 160.0, 159.7) == (None, "ask_below_intrinsic")
 
     def test_quote_that_is_not_todays_intraday_never_closes(self):
         r = self._open_then({"bid": 0.0, "ask": 0.01}, vintage="2026-11-24")
