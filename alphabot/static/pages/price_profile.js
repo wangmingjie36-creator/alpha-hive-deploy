@@ -80,12 +80,12 @@ function render(p, sw, again) {
   if (p.calendar_note) notes.push(h("p", { class: "note" }, `交易日历读不了（${p.calendar_note}），按工作日判的哪几天开市。`));
   const summary = h("div", { class: "levels" },
     card("POC（成交最多的价位）", num(p.poc), `档宽 ${stepText(p.step)}`),
-    card(`价值区（${num((R.value_area || 0) * 100, 0)}% 成交）`, `${num(p.val)} ~ ${num(p.vah)}`,
+    card(`价值区 VAL ~ VAH（${num((R.value_area || 0) * 100, 0)}% 成交）`, `${num(p.val)} ~ ${num(p.vah)}`,
       // 含今天的窗口（1 分钟线）里它是今天盘中最后一根收完的 K 线，不是收盘价
       isNum(p.last_price) ? `${p.includes_today ? "最新价" : "最近收盘"} ${num(p.last_price)}，${WHERE[p.where] || "—"}` : "—"),
     card("上方最近", `HVN ${lv(p.nearest_hvn?.above)} · LVN ${lv(p.nearest_lvn?.above)}`, "HVN = 成交密集，LVN = 成交稀疏"),
     card("下方最近", `HVN ${lv(p.nearest_hvn?.below)} · LVN ${lv(p.nearest_lvn?.below)}`, `进分布的 K 线 ${num(p.n_bars, 0)} 根`));
-  const out = panel("价格档成交分布", { right: sw, sub }, summary, el, ...notes, dayTable(p), readNotes(p));
+  const out = panel("价格档成交分布", { right: sw, sub }, summary, glossary(R), el, ...notes, dayTable(p), readNotes(p));
   requestAnimationFrame(() => {
     if (!el.isConnected) return;
     const s = (name, color, pick) => ({ name, color, value: (r) => (pick(r) ? r.volume : null) });
@@ -102,6 +102,18 @@ function render(p, sw, again) {
 }
 
 const lv = (x) => (isNum(x) ? num(x) : "—");
+// 读数卡下面常显的名词说明（用户 2026-12-01 要的：图上 POC / VAH / VAL / HVN / LVN 一眼看懂，不必翻到底下「怎么读」）。
+// 「支撑 / 阻力」「一穿而过」是业内说法，本系统没检验过——照写出来，不当结论
+function glossary(R) {
+  const li = (k, v) => h("li", {}, h("b", {}, k), `：${v}`);
+  return h("div", { class: "note" }, h("ul", {},
+    li("POC", "这段时间成交最多的那一档价位（图上黄色那条）。"),
+    li("价值区（VAL ~ VAH）", `从 POC 往上下两边扩、直到覆盖 ${num((R.value_area || 0) * 100, 0)}% 成交量的价格区间。`
+      + "VAH = 价值区上沿（Value Area High），VAL = 价值区下沿（Value Area Low），图上是两条虚线。"),
+    li("HVN（成交密集区）", "成交特别多的价位，业内常把它当支撑或阻力看。"),
+    li("LVN（成交稀疏区）", "两个密集区之间成交很少的价位，业内常说价格走到这里容易一穿而过。")),
+    h("p", {}, "「支撑 / 阻力」「一穿而过」是业内说法，本系统没检验过价格到了这些位置会怎么走。"));
+}
 // 档宽是 {1, 2, 2.5, 5} × 10^k：按它自己的小数位写（固定 0 / 2 位会把 2.5 写成 3、0.025 写成 0.03）
 const stepText = (s) => (isNum(s) ? num(s, Math.min(4, (String(s).split(".")[1] || "").length)) : "—");
 // 与「水平」子页的读数卡同一套样式（.levels / .level）
