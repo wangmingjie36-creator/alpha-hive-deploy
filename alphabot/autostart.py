@@ -53,6 +53,9 @@ LEAD_MIN = 15
 #: 探端口等多久（秒）。服务正忙着拍一轮快照时 2 秒内可能答不上来；探测超时会被判成「别的程序占着」（`launcher.probe`），
 #: 那就是一次假的失败通知。本任务没人在等，等久一点
 PROBE_TIMEOUT_SEC = 15.0
+#: 交易时段里探到「不是 Alpha Bot」时隔这么久再探一次才下结论：服务原地重启（v0.45.845）的那几秒到十几秒里，
+#: 端口有人听但还没人答，单探一次会报成「被别的程序占着」
+RECHECK_SEC = 20.0
 OPEN_ET = time(9, 30)
 #: 夜里从美东几点起才考虑停掉过时的自起服务（本机时区 America/Vancouver 常年 UTC-7，05:00 ET = 本机 02:00 或 03:00；
 #: 起初写 03:00 = 本机午夜前后，用浏览器开着页面的人会被停掉——窗口探测只认得原生窗口）
@@ -166,7 +169,8 @@ def _code_stale(port: int) -> Optional[bool]:
 def tick(now_et: Optional[datetime] = None, *, port: Optional[int] = None, python: Optional[str] = None,
          calendar: Callable = _calendar, notify: Callable[[str, str], object] = osascript_notify,
          window_owner: Callable[[], Optional[int]] = LA.window_owner,
-         code_stale: Callable[[int], Optional[bool]] = _code_stale) -> Optional[dict]:
+         code_stale: Callable[[int], Optional[bool]] = _code_stale,
+         sleep: Callable[[float], None] = _time.sleep) -> Optional[dict]:
     """跑一次核对 ⇒ 结局记录；`idle`（时段外）与夜里无事可做 ⇒ None（不写、不打日志）。"""
     now = now_et or datetime.now(ET)
     ph = phase(now, calendar=calendar)
@@ -197,7 +201,12 @@ def tick(now_et: Optional[datetime] = None, *, port: Optional[int] = None, pytho
         origin = "本任务起的" if info.get("autostart") is True else ("双击起的" if info.get("from_app") else "终端起的")
         return rec("running", f"{origin}{'，演示模式（不拍快照）' if info.get('demo') else ''}")
     if p["state"] == "other":
-        return rec("port_busy", f"端口 {port}：{p.get('detail')}")
+        sleep(RECHECK_SEC)
+        p = LA.probe(port, timeout=PROBE_TIMEOUT_SEC)
+        if p["state"] == "alphabot":
+            return rec("running", "第一次没答上来（多半正在重启），隔一会儿再探就在了")
+        if p["state"] == "other":
+            return rec("port_busy", f"端口 {port}：{p.get('detail')}")
     state, home = LA.config_state(cfg)
     if state == "demo":
         return rec("demo_config")

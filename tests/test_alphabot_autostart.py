@@ -101,6 +101,7 @@ class World:
     def tick(self, now, **kw):
         kw.setdefault("window_owner", lambda: None)
         kw.setdefault("code_stale", lambda port: True)
+        kw.setdefault("sleep", lambda s: self.calls.append(("sleep", s)))
         return AS.tick(now, notify=self.notify, **kw)
 
 
@@ -153,6 +154,31 @@ class TestSessionTick:
         rec = w.tick(at(TRADING, "09:20"))
         assert rec["outcome"] == "port_busy" and rec["failed"] is True
         assert w.did("spawn") == [] and len(w.notes) == 1
+
+    def test_a_restarting_server_is_not_reported_as_a_foreign_program(self, monkeypatch, data_root):
+        """服务原地重启的那几秒端口有人听、没人答（探成 other）：隔一会儿再探一次才下结论，不弹假的失败通知。"""
+        w = World(monkeypatch, state="other")
+        real = w.probe
+
+        def probe(port=LA.DEFAULT_PORT, timeout=2.0):
+            r = real(port, timeout)
+            w.state = "alphabot"                 # 第二次探时它已经起来了
+            return r
+        monkeypatch.setattr(LA, "probe", probe)
+        rec = w.tick(at(TRADING, "10:00"))
+        assert rec["outcome"] == "running" and rec["failed"] is False and w.notes == []
+        assert w.did("sleep") == [("sleep", AS.RECHECK_SEC)] and len(w.did("probe")) == 2 and w.did("spawn") == []
+
+    def test_port_freed_between_the_two_probes_starts_the_server(self, monkeypatch, data_root):
+        w = World(monkeypatch, state="other")
+        real = w.probe
+
+        def probe(port=LA.DEFAULT_PORT, timeout=2.0):
+            r = real(port, timeout)
+            w.state = "free"
+            return r
+        monkeypatch.setattr(LA, "probe", probe)
+        assert w.tick(at(TRADING, "10:00"))["outcome"] == "started"
 
     def test_without_a_data_root_it_refuses_to_guess(self, monkeypatch, home):
         """无人值守时没法问人：没配过 / 目录不在 ⇒ 不起（不退回缺省数据根、不进演示）。"""
@@ -275,7 +301,7 @@ class TestRecord:
 
         def bad(title, body):
             raise RuntimeError("通知中心不在")
-        rec = AS.tick(at(TRADING, "09:20"), notify=bad)
+        rec = AS.tick(at(TRADING, "09:20"), notify=bad, sleep=lambda s: None)
         assert rec["outcome"] == "port_busy" and rec["notified"] is None, "没弹成 ⇒ 下一轮再试"
         assert "通知没弹成" in capsys.readouterr().out
         w.tick(at(TRADING, "09:30"))
