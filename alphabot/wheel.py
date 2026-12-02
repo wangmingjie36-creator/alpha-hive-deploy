@@ -29,6 +29,7 @@ EVENT_ZH = {
     "put_sold": "卖出 put", "put_expired": "put 作废（权利金落袋）", "put_assigned": "put 被行权（接货）",
     "call_sold": "卖出 covered call", "call_expired": "call 作废（继续持股）", "call_called_away": "call 被叫走（一圈结束）",
     "put_closed_manual": "用户手动买回 put（一圈结束）",   # v0.45.807：用户指示的人工平仓，规则里没有这一步
+    "put_closed_auto": "自动买回 put（赚到门槛，一圈结束）",   # v0.45.850
 }
 #: 结算延期的原因码（`options_paper_leg._default_close` / `_resolve_close` 给的）→ 人话；没登记的原样给出，不编
 DEFER_ZH = {
@@ -148,6 +149,9 @@ def build_overview(state: dict, *, rules: Optional[dict] = None) -> dict:
     raw_skipped = (opened.get("skipped") or [] if open_fresh else []) + (run.get("skipped") or [])
     skipped = [{**s, "reason_zh": W.SKIP_REASONS.get(s.get("reason"), s.get("reason"))} for s in raw_skipped]
     chain_errors = {**(opened.get("chain_errors") or {} if open_fresh else {}), **(run.get("chain_errors") or {})}
+    # v0.45.850：盘中那一轮判不了「要不要自动买回」的持仓（链没取到 / 不是盘中报价 / 报价坏）——不是「没到门槛」
+    unjudged = [{**x, "reason_zh": W.SKIP_REASONS.get(x.get("reason"), x.get("reason"))}
+                for x in (opened.get("close_unjudged") or [] if open_fresh else [])]
     return {
         "available": True, "as_of": as_of, "rules": rules or {},
         "account": {"nav": nav, "starting_capital": start,
@@ -158,7 +162,7 @@ def build_overview(state: dict, *, rules: Optional[dict] = None) -> dict:
         "events": [{**e, "event_zh": EVENT_ZH.get(e.get("event"), e.get("event"))}
                    for e in sorted(events, key=lambda e: (e.get("date", ""), e.get("ticker", "")), reverse=True)[:EVENTS_SHOWN]],
         "benchmarks": _benchmarks(events, equity),
-        "skipped": skipped,
+        "skipped": skipped, "close_unjudged": unjudged,
         "deferred": [{**x, "reason_zh": DEFER_ZH.get(x.get("reason"), x.get("reason"))} for x in run.get("deferred") or []],
         "chain_errors": chain_errors,
         "open_run": ({k: opened.get(k) for k in ("date", "outcome", "detail", "quote_times")}

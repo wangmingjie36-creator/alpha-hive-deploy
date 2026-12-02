@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """接货型卖 put 账本的盘中开仓入口（v0.45.810，用户 2026-11-23 定）：launchd 每个工作日在美东 15:30 触发 →
-`sell_put_wheel.run_for_date(今天, phase="open")`：结算 + 按那一刻 CBOE 报价（延迟约 15 分钟）的 bid 开仓。
+`sell_put_wheel.run_for_date(今天, phase="open")`：结算 + 赚到权利金 90% 的 put 按 ask 买回（v0.45.850）+ 按那一刻 CBOE 报价（延迟约 15 分钟）的 bid 开仓。
 
 为什么在盘中
 ------------
@@ -96,9 +96,10 @@ def run_now(now_et: Optional[datetime] = None, *, runner: Optional[Callable] = N
         W.record_open_outcome(as_of, "error", f"{type(exc).__name__}: {exc}")
         print(f"sell_put_open: {as_of} 抛了 {type(exc).__name__}: {exc}", file=sys.stderr)
         return EXIT_ERROR
-    ev = [f"{e['ticker']} {e['event']} {e.get('strike')} {e.get('expiry')} @ {e.get('premium')}" for e in r.get("events") or []]
+    ev = [f"{e['ticker']} {e['event']} {e.get('strike')} {e.get('expiry')} @ {e.get('close_price', e.get('premium'))}" for e in r.get("events") or []]
+    un = [f"{s['cycle']}:{s['reason']}" for s in r.get("close_unjudged") or []]
     sk = [f"{s['ticker']} {s['leg']}:{s['reason']}" for s in r.get("skipped") or []]
-    print(f"sell_put_open: {as_of} {now:%H:%M} ET | 成交 {ev or '无'} | 没开 {sk or '无'} | 现金 {r.get('cash')}")
+    print(f"sell_put_open: {as_of} {now:%H:%M} ET | 成交 {ev or '无'} | 没开 {sk or '无'} | 判不了要不要买回 {un or '无'} | 现金 {r.get('cash')}")
     return EXIT_OK
 
 

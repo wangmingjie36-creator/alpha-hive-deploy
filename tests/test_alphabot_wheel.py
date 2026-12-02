@@ -94,8 +94,12 @@ class TestOverview:
         st = _state()
         st["meta"]["last_open_run"] = {"date": "2026-12-03", "outcome": "ran", "quote_times": {"AAA": "2026-12-03T15:14:00"},
                                        "skipped": [{"ticker": "DDD", "leg": "put", "reason": "quote_not_intraday"}],
+                                       "close_unjudged": [{"ticker": "AAA", "cycle": "AAA-x", "strike": 90.0,
+                                                           "expiry": "2027-01-15", "reason": "no_ask"}],
                                        "chain_errors": {"FFF": "timeout"}}
         v = WH.build_overview(st)
+        assert v["close_unjudged"][0]["reason_zh"] == W.SKIP_REASONS["no_ask"]
+        assert "d.close_unjudged" in (REPO / "alphabot/static/pages/wheel.js").read_text(encoding="utf-8")
         assert [s["ticker"] for s in v["skipped"]] == ["DDD", "CCC"]
         assert v["skipped"][0]["reason_zh"] == W.SKIP_REASONS["quote_not_intraday"]
         assert v["chain_errors"] == {"FFF": "timeout", "EEE": "unavailable"}
@@ -103,6 +107,7 @@ class TestOverview:
         st["meta"]["last_open_run"]["date"] = "2026-12-01"                     # 比收盘账本旧 ⇒ 不拿来顶
         v = WH.build_overview(st)
         assert [s["ticker"] for s in v["skipped"]] == ["CCC"] and v["chain_errors"] == {"EEE": "unavailable"}
+        assert v["close_unjudged"] == []
         assert set(WH.OPEN_OUTCOME_ZH) == set(W.OPEN_OUTCOMES)
 
     def test_events_newest_first_with_a_word_for_each(self):
@@ -111,7 +116,7 @@ class TestOverview:
         assert dates == sorted(dates, reverse=True)
         assert all(e["event_zh"] != e["event"] for e in v["events"])
         assert set(WH.EVENT_ZH) == {"put_sold", "put_expired", "put_assigned", "call_sold", "call_expired", "call_called_away",
-                                    "put_closed_manual"}
+                                    "put_closed_manual", "put_closed_auto"}
 
 
 class TestBenchmarks:
