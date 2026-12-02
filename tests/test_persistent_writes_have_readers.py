@@ -120,6 +120,8 @@ SITE_ARTIFACTS: dict = {
     # v0.45.808 对话落盘（一场一个文件、整份覆盖写）；v0.45.812 补登记
     'alphabot/chat.py::ChatEngine._save_conv': ('alphabot_state/chat/conversations/<id>.json',),
     'alphabot/alert_watch.py::AlertStore._write': ('alphabot_state/alerts/alerts.json',),
+    'alphabot/autostart.py::_record': ('Alpha Bot autostart.json',),
+    'alphabot/autostart.py::install': ('Alpha Bot 自动启动 launchd plist',),
     'alphabot/launcher.py::_open_server_log': ('Alpha Bot server.log',),
     'alphabot/launcher.py::_present': ('Alpha Bot window.pid',),
     'alphabot/launcher.py::announce_app_shell': ('Alpha Bot shell_drift_seen.json',),
@@ -269,6 +271,8 @@ ARTIFACTS: dict = {
         '传递依赖锁（v0.45.617，tools/constraints_lock.py --write 生成）；CI 两个工作流 pip install -c 读它'),
     '.swarm_results_*.json': (READ, [('scan_coverage_gate.py::check', '.swarm_results_'), ('earnings_calendar.py::_DiskObservations.results', '.swarm_results_'), ('orchestrator_steps.py::_step2_rc1_evidence', '.swarm_results_')],
         '文件不存在时从 opportunities 合成的回退版蜂群结果；与主写入者同一产物'),
+    'Alpha Bot autostart.json': (READ, [('alphabot/autostart.py::state_path', 'autostart.json')],
+        '开盘前自动启动的上一次结局；路径助手 state_path，消费者 read_state（_record 去重日志 / 通知、status → /api/meta.autostart → 页脚）'),
     'Alpha Bot launcher.json': (READ, [('alphabot/launcher.py::config_path', 'launcher.json')],
         '启动器配置（数据根/端口）；消费者 load_config（launcher.main、macos_app）'),
     'Alpha Bot window.pid': (READ, [('alphabot/launcher.py::_window_pid_path', 'window.pid')],
@@ -526,6 +530,8 @@ ARTIFACTS: dict = {
         '在临时目录写 pytest 报告插件代码；report.json 由 pytest 写、本函数读，随临时目录删'),
     '编排器部署副本（.claude/scripts 下）': (CODE, [],
         '部署编排器脚本副本'),
+    'Alpha Bot 自动启动 launchd plist': (CODE, [],
+        '由代码生成的 launchd 任务定义（~/Library/LaunchAgents），launchd 读；随时可重新生成'),
     'Alpha Bot.app 包（用户 Applications 目录）': (CODE, [],
         '生成/替换 macOS app 包（壳脚本 + Info.plist）'),
 }

@@ -5,6 +5,13 @@ import { lines, gammaTrace, strikeBars, release, C } from "../charts.js";
 import { state, refreshMeta } from "../app.js";
 import { sidebar, tLabel } from "./ticker.js";
 
+// 这一天第一拍 / 最后一拍的时刻（v0.45.844）：第一拍晚多半是那天服务起得晚（或开盘后头一两轮延迟行情还没翻日）
+export function shotSpan(snaps) {
+  const hm = (s) => String(s?.ts || "").slice(11, 16) || "—";
+  return `第一拍 ${hm(snaps[0])} · 最后一拍 ${hm(snaps[snaps.length - 1])}（美东）。常规开盘 09:30；行情延迟约 15 分钟，`
+    + "头一两轮通常拍不到，第一拍在 09:50 前后算正常，更晚多半是那天服务起得晚、网络不通，或这只票当天才加进关注。";
+}
+
 export async function renderIntraday(root, t, alive) {
   const [dates, meta] = await Promise.all([api(`/api/intraday-dates/${encodeURIComponent(t)}`), refreshMeta()]);
   if (!alive()) return;
@@ -28,7 +35,8 @@ export async function renderIntraday(root, t, alive) {
     const head = h("div", { class: "page-head" },
       h("div", {}, h("h1", {}, `${tLabel(t)} 盘中`, h("span", { class: "sub" }, `${d.date} · ${snaps.length} 张快照`)),
         h("p", { class: "lede" }, "关注列表里的标的在交易时段内定时拍照（每张快照只存聚合数值；原始链每只票每天只留最后一份）。OI 在盘中不变，水平的移动来自现价与 IV 的变化；成交量口径随成交累积。 ", helpLink("intraday")),
-        snaps.length ? h("p", { class: "note" }, pathSourceNote(snapshotSourcePoints(snaps))) : null),
+        snaps.length ? h("p", { class: "note" }, pathSourceNote(snapshotSourcePoints(snaps))) : null,
+        snaps.length ? h("p", { class: "note" }, shotSpan(snaps)) : null),
       h("div", { class: "controls" },
         (dates.dates || []).length > 1 ? h("select", { class: "sel", "aria-label": "日期", onchange: (e) => { date = e.target.value; draw(); } },
           dates.dates.map((x) => h("option", { value: x, selected: x === date }, x))) : null,

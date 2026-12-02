@@ -275,8 +275,9 @@ def _tail(p: Path, n: int = 12) -> str:
         return "（日志读不到）"
 
 
-def spawn_server(mode: dict, port: int, *, python: Optional[str] = None) -> tuple:
-    cmd = ([python or sys.executable, "-m", "alphabot", "--port", str(port), "--from-app"]
+def spawn_server(mode: dict, port: int, *, python: Optional[str] = None, origin: str = "--from-app") -> tuple:
+    """`origin`：`--from-app`（双击起的，关窗即停）/ `--autostart`（`alphabot.autostart` 起的，关窗不停，v0.45.844）。"""
+    cmd = ([python or sys.executable, "-m", "alphabot", "--port", str(port), origin]
            + (["--demo"] if mode["demo"] else []))
     env = dict(os.environ)
     env["PATH"] = "/usr/local/bin:" + env.get("PATH", "")      # 子进程再 spawn python 也走 3.11（CLAUDE.md）
@@ -383,7 +384,7 @@ def _present(ui, url: str, port: int, *, use_window: bool, stop_on_close: bool,
         except OSError:
             pass
         if not stop_on_close:
-            _log("窗口已关；服务不带 --from-app（终端或旧版启动器起的），留着")
+            _log("窗口已关；服务不带 --from-app（终端、开盘前自动启动或旧版启动器起的），留着")
             return
         _log("窗口已关 ⇒ 停服务" if stop_running(port) else "窗口已关；服务已经不在了")
 

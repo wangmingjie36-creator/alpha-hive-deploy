@@ -22,6 +22,7 @@ from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
 from alphabot import __version__
+from alphabot import autostart as AS
 from alphabot.chat import ChatEngine, ChatError
 from alphabot.thesis_claude import ThesisClaude
 from alphabot.code_version import CodeVersion
@@ -51,7 +52,7 @@ def create_app(service: Optional[AlphaBotService] = None, *, poller: Optional[In
                on_shutdown: Optional[Callable[[], None]] = None, from_app: bool = False,
                chat: Optional[ChatEngine] = None, outbound: Optional[dict] = None,
                code_version: Optional[CodeVersion] = None, thesis_claude: Optional[ThesisClaude] = None,
-               alert_checker: Optional[AlertChecker] = None) -> Starlette:
+               alert_checker: Optional[AlertChecker] = None, autostart: bool = False) -> Starlette:
     """`on_shutdown`：页面「停止服务」调它（`alphabot.__main__` 传入 uvicorn 的退出开关）；
     不传 ⇒ `/api/shutdown` 答 400，页面也不显示该按钮。
     `from_app`：由 Alpha Bot.app 起的（`--from-app`）——`/api/ping` 报出来，启动器据此决定关窗时停不停它；
@@ -61,7 +62,8 @@ def create_app(service: Optional[AlphaBotService] = None, *, poller: Optional[In
     页面在 `mode == "unchanged"`（代理探活失败）时挂横幅。演示模式 / 测试不传 ⇒ None。
     `code_version`（v0.45.726）：建服务这一刻记下的代码提交；`/api/meta` 的 `code` 报「正在跑的 vs 磁盘上的」，
     页脚写提交号，磁盘上更新了就挂「代码已更新」横幅、请人重启（没重启是新旧混用，v0.45.730）。
-    缺省在这里建 = 记下此刻的 HEAD；测试可换（配假 git）。"""
+    缺省在这里建 = 记下此刻的 HEAD；测试可换（配假 git）。
+    `autostart`（v0.45.844）：由开盘前自动启动任务起的（`--autostart`）——`/api/ping` 报出来，该任务夜里只停自己起的。"""
     svc = service or AlphaBotService()
     chat = chat or ChatEngine(svc)
     # 「让 Claude 核对」（v0.45.794）：花钱走 `chat` 的同一道闸；测试可换（配假引擎 / 同步 spawn）
@@ -101,13 +103,17 @@ def create_app(service: Optional[AlphaBotService] = None, *, poller: Optional[In
                 "poller": dict(poller.status) if poller else {"running": False, "disabled": True},
                 "stats": dict(svc.stats), "can_shutdown": on_shutdown is not None,
                 "outbound": dict(outbound) if outbound else None,
-                "code": code_version.status()}
+                "code": code_version.status(),
+                # 开盘前自动启动（v0.45.844）：装没装、上一次结局、这个进程是不是它起的——页脚显示
+                "autostart": {**AS.status(), "origin": autostart}}
 
     @api
     def ping(request):
         # 桌面启动器（`alphabot.launcher`）靠它认出「端口上跑的就是 Alpha Bot」——轻量，不碰账本
         return {"app": "alphabot", "version": __version__, "demo": svc.demo, "pid": os.getpid(),
-                "can_shutdown": on_shutdown is not None, "from_app": from_app}
+                "can_shutdown": on_shutdown is not None, "from_app": from_app, "autostart": autostart,
+                # 有付费调用在途（对话 / 让 Claude 核对）：自动启动任务夜里见到它就不停服务
+                "busy": bool(chat.busy() or thesis_claude.busy())}
 
     def shutdown(request: Request):
         if on_shutdown is None:

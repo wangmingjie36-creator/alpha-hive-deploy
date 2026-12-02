@@ -48,7 +48,7 @@ export async function refreshMeta() {
   fill(dl, ...[...(state.meta.watchlist?.tickers || []), ...Object.values(state.meta.watchlist?.index_labels || {})]
     .map((t) => h("option", { value: t })));
   fill(document.getElementById("foot"),
-    h("span", {}, `Alpha Bot ${state.meta.version} · `, codeLabel(cv),
+    h("span", {}, `Alpha Bot ${state.meta.version} · `, codeLabel(cv), autostartLabel(state.meta),
       " · 本机运行，只读卖权账本、财报跨式账本与对冲账本 · 以下为公开信息研究与情景推演，不构成投资建议。"),
     state.meta.can_shutdown ? h("button", { class: "link-btn", type: "button", onclick: stopServer }, "停止服务") : null,
   );
@@ -63,6 +63,21 @@ function codeLabel(cv) {
   const when = isNaN(t) ? "" : `，${t.toLocaleString("zh-CN", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false })} 启动`;
   return h("span", { title: cv.running_subject || "" }, `代码 ${cv.running}${when}`,
     cv.available ? null : `（有没有更新判不了：${cv.reason || "原因未知"}）`);
+}
+
+// 开盘前自动启动（v0.45.844）：装没装、这个进程是不是它起的、上一次结局失败没有。服务端没报这个键（旧进程）⇒ 不写
+// （「服务比页面旧」另有横幅）；演示模式不写
+export function autostartLabel(meta) {
+  const a = meta?.autostart;
+  if (!a || meta.demo) return null;
+  const last = a.last || null;
+  const tip = last ? `上一次核对：${last.at_et || "—"} ${last.outcome || ""} ${last.detail || ""}` : "还没有核对记录";
+  let text;
+  if (a.installed === false) text = "开盘前自动启动：没装（盘中快照只在 Alpha Bot 开着时拍，见帮助）";
+  else if (a.installed !== true) text = "开盘前自动启动：装没装判不了";
+  else if (last && last.failed) text = `开盘前自动启动：上一次失败（${last.outcome}）`;
+  else text = a.origin ? "开盘前自动启动：已装，这次就是它起的（关窗不停）" : "开盘前自动启动：已装";
+  return h("span", { title: tip }, " · ", text);
 }
 
 // 没重启的服务是新旧混用：页面文件刷新就是新的、部分功能第一次用到时才载入（也是新的），其余仍是启动时的旧代码
