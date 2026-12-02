@@ -1,5 +1,5 @@
 // 接货 · 筛选：30 只标的里「卖 put 好不好做」的客观事实（我们手工做过的那张表）。只读；只并排事实，**不排名、不推荐、不给综合分**。
-// 三层数据：离线层（账本梯子，秒开）/ 行情层（回撤、波动、21 日最差、点击取）/ 取链层（按你的接货价选合约，逐只点）。
+// 三层数据：离线层（账本梯子，秒开）/ 行情层（回撤、波动、21 日最差、点击取；取链缺日线时服务端自动取那一只）/ 取链层（按你的接货价选合约，逐只点）。
 // 数字全由服务端算好，前端只排版与排序；名单与接货价存在 Alpha Bot 设置里，**只供显示、不改账本**。
 import { api, h, helpLink, num, money, panel, table, isNum, fill, SOURCE_LABEL } from "../lib.js";
 
@@ -42,12 +42,29 @@ function rungCell(r, k) {
 }
 
 // 选不出合约时卡片上那句话（不带报价来源，来源在 chainDetail 里统一接在后面）
+// 自动取日线没取到时的那半句（服务端 `prices_auto`，v0.45.847）
+function autoPricesWhy(a) {
+  if (a.reason === "rate_limited") return isNum(a.retry_after_sec) ? `被 Yahoo 限流，约 ${num(a.retry_after_sec, 0)} 秒后再点` : "被 Yahoo 限流，稍后再点";
+  return `原因 ${a.reason || "—"}，稍后再点`;
+}
+
 function chainFailText(c) {
+  // 按键判、不按值判：没有 `prices_auto` 这个键 = 服务进程比页面旧（不会自动取），原来那句仍然对
+  if (c.reason === "no_rv" && c.replay_needs_prices && c.prices_auto)
+    return `选合约要用实际波动率（IV ÷ RV 门槛与综合分），自动取日线没取到：${autoPricesWhy(c.prices_auto)}。`;
   if (c.reason === "no_rv" && c.replay_needs_prices) return "选合约要用实际波动率（IV ÷ RV 门槛与综合分）：先点「取行情统计」取日线。";
   if (c.reason === "no_rv" && c.rv_detail === "closes_lag")
     return `算不了实际波动率：日线最后一根是 ${c.rv_end || "—"}，应为 ${c.rv_expected || "—"}（缓存是那一场收盘前取的，或数据源还没给出）。不把窗口往前挪一天顶替——稍后重新「取行情统计」。`;
-  return `取链 / 选合约：${c.reason}${c.detail ? `（${c.detail}）` : ""}`
-    + (c.accept_price ? `；接货价 ${num(c.accept_price, 2)}（${c.accept_price_source === "user" ? "你给的" : "占位"}）` : "");
+  const accept = c.accept_price ? `；接货价 ${num(c.accept_price, 2)}（${c.accept_price_source === "user" ? "你给的" : "占位"}）` : "";
+  // 没有 `reason_text`（旧服务进程、或还在取）⇒ 照旧只写原因码，不猜
+  if (!c.reason_text) return `取链 / 选合约：${c.reason}${c.detail ? `（${c.detail}）` : ""}` + accept;
+  if (c.reason === "no_chain" || c.reason === "no_price") return `${c.reason_text}${c.detail ? `（${c.detail}）` : ""}`;
+  // 都不合格时账本规则报的是「最高行权价、最晚到期」那一张的原因（`sell_put_wheel.pick_put`）——照这个说，不说成每一张
+  let facts = "";
+  if (c.reason === "iv_below_rv")
+    facts = `；门槛 ${isNum(c.min_iv_rv) ? num(c.min_iv_rv, 2) : "—"}，30 日实际波动 ${isNum(c.rv_pct) ? num(c.rv_pct, 1) + "%" : "—"}（收盘截至 ${c.rv_end || "—"}）`;
+  if (!c.reason_per_contract) return `没选出合约：${c.reason_text}` + accept;
+  return `没有合格合约。不高于接货价的档里，最高行权价、最晚到期那张的原因：${c.reason_text}${facts}` + accept;
 }
 
 export function chainDetail(c) {
@@ -67,7 +84,7 @@ export function chainDetail(c) {
       + (c.earnings_in_window === true ? "财报在到期前" : c.earnings_in_window === false ? "财报不在到期前" : "财报日待验证")),
     h("div", { class: "sd-row" }, `IV ${isNum(c.iv_pct) ? num(c.iv_pct, 1) + "%" : "—"} · 30 日实际波动 ${isNum(c.rv_pct) ? num(c.rv_pct, 1) + "%" : "—"}（收盘截至 ${c.rv_end || "—"}）· IV ÷ RV ${isNum(c.iv_over_rv) ? num(c.iv_over_rv, 2) : "—"}`),
     rp?.ok ? h("div", { class: "small muted" }, `把这张的 bid 放回过去的真实行情（重叠窗口 ${rp.n_windows} 个、互不重叠约 ${rp.independent_windows} 个）：平均净收益 ${sPct(rp.mean_net_pct, 2)}（占行权价）· 净赚 ${num(rp.win_pct, 0)}% · 5% 分位 ${sPct(rp.p05_net_pct, 1)} · 最差 ${sPct(rp.worst_net_pct, 1)}。偏乐观、样本很小，不是预测。`)
-      : h("div", { class: "small muted" }, c.replay_needs_prices ? "权利金重放要日线：先点「取行情统计」。" : `权利金重放不给：${rp?.reason || "—"}`));
+      : h("div", { class: "small muted" }, c.replay_needs_prices ? "权利金重放要日线：这次没取到，稍后再点。" : `权利金重放不给：${rp?.reason || "—"}`));
 }
 
 export async function renderWheelScreen(root, alive) {
@@ -80,7 +97,7 @@ export async function renderWheelScreen(root, alive) {
       + "以及按你的接货价选出的合约。不排名、不推荐、不给综合分；「愿不愿意持有」是你的判断，这里只存你给的名单和接货价、只供显示。")),
     helpLink("wheel"));
   const warn = h("p", { class: "callout warn" }, "「权利金重放」把今天的权利金放回过去两年的行情：多数标的这两年在涨、30 天窗口互不重叠的样本只有二十来个，偏乐观，不是预测。"
-    + "梯子是账本里约 30 天的一档，取链层用的是接货账本的到期窗口（帮助页有当前值），要先「取行情统计」拿到日线才算得出实际波动率。点差是收盘后记的，盘中可能更窄。");
+    + "梯子是账本里约 30 天的一档，取链层用的是接货账本的到期窗口（帮助页有当前值），算实际波动率要日线：缺的时候取链会自动取这一只（表里那三列统计跟着出来）。点差是收盘后记的，盘中可能更窄。");
 
   async function load() {
     state.data = await api(`/api/wheel/screen?scope=${state.scope}`);
@@ -109,7 +126,8 @@ export async function renderWheelScreen(root, alive) {
     state.chain[t] = { ok: false, reason: "loading" }; paint();
     try { state.chain[t] = await api(`/api/wheel/screen/chain/${encodeURIComponent(t)}`); }
     catch (e) { state.chain[t] = { ok: false, reason: "request_failed", detail: e.message }; }
-    paint();
+    // 取链时服务端可能顺带取了这一只的日线：重读离线层（不联网），表里回撤 / 波动 / 21 日最差跟着刷新
+    try { await load(); } catch (e) { paint(); }
   }
 
   function paint() {

@@ -196,6 +196,17 @@ class TestPickForAccept:
         out = WS.pick_for_accept(self.CONTRACTS, 100.0, 60.0, self.AS_OF, closes=self.CLOSES, closes_completed=self.DONE)
         _, why, _ = W.pick_put(self.CONTRACTS, 100.0, 60.0, self.AS_OF, rv_pct=W.rv_asof(self.CLOSES, self.AS_OF, self.DONE)[0])
         assert out["ok"] is False and out["reason"] == why and why
+        assert out["reason_text"] == W.SKIP_REASONS[why] and out["min_iv_rv"] == W.CONFIG["min_iv_rv"]
+        assert out["reason_per_contract"] is (why not in ("no_strike", "no_expiry", "no_rv"))
+
+    def test_the_three_whole_ticker_codes_are_the_ones_pick_put_returns_before_scoring(self):
+        """`reason_per_contract` 的那三个码抄自 `pick_put` 的提前退出——规则那边多一个 / 少一个，这里红。"""
+        import ast
+        import inspect
+        fn = ast.parse(inspect.getsource(W.pick_put)).body[0]
+        early = {r.value.elts[1].value for r in ast.walk(fn) if isinstance(r, ast.Return) and isinstance(r.value, ast.Tuple)
+                 and isinstance(r.value.elts[1], ast.Constant) and isinstance(r.value.elts[1].value, str)}
+        assert early == {"no_strike", "no_expiry", "no_rv"}
 
     def test_earnings_flag_and_replay(self):
         out = WS.pick_for_accept(self.CONTRACTS, 100.0, 92.0, self.AS_OF, closes=self.CLOSES, closes_completed=self.DONE, earnings_date="2026-12-01")
@@ -471,16 +482,50 @@ class TestEndpoints:
     def test_chain_layer_uses_the_users_accept_price_and_the_ledger_earnings_date(self, tmp_path):
         svc = self._chain_svc(tmp_path)
         svc.update_settings({"wheel_accept": {"XOM": 92}})
-        c = svc.wheel_screen_chain("XOM")
-        # 还没取日线 ⇒ 算不出 RV ⇒ v2 规则选不了（页面提示先「取行情统计」），不是猜一个
-        assert c["ok"] is False and c["reason"] == "no_rv" and c["replay_needs_prices"] is True
-        assert c["accept_price_source"] == "user" and c["accept_price"] == 92.0
-        assert c["price_source"] == "cboe_close", "选不出合约时也要带报价来源（卡片靠它）"
-        svc.wheel_screen_prices(["XOM"])
+        # v0.45.847：还没取日线 ⇒ 取链自己先取这一只（不用先点「取行情统计」），第一次点就选得出
         c2 = svc.wheel_screen_chain("XOM")
+        assert c2["accept_price_source"] == "user" and c2["accept_price"] == 92.0
         assert c2["ok"] and c2["strike"] == 90.0 and c2["replay_needs_prices"] is False and c2["replay"]["ok"] is True
+        assert c2["prices_auto"] == {"fetched": True}
         assert c2["earnings_in_window"] is True                      # 账本财报 2026-11-20 落在 (11-04, 12-11] 内
         assert c2["iv_pct"] == 40.0 and c2["rv_pct"] and c2["iv_over_rv"]
+
+    def _counting_svc(self, tmp_path, fn):
+        calls = []
+        svc = self._chain_svc(tmp_path)
+        svc.wheel_prices_fn = lambda need: calls.append(list(need)) or fn(need)
+        return svc, calls
+
+    def test_auto_fetch_takes_only_this_ticker_once_and_keeps_the_pre_fetch_session(self, tmp_path):
+        closes = TestPickForAccept.CLOSES
+        svc, calls = self._counting_svc(tmp_path, lambda need: ({t: closes for t in need}, {t: {"n": len(closes), "reason": None} for t in need}))
+        assert svc.wheel_screen_chain("XOM")["ok"]
+        assert calls == [["XOM"]] and svc._wheel_cached_completed("XOM") == TestPickForAccept.DONE
+        c = svc.wheel_screen_chain("XOM")                             # 缓存已有 ⇒ 不再取，也不带 prices_auto
+        assert c["ok"] and calls == [["XOM"]] and "prices_auto" not in c
+        assert svc.wheel_screen("all")["stats_cached"] == ["XOM"], "自动取到的日线要进同一份缓存（表里三列统计靠它）"
+
+    def test_auto_fetch_rate_limited_stays_no_rv_and_says_why(self, tmp_path):
+        svc, calls = self._counting_svc(tmp_path, lambda need: ({t: {} for t in need},
+                                        {t: {"n": 0, "reason": "rate_limited", "retry_after_sec": 120} for t in need}))
+        c = svc.wheel_screen_chain("XOM")
+        assert c["ok"] is False and c["reason"] == "no_rv" and c["replay_needs_prices"] is True
+        assert c["prices_auto"] == {"fetched": False, "reason": "rate_limited", "retry_after_sec": 120}
+        assert c["price_source"] == "cboe_close", "选不出合约时也要带报价来源（卡片靠它）"
+        assert calls == [["XOM"]], "一次点击只试一次，不循环重试"
+
+    def test_auto_fetch_that_raises_is_reported_not_swallowed(self, tmp_path):
+        def boom(need):
+            raise RuntimeError("x")
+        svc, _calls = self._counting_svc(tmp_path, boom)
+        c = svc.wheel_screen_chain("XOM")
+        assert c["reason"] == "no_rv" and c["prices_auto"]["fetched"] is False
+        assert c["prices_auto"]["reason"] == "exception:RuntimeError"
+
+    def test_no_chain_spends_no_price_request(self, tmp_path):
+        svc, calls = self._counting_svc(tmp_path, lambda need: ({}, {}))
+        svc._live_fetch = lambda t: (lambda tk, as_of=None: (None, "stale_vintage"))
+        assert svc.wheel_screen_chain("XOM")["reason"] == "no_chain" and calls == []
 
     def test_completed_session_is_read_before_the_fetch_and_kept_with_the_cache(self, tmp_path):
         """v0.45.744：缓存里每份日线带着「取数那一刻已收盘的场次」——先记后取（取数跨过收盘时宁可少认一场，不把半根当收盘）。"""
@@ -500,7 +545,8 @@ class TestEndpoints:
     def test_chain_failure_is_reported_with_the_reason(self, tmp_path):
         svc = _svc_l(tmp_path)
         svc._live_fetch = lambda t: (lambda tk, as_of=None: (None, "stale_vintage"))
-        assert svc.wheel_screen_chain("XOM") == {"ok": False, "reason": "no_chain", "detail": "stale_vintage", "ticker": "XOM"}
+        assert svc.wheel_screen_chain("XOM") == {"ok": False, "reason": "no_chain", "reason_text": WS.REASONS["no_chain"],
+                                                 "detail": "stale_vintage", "ticker": "XOM"}
 
     def test_demo_mode_reads_nothing(self, tmp_path):
         svc = AlphaBotService(demo=True, state_dir=tmp_path)
@@ -548,6 +594,10 @@ class TestChainCardSource:
     def test_every_card_with_a_chain_names_its_source_exactly_once(self):
         cases = {
             "need_prices": {**self.BASE, "ok": False, "reason": "no_rv", "replay_needs_prices": True},
+            "auto_limited": {**self.BASE, "ok": False, "reason": "no_rv", "replay_needs_prices": True,
+                             "prices_auto": {"fetched": False, "reason": "rate_limited", "retry_after_sec": 120}},
+            "auto_failed": {**self.BASE, "ok": False, "reason": "no_rv", "replay_needs_prices": True,
+                            "prices_auto": {"fetched": False, "reason": "exception:RuntimeError", "retry_after_sec": None}},
             "closes_lag": {**self.BASE, "ok": False, "reason": "no_rv", "rv_detail": "closes_lag",
                            "rv_end": "2026-11-02", "rv_expected": "2026-11-03"},
             "no_pick": {**self.BASE, "ok": False, "reason": "no_candidate"},
@@ -557,8 +607,28 @@ class TestChainCardSource:
         texts = _card_texts(cases)
         assert {k: t.count("报价来源：Yahoo 备用源") for k, t in texts.items()} == dict.fromkeys(cases, 1), texts
         assert "先点「取行情统计」取日线。报价来源：" in texts["need_prices"], texts["need_prices"]
+        # v0.45.847：服务端自动取过但没取到 ⇒ 说原因，不再叫人去点按钮；没有 prices_auto 键（旧服务进程）⇒ 原句
+        assert "自动取日线没取到：被 Yahoo 限流，约 120 秒后再点。报价来源：" in texts["auto_limited"], texts["auto_limited"]
+        assert "自动取日线没取到：原因 exception:RuntimeError，稍后再点。报价来源：" in texts["auto_failed"], texts["auto_failed"]
+        assert "取行情统计" not in texts["auto_limited"] + texts["auto_failed"]
         assert "稍后重新「取行情统计」。报价来源：" in texts["closes_lag"] and "2026-11-02" in texts["closes_lag"]
         assert "（你给的）；报价来源：" in texts["no_pick"], texts["no_pick"]
+
+    def test_iv_below_rv_is_said_in_words_with_the_threshold_and_rv(self):
+        """v0.45.851：选不出合约时卡片写人话（服务端给的 `reason_text`），不再只甩原因码；没有这个键（旧服务）照旧。"""
+        iv = {**self.BASE, "ok": False, "reason": "iv_below_rv", "min_iv_rv": 1.0, "rv_pct": 106.15, "rv_end": "2026-12-01", "reason_per_contract": True,
+              "reason_text": "隐含波动率 ÷ 实际波动率低于门槛（期权不比实际波动贵）"}
+        texts = _card_texts({"iv": iv, "old": {k: v for k, v in iv.items() if k != "reason_text"},
+                             "other": {**self.BASE, "ok": False, "reason": "no_expiry", "reason_text": "没有落在期限窗口内的到期日",
+                                       "reason_per_contract": False},
+                             "chain": {"ok": False, "reason": "no_chain", "reason_text": "现取期权链失败", "detail": "stale_vintage"}})
+        assert "iv_below_rv" not in texts["iv"] and "undefined" not in "".join(texts.values())
+        assert "隐含波动率 ÷ 实际波动率低于门槛（期权不比实际波动贵）；门槛 1.00，30 日实际波动 106.2%（收盘截至 2026-12-01）；接货价 92.00（你给的）；报价来源：" in texts["iv"], texts["iv"]
+        assert "最高行权价、最晚到期那张的原因" in texts["iv"]
+        assert "取链 / 选合约：iv_below_rv" in texts["old"]
+        assert "没选出合约：没有落在期限窗口内的到期日；接货价" in texts["other"] and "门槛" not in texts["other"]
+        assert "那张的原因" not in texts["other"], "整只标的的原因不说成某一张的"
+        assert texts["chain"] == "现取期权链失败（stale_vintage）"
 
     def test_a_card_without_a_chain_claims_no_source(self):
         texts = _card_texts({"no_chain": {"ok": False, "reason": "no_chain", "detail": "stale_vintage"}})

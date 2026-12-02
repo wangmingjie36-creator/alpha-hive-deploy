@@ -584,6 +584,16 @@ class TestRouteAndPage:
         for key in ("cum_ratio", "recon_lo", "recon_hi", "hvn_x", "lvn_x", "value_area", "intervals"):
             assert f"vp.{key}" in help_js, key
 
+    def test_glossary_is_shown_next_to_the_cards(self):
+        """读数卡下面常显名词说明（不折叠）：POC / VAH / VAL / HVN / LVN 都要讲到，且写明「没检验过」。"""
+        page = (REPO / "alphabot/static/pages/price_profile.js").read_text(encoding="utf-8")
+        assert "summary, glossary(p, R), el" in page
+        body = page[page.index("function glossary("):]
+        body = body[:body.index("\n}\n")]
+        assert "li(`VAH（" in body and "li(`VAL（" in body            # 各自单独一条，不夹在「价值区」那句里
+        for word in ("POC", "VAH", "VAL", "Value Area High", "Value Area Low", "HVN", "LVN", "没检验过"):
+            assert word in body, word
+
     def test_page_is_wired_and_has_no_inline_style_or_timers(self):
         page = (REPO / "alphabot/static/pages/price_profile.js").read_text(encoding="utf-8")
         ticker = (REPO / "alphabot/static/pages/ticker.js").read_text(encoding="utf-8")

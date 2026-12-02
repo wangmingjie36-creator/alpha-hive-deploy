@@ -125,6 +125,61 @@ def test_self_check_goes_red_when_proxy_still_resolves(tmp_path):
     assert "[ERROR]" in stdout and "并非直连" in stdout, stdout
 
 
+def _failure_lines(stdout):
+    retries = [ln for ln in stdout.splitlines() if "探活失败（第" in ln]
+    final = [ln for ln in stdout.splitlines() if "次全部失败" in ln]
+    assert len(retries) == 3 and len(final) == 1, stdout
+    return retries + final
+
+
+def test_probe_failure_logs_port_reason():
+    """v0.45.848：端口拒连 ⇒ 每次重探与最后一行都写明是哪一层、什么异常。"""
+    _, stdout = _run("http://127.0.0.1:9")
+    for ln in _failure_lines(stdout):
+        assert "端口连不上（ConnectionRefusedError" in ln, ln
+
+
+def test_probe_failure_logs_tunnel_reason():
+    """端口开着但转发坏了（连上就断）⇒ 原因必须是隧道那层，不能和端口拒连混成一句。"""
+    import socket
+    import threading
+    srv = socket.socket()
+    srv.bind(("127.0.0.1", 0))
+    srv.listen(16)
+
+    def serve():
+        while True:
+            try:
+                conn, _ = srv.accept()
+            except OSError:
+                return
+            conn.close()
+
+    threading.Thread(target=serve, daemon=True).start()
+    try:
+        _, stdout = _run(f"http://127.0.0.1:{srv.getsockname()[1]}")
+    finally:
+        srv.close()
+    for ln in _failure_lines(stdout):
+        assert "HTTPS 隧道不可用（" in ln and "端口连不上" not in ln, ln
+
+
+def test_probe_interpreter_crash_keeps_last_line(tmp_path):
+    """探活解释器自己崩（多行 stderr）⇒ 判失败，日志只留最后一行，不把 traceback 摊进日志。"""
+    fake = tmp_path / "fakepy"
+    fake.write_text(
+        "#!/bin/bash\n"
+        'if [ "$1" = "-c" ] && [[ "$2" == *socket.socket* ]]; then '
+        'printf "Traceback\\n  File x\\nBoomError: bad\\n" >&2; exit 1; fi\n'
+        f'exec "{sys.executable}" "$@"\n'
+    )
+    fake.chmod(0o755)
+    _, stdout = _run("http://127.0.0.1:9", {"PYTHON3": str(fake)})
+    for ln in _failure_lines(stdout):
+        assert "BoomError: bad" in ln, ln
+    assert "Traceback" not in stdout
+
+
 @pytest.mark.skipif(sys.platform != "darwin", reason="系统代理回落只存在于 macOS 的 _scproxy")
 def test_bare_unset_is_not_direct_when_system_proxy_on():
     """负对照：只 unset、不设 no_proxy 时，本机若开着系统代理，Python 仍会走它 ——

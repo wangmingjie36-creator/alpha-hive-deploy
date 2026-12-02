@@ -94,8 +94,13 @@ class TestOverview:
         st = _state()
         st["meta"]["last_open_run"] = {"date": "2026-12-03", "outcome": "ran", "quote_times": {"AAA": "2026-12-03T15:14:00"},
                                        "skipped": [{"ticker": "DDD", "leg": "put", "reason": "quote_not_intraday"}],
+                                       "close_unjudged": [{"ticker": "AAA", "cycle": c, "strike": 90.0, "expiry": "2027-01-15",
+                                                           "reason": "no_ask"} for c in ("AAA-2026-11-04", "AAA-已平掉")],
                                        "chain_errors": {"FFF": "timeout"}}
         v = WH.build_overview(st)
+        assert [x["cycle"] for x in v["close_unjudged"]] == ["AAA-2026-11-04"]          # 之后手动平掉的不再提示「没有平」
+        assert v["close_unjudged"][0]["reason_zh"] == W.SKIP_REASONS["no_ask"]
+        assert "d.close_unjudged" in (REPO / "alphabot/static/pages/wheel.js").read_text(encoding="utf-8")
         assert [s["ticker"] for s in v["skipped"]] == ["DDD", "CCC"]
         assert v["skipped"][0]["reason_zh"] == W.SKIP_REASONS["quote_not_intraday"]
         assert v["chain_errors"] == {"FFF": "timeout", "EEE": "unavailable"}
@@ -103,6 +108,7 @@ class TestOverview:
         st["meta"]["last_open_run"]["date"] = "2026-12-01"                     # 比收盘账本旧 ⇒ 不拿来顶
         v = WH.build_overview(st)
         assert [s["ticker"] for s in v["skipped"]] == ["CCC"] and v["chain_errors"] == {"EEE": "unavailable"}
+        assert v["close_unjudged"] == []
         assert set(WH.OPEN_OUTCOME_ZH) == set(W.OPEN_OUTCOMES)
 
     def test_events_newest_first_with_a_word_for_each(self):
@@ -111,7 +117,30 @@ class TestOverview:
         assert dates == sorted(dates, reverse=True)
         assert all(e["event_zh"] != e["event"] for e in v["events"])
         assert set(WH.EVENT_ZH) == {"put_sold", "put_expired", "put_assigned", "call_sold", "call_expired", "call_called_away",
-                                    "put_closed_manual"}
+                                    "put_closed_manual", "put_closed_auto"}
+
+
+class TestCyclePnl:
+    """事件流「一圈盈亏」：每种结束一圈的事件都要有数（此前只认被叫走，买回 / 作废一直是「—」）。"""
+
+    @pytest.mark.parametrize("e, want", [
+        ({"event": "call_called_away", "cycle_pnl_usd": 321.0}, 321.0),
+        ({"event": "put_closed_manual", "realized_usd": 531.0}, 531.0),
+        ({"event": "put_closed_auto", "realized_usd": 525.0}, 525.0),
+        ({"event": "put_expired", "premium": 1.57, "contracts": 2}, 314.0),
+        ({"event": "put_sold", "premium": 5.75, "contracts": 1}, None),
+        ({"event": "put_assigned", "premium": 5.75, "contracts": 1}, None),
+        ({"event": "call_sold", "premium": 2.0, "contracts": 1}, None),
+        ({"event": "call_expired", "premium": 2.0, "contracts": 1}, None)])
+    def test_each_event_kind(self, e, want):
+        assert WH.cycle_pnl(e) == (pytest.approx(want) if want is not None else None)
+
+    def test_overview_carries_it_and_the_page_reads_it(self):
+        st = _state()
+        st["events"].append({"date": "2026-12-02", "ticker": "ZZZ", "event": "put_closed_manual", "realized_usd": 531.0})
+        ev = {e["ticker"]: e for e in WH.build_overview(st)["events"] if e["event"] == "put_closed_manual"}
+        assert ev["ZZZ"]["pnl_usd"] == 531.0
+        assert "r.pnl_usd" in (REPO / "alphabot/static/pages/wheel.js").read_text(encoding="utf-8")
 
 
 class TestBenchmarks:

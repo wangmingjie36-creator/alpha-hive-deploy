@@ -37,7 +37,7 @@ def pinned_config(monkeypatch):
     cfg = dict(W.CONFIG)
     cfg.update(universe=["AAA"], accept_price={"AAA": None}, placeholder_otm_pct=10.0, starting_capital=100_000.0,
                total_cap_pct=10.0, max_spread_pct=0.15, min_oi=100,
-               put_dte_range=(55, 90), call_dte_range=(25, 50), call_min_rise_pct=5.0, rv_window=30, min_iv_rv=1.0)
+               put_dte_range=(55, 90), call_dte_range=(25, 50), call_min_rise_pct=5.0, rv_window=30, min_iv_rv=1.0, put_close_profit_pct=90.0)
     # total_cap 10%：10 万 × 10% = 1 万 ⇒ 90 的 put 恰好一张（生命周期测试的手算数字按一张写；张数规则在 TestCaps）
     monkeypatch.setattr(W, "CONFIG", cfg)
     return cfg
@@ -830,7 +830,7 @@ class TestIntradayOpen:
         assert [e["event"] for e in r["events"]] == ["put_sold"]
         e = r["events"][0]
         assert e["premium"] == 2.0 and e["phase"] == "open" and e["quote_time"] == f"{D_LIVE}T15:14:00"
-        assert e["rule_version"] == W._VERSION == "0.45.810"
+        assert e["rule_version"] == W._VERSION == "0.45.850"
         st = _state()
         assert st["equity"] == [] and st["meta"]["cash"] == 100_200.0
         rec = st["meta"]["last_open_run"]
@@ -896,6 +896,110 @@ class TestIntradayOpen:
     def test_unknown_phase_is_rejected(self):
         with pytest.raises(ValueError):
             W.run_for_date(D_LIVE, phase="close")
+
+
+class TestAutoClose:
+    """v5（v0.45.850）：盘中、开新仓之前，未到期 put 的 ask ≤ 权利金 × 10% ⇒ 按 ask 买回；判不了的看得见、绝不平。"""
+
+    SYM = "AAA270205P00090000"
+    D2 = "2026-12-02"
+
+    def _open_then(self, quote, *, spot=100.0, phase="open", expect_open=True, **kw):
+        if expect_open:
+            r = W.run_for_date(D_LIVE, contracts_fn=contracts_for({D_LIVE: {"AAA": live(100.0, LIVE_PUTS)}}),
+                               closes_fn=closes_for({}), phase="open")
+            assert [e["event"] for e in r["events"]] == ["put_sold"]
+        cs = ([dict(put(90, 1.0, exp="2027-02-05", sym=self.SYM), **quote)] if quote is not None else [])
+        cs += [put(85, 1.5, exp="2027-02-05", sym="AAA270205P00085000")]           # 够格新开的另一档
+        table = {self.D2: {"AAA": live(spot, cs, day=self.D2, **kw)}}
+        return W.run_for_date(self.D2, contracts_fn=contracts_for(table), closes_fn=closes_for({}), phase=phase)
+
+    def test_exactly_at_the_limit_closes_at_the_ask_and_does_not_reopen(self):
+        r = self._open_then({"bid": 0.15, "ask": 0.2})                              # 2.0 × 10% = 0.2
+        e, = r["events"]
+        assert e["event"] == "put_closed_auto" and e["close_price"] == 0.2 and e["realized_usd"] == 180.0
+        assert e["rule_version"] == W._VERSION and e["open_rule_version"] == W._VERSION
+        assert e["quote_time"] == f"{self.D2}T15:14:00" and e["cycle"] == f"AAA-{D_LIVE}"
+        st = _state()
+        assert st["lots"] == [] and st["meta"]["cash"] == pytest.approx(100_200.0 - 20.0)
+        assert [x["reason"] for x in r["skipped"]] == ["closed_today"]
+        k = W.kpis()
+        assert k["premium_collected_usd"] == 200.0 and k["buyback_cost_usd"] == 20.0
+        assert k["n_put_closed_auto"] == 1 and k["cycles_closed"] == 1 and k["n_put_closed_manual"] == 0
+
+    def test_one_cent_above_the_limit_is_held_and_not_reported(self):
+        r = self._open_then({"bid": 0.15, "ask": 0.21})
+        assert "put_closed_auto" not in [e["event"] for e in r["events"]] and r["close_unjudged"] == []
+        assert f"AAA-{D_LIVE}" in {l["cycle"] for l in _state()["lots"]}
+
+    def test_limit_has_no_float_hole(self):
+        for prem in (4.7, 5.75, 7.4, 1.57, 0.3):
+            assert W.close_limit(prem) == pytest.approx(prem / 10, abs=1e-9)
+        assert 0.47 <= W.close_limit(4.7) + 1e-9
+
+    def test_zero_bid_still_closes(self):
+        """快归零的 put 的典型报价：bid 0 / ask 0.03。盯市判据 mark_of 不认它，这里必须认。"""
+        assert W.mark_of({"bid": 0.0, "ask": 0.03}) is None
+        assert self._open_then({"bid": 0.0, "ask": 0.03, "oi": 0})["events"][0]["close_price"] == 0.03
+
+    @pytest.mark.parametrize("quote, spot, why", [
+        ({"bid": 0.0, "ask": None}, 100.0, "no_ask"), ({"bid": 0.0, "ask": 0.0}, 100.0, "no_ask"),
+        ({"bid": 0.3, "ask": 0.1}, 100.0, "bad_quote"), ({"bid": 0.0, "ask": 0.1}, 80.0, "ask_below_intrinsic"),
+        ({"bid": 0.0, "ask": 0.1}, None, "no_price"), (None, 100.0, "contract_missing")])
+    def test_untrustworthy_quotes_never_close_and_say_why(self, quote, spot, why):
+        r = self._open_then(quote, spot=spot)
+        assert "put_closed_auto" not in [e["event"] for e in r["events"]]
+        u, = r["close_unjudged"]
+        assert u["reason"] == why and u["reason"] in W.SKIP_REASONS
+        assert _state()["meta"]["last_open_run"]["close_unjudged"] == [u]           # 页面从这里读
+
+    def test_ask_exactly_at_intrinsic_is_not_a_bad_quote(self):
+        """行权价 − 现价的浮点尾巴不许把恰好等于内在价值的卖价判成坏报价。"""
+        assert 160 - 159.7 > 0.3
+        assert W.put_buyback_ask({"bid": 0.2, "ask": 0.3}, 160.0, 159.7) == (0.3, None)
+        assert W.put_buyback_ask({"bid": 0.2, "ask": 0.29}, 160.0, 159.7) == (None, "ask_below_intrinsic")
+
+    def test_quote_that_is_not_todays_intraday_never_closes(self):
+        r = self._open_then({"bid": 0.0, "ask": 0.01}, vintage="2026-11-24")
+        assert r["events"] == [] and r["close_unjudged"][0]["reason"] == "quote_not_intraday"
+
+    def test_mark_phase_never_closes(self):
+        assert self._open_then({"bid": 0.0, "ask": 0.01}, phase="mark")["events"] == []
+
+    def test_same_day_rerun_is_byte_identical(self):
+        self._open_then({"bid": 0.0, "ask": 0.03})
+        p = W._paths()
+        before = {k: p[k].read_bytes() for k in ("lots", "events")}
+        cash = _state()["meta"]["cash"]
+        r = self._open_then({"bid": 0.0, "ask": 0.03}, expect_open=False)
+        assert r["events"] == [] and [x["reason"] for x in r["skipped"]] == ["closed_today"]
+        assert {k: p[k].read_bytes() for k in before} == before and _state()["meta"]["cash"] == cash
+
+    def test_next_day_may_open_again(self):
+        self._open_then({"bid": 0.0, "ask": 0.03})
+        d3 = "2026-12-03"
+        ch = live(100.0, [put(90, 2.0, exp="2027-02-05", sym=self.SYM)], day=d3)
+        r = W.run_for_date(d3, contracts_fn=contracts_for({d3: {"AAA": ch}}), closes_fn=closes_for({}), phase="open")
+        assert [e["event"] for e in r["events"]] == ["put_sold"]
+
+    def test_expired_leg_waiting_for_settlement_is_left_alone(self):
+        self._open_then({"bid": 1.0, "ask": 1.1})
+        late = "2027-02-08"
+        ch = live(100.0, [put(90, 0.0, ask=0.01, exp="2027-02-05", sym=self.SYM)], day=late)
+        r = W.run_for_date(late, contracts_fn=contracts_for({late: {"AAA": ch}}), closes_fn=closes_for({}), phase="open")
+        assert r["deferred"] and "put_closed_auto" not in [e["event"] for e in r["events"]]
+
+    @pytest.mark.parametrize("held_ok", [True, False])
+    def test_a_held_ticker_off_the_list_does_not_mask_the_listed_one_being_down(self, held_ok, monkeypatch):
+        """AAA 退出名单、BBB 是名单：AAA 的链取得到，BBB 断了 ⇒ 仍算「名单整批取不到」（P2 的来源）。"""
+        self._open_then({"bid": 1.0, "ask": 1.1})
+        W.reset_stats()
+        monkeypatch.setitem(W.CONFIG, "universe", ["BBB"])
+        d3 = "2026-12-03"
+        ch = live(100.0, [put(90, 1.0, exp="2027-02-05", sym=self.SYM)], day=d3) if held_ok else None
+        W.run_for_date(d3, contracts_fn=contracts_for({d3: {"AAA": ch}}), closes_fn=closes_for({}), phase="open")
+        s = W.stats()
+        assert s["chain_total"] == 1 and s["all_chains_missing"] is True
 
 
 class TestOpenEntry:

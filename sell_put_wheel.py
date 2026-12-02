@@ -3,6 +3,7 @@
 做什么（每个循环一个状态机；v3.1 / v0.45.747 起一只标的可同时有多个循环——额度内允许加仓，每天每只最多新开一笔）：
 
     无仓 ──卖 put──▶ put ──到期价外──▶ 无仓（权利金落袋）
+                      ├─盘中买回价 ≤ 权利金 × 10% ──▶ 自动买回、无仓（v5 / v0.45.850，用户 2026-12-02 定；被行权的不止损，规则里仍没有止损）
                       └─到期价内（收盘 < 行权价）──▶ 接货：持股 ──卖 covered call──▶ 持股 + call
                                                         ▲                              ├─到期未被叫走 ─┘（再卖下一张）
                                                         └──────────────────────────────┴─到期被叫走 ──▶ 无仓（一圈结束）
@@ -62,19 +63,22 @@ CONFIG: Dict[str, Any] = {
     # v2：综合分 = 年化权利金 × (IV ÷ RV)。同一只里用它在「窗口内到期日 × 不高于接货价的合格行权价」中选那一张；
     # 担保额度不够都开时，也按它从高到低先开（用户 2026-11-06「年化也要考虑进去，要综合评价」；乘法不另设权重，公式本身是主观设定）
     "rank_by": "annual_yield_x_iv_rv",
+    # v5（用户 2026-12-02 定「没有价值的自动平仓」「赚到权利金 90%」）：盘中那一轮、开新仓之前，未到期 put 的买回价（ask）
+    # ≤ 开仓权利金 × (1 − put_close_profit_pct%) ⇒ 按 ask 买回，那一圈结束。只管 put，不管 covered call；没有止损
+    "put_close_profit_pct": 90.0,
 }
 
 def public_rules() -> dict:
     """页面 / 帮助页用的规则常量（取 CONFIG 当下的值，前端不另抄）。元组转列表以便 JSON。"""
     keys = ("universe", "accept_price", "placeholder_otm_pct", "starting_capital", "total_cap_pct", "sizing",
             "put_dte_range", "call_dte_range", "call_min_rise_pct", "max_spread_pct", "min_oi", "rv_window", "min_iv_rv",
-            "rank_by")
+            "rank_by", "put_close_profit_pct")
     return {k: (list(CONFIG[k]) if isinstance(CONFIG[k], tuple) else (dict(CONFIG[k]) if isinstance(CONFIG[k], dict)
                                                                       else CONFIG[k])) for k in keys}
 
 
 #: 口径世代（手写常量，只在账本口径变时改）
-_VERSION = "0.45.810"          # v4：开仓挪到盘中美东 15:30、按那一刻的报价成交；v3.2：新开仓只剩 NVDA；0.45.747 = v3.1：允许加仓（一只多个循环）；0.45.746 = v3：总额度按综合分装满、covered call 涨 5% 才卖且按综合分选；0.45.742 = v2；0.45.720 = v1
+_VERSION = "0.45.850"          # v5：put 赚到权利金 90% 自动买回；0.45.810 = v4：开仓挪到盘中美东 15:30、按那一刻的报价成交；v3.2：新开仓只剩 NVDA；0.45.747 = v3.1：允许加仓（一只多个循环）；0.45.746 = v3：总额度按综合分装满、covered call 涨 5% 才卖且按综合分选；0.45.742 = v2；0.45.720 = v1
 CONTRACT = 100
 
 
@@ -155,6 +159,10 @@ SKIP_REASONS = {
     "no_call_strike": "没有不低于成本底线、也不低于现价的 call",
     "no_close": "取不到最近一个已收盘场次的收盘价（判不了涨没涨）",
     "not_risen": "收盘较接货价还没涨够，不卖 call",
+    "closed_today": "今天刚自动买回过这只的 put，当天不再开新的",
+    "contract_missing": "报价文件里没有这张合约",
+    "no_ask": "这张合约没有卖价（ask 缺失或为 0），没法按 ask 买回",
+    "ask_below_intrinsic": "卖价低于内在价值，报价不可信",
     "settle_deferred": "上一腿到期了、还没拿到结算那一场的收盘",
     "quote_not_intraday": "报价不是今天盘中的（休市 / 提前收盘 / CBOE 文件还停在上一场）——盘中开仓只认此刻的报价",
 }
@@ -358,6 +366,28 @@ def mark_of(c: Optional[dict]) -> Optional[float]:
     return (bid + ask) / 2.0
 
 
+def close_limit(premium: float) -> float:
+    """自动买回的门槛价（v5）：买回价不高于它 = 赚到了开仓权利金的 put_close_profit_pct%。"""
+    return round(premium * (100.0 - CONFIG["put_close_profit_pct"]) / 100.0, 6)
+
+
+def put_buyback_ask(c: Optional[dict], strike: float, spot: Optional[float]) -> Tuple[Optional[float], Optional[str]]:
+    """能拿来买回的 ask，或 (None, 原因码)。**不复用 `_liquid` / `mark_of`**：快归零的 put 的典型报价是 bid 0 / ask 0.03，
+    那两个判据要求 bid > 0、点差 ≤ 15%，会让规则恰好在该触发时永远不触发。只防三种坏报价：缺 ask、倒挂、低于内在价值。"""
+    if not isinstance(c, dict):
+        return None, "contract_missing"
+    ask, bid = _pos(c.get("ask")), _num(c.get("bid"))
+    if ask is None:
+        return None, "no_ask"
+    if bid is not None and ask < bid:
+        return None, "bad_quote"
+    if spot is None:
+        return None, "no_price"
+    if ask < strike - spot - 1e-6:         # 容差：160 − 159.7 = 0.30000000000001137，恰好等于内在价值的卖价不算坏报价
+        return None, "ask_below_intrinsic"
+    return ask, None
+
+
 def fill_quote(c: dict, n: int) -> Dict:
     """开仓时的报价快照（v0.45.809，用户 11-23 定「成交价记 bid、同时记 mid」）：成交仍按 bid，
     另记 ask / mid 与「若按 mid 成交会多收」的金额——只测量、不进任何决定（选合约 / 额度 / 结算都不读它）。"""
@@ -511,7 +541,7 @@ def _resolve_close(raw, session: str) -> Dict:
 # 规则 v4：开仓（卖 put / 卖 covered call）挪到盘中美东 OPEN_AT_ET，按那一刻 CBOE 报价（延迟约 15 分钟）的 bid 成交——
 # 决定与成交用同一份报价；此前是收盘后扫描按收盘报价「成交」，那个价收盘后已经成交不了。
 # 到期结算与每日盯市仍在收盘后的扫描里（phase="mark"），净值曲线仍是收盘口径。
-#   phase="open"：结算 + 开仓，不写净值行；把这一轮的结局记进 meta.last_open_run（另一个进程，计数带不进扫描）
+#   phase="open"：结算 + 自动买回（v5）+ 开仓，不写净值行；把这一轮的结局记进 meta.last_open_run（另一个进程，计数带不进扫描）
 #   phase="mark"：结算 + 盯市 + 净值行；不开仓；核对当天盘中那一轮跑了没有（没跑 ⇒ 计数 open_missing ⇒ P2）
 #   phase="full"：老流程（结算 + 开仓 + 盯市一次做完），只留给测试与补跑历史日
 PHASES = ("full", "open", "mark")
@@ -539,7 +569,7 @@ def run_for_date(as_of: str,
                  closes_fn: Optional[Callable[..., Any]] = None,
                  rv_fn: Optional[Callable[[str, str], Tuple[Optional[float], Optional[str]]]] = None,
                  phase: str = "full") -> Dict:
-    """(a) 到期结算 → (b) 卖 call / 卖 put → (c) 盯市与净值。同日重跑幂等。`phase` 见上面 PHASES 的说明。
+    """(a) 到期结算 → (a') 赚到权利金 90% 的 put 自动买回 → (b) 卖 call / 卖 put → (c) 盯市与净值。同日重跑幂等。`phase` 见上面 PHASES 的说明。
 
     整轮持账本目录锁：读 meta / 持仓 → 改 → 写回是一次读-改-写，手动补跑与定时扫描撞上时后写者会用旧快照覆盖先写者。
     `contracts_fn(ticker, as_of)` → (`fetch_cboe_raw_contracts` 形状 | None, 原因)；`closes_fn(ticker, settle_date, as_of=...)`
@@ -668,6 +698,47 @@ def _run_for_date(as_of: str, contracts_fn, closes_fn, rv_fn, phase: str = "full
         if lot.get("state") == "closed":
             lots.pop(key, None)
 
+    # ── (a') 自动买回（v5，v0.45.850）：在开新仓之前，释放的担保额度当天其他标的可用 ──
+    # 判不了的（链没取到 / 不是盘中报价 / 报价坏）进 close_unjudged——不沿用旧 mark、不问别的源；「没到门槛」是常态，不记
+    close_unjudged: List[Dict] = []
+    close_tks = set()
+    for key, lot in (list(lots.items()) if phase != "mark" else ()):
+        tk, leg = lot["ticker"], lot.get("put")
+        if not leg or (_dte(as_of, leg["expiry"]) or 0) < 0:      # 已过到期日的等结算，不买回
+            continue
+        close_tks.add(tk)
+        ch = chain(tk)
+        ask = spot = None
+        if not ch:
+            row = {"reason": "no_chain", "detail": why_no_chain.get(tk)}
+        elif phase == "open" and not intraday_ok(ch, as_of):
+            row = {"reason": "quote_not_intraday",
+                   "detail": f"session_live={ch.get('session_live')} vintage={ch.get('vintage_date')}"}
+        else:
+            spot = _pos(ch.get("underlying_price"))
+            c = next((x for x in ch["contracts"] if x.get("symbol") == leg["symbol"]), None)
+            ask, why = put_buyback_ask(c, leg["strike"], spot)
+            row = {"reason": why}
+        if ask is None:
+            close_unjudged.append({"ticker": tk, "cycle": lot["cycle"], "strike": leg["strike"], "expiry": leg["expiry"], **row})
+            continue
+        limit = close_limit(leg["premium"])
+        if ask > limit + 1e-9:
+            continue
+        n = int(lot["contracts"])
+        cash -= ask * CONTRACT * n
+        lots.pop(key)
+        events.append({"date": as_of, "ticker": tk, "event": "put_closed_auto", "strike": leg["strike"],
+                       "expiry": leg["expiry"], "symbol": leg["symbol"], "premium": leg["premium"], "close_price": ask,
+                       "close_bid": _num(c.get("bid")), "close_limit": limit, "spot": spot, "contracts": n,
+                       "cycle": lot["cycle"], "realized_usd": round((leg["premium"] - ask) * CONTRACT * n, 2),
+                       "dte": _dte(as_of, leg["expiry"]), "quote_time": ch.get("payload_last_trade_time"), "phase": phase,
+                       # 两个版本分开记：触发平仓的规则 / 当初开这张的规则（缺 = v1）
+                       "rule_version": _VERSION, "open_rule_version": leg.get("rule_version")})
+    # 当天买回过的标的不再开：从**落盘的事件**判（平掉的那笔已不在持仓里，同日重跑只看持仓会漏掉）
+    closed_today = {e["ticker"] for e in (events + ledger_io.load_jsonl(p["events"]) if phase != "mark" else ())
+                    if e["event"] == "put_closed_auto" and e["date"] == as_of}
+
     # ── (b) 卖 call（有股票、没有未到期 call）──（v0.45.810：收盘后的 mark 阶段不开仓）
     for key, lot in (lots.items() if phase != "mark" else ()):
         tk = lot["ticker"]
@@ -726,6 +797,9 @@ def _run_for_date(as_of: str, contracts_fn, closes_fn, rv_fn, phase: str = "full
         # v3.1：已有未到期 put / 持股不再挡（允许加仓）；但同一只**一天最多新开一笔**（同日重跑幂等、循环号 = 标的-日期不撞），
         # 结算延期的标的当天也不加（那一只的收盘还没拿到）
         if any(l["ticker"] == tk and l.get("opened_on") == as_of for l in lots.values()):
+            continue
+        if tk in closed_today:
+            skipped.append({"ticker": tk, "leg": "put", "reason": "closed_today"})
             continue
         if any(x["ticker"] == tk for x in deferred):
             skipped.append({"ticker": tk, "leg": "put", "reason": "settle_deferred"})
@@ -787,7 +861,10 @@ def _run_for_date(as_of: str, contracts_fn, closes_fn, rv_fn, phase: str = "full
                        "phase": phase})
 
     if phase == "open":
-        return _finish_open(as_of, p, meta, cash, lots, events, skipped, deferred, chains, why_no_chain)
+        # 只为判买回而取的链不进「整批取不到」的计数：名单外持仓取得到会掩盖名单那只断了（反过来也会误报）
+        close_only = close_tks - set(CONFIG["universe"]) - {l["ticker"] for l in lots.values() if l.get("shares")}
+        return _finish_open(as_of, p, meta, cash, lots, events, skipped, deferred, chains, why_no_chain,
+                            close_unjudged, close_only)
 
     # ── (c) 盯市与净值 ──
     if phase == "mark":
@@ -832,24 +909,26 @@ def _write_events(p: Dict[str, Path], events: List[Dict]) -> None:
             seen.add((e["date"], e["ticker"], e["event"], e.get("cycle")))
 
 
-def _finish_open(as_of, p, meta, cash, lots, events, skipped, deferred, chains, why_no_chain) -> Dict:
+def _finish_open(as_of, p, meta, cash, lots, events, skipped, deferred, chains, why_no_chain, close_unjudged,
+                 close_only) -> Dict:
     """盘中那一轮的收尾：事件 → 持仓 → meta（含 last_open_run）。不写净值行（净值曲线是收盘口径，由 mark 阶段写）。
     这一轮在另一个进程里跑，计数进不了当晚扫描的 scan_timing ⇒ 把本进程的计数快照存进 last_open_run，mark 阶段再转进计数。"""
-    n_missing = sum(1 for v in chains.values() if v is None)
-    _note(chain_total=len(chains), chain_missing=n_missing)
+    counted = {tk: v for tk, v in chains.items() if tk not in close_only}
+    _note(chain_total=len(counted), chain_missing=sum(1 for v in counted.values() if v is None))
     for tk, why in why_no_chain.items():
         if chains.get(tk) is None:
             _note_item("chain_missing", f"{tk}: {why}")
     _write_events(p, events)
     meta.update(cash=round(cash, 2), version=_VERSION, config_snapshot=_config_snapshot(),
                 last_open_run={"date": as_of, "outcome": "ran", "skipped": skipped, "deferred": deferred,
+                               "close_unjudged": close_unjudged,
                                "chain_errors": {tk: w for tk, w in why_no_chain.items() if chains.get(tk) is None},
                                "quote_times": {tk: (c or {}).get("payload_last_trade_time") for tk, c in chains.items()},
                                "stats": stats()})
     ledger_io.write_jsonl(p["lots"], [_scrub(l) for l in lots.values()])
     ledger_io.write_json(p["meta"], _scrub(meta))
     return {"as_of": as_of, "phase": "open", "cash": round(cash, 2), "events": events, "skipped": skipped,
-            "deferred": deferred, "n_lots": len(lots)}
+            "deferred": deferred, "close_unjudged": close_unjudged, "n_lots": len(lots)}
 
 
 def _check_open_ran(as_of: str, meta: Dict) -> None:
@@ -889,7 +968,7 @@ def record_open_outcome(as_of: str, outcome: str, detail: Optional[str]) -> None
 
 
 # ═══════════════════════════ 用户手动干预（v0.45.807） ═══════════════════════════
-# 规则里没有止损止盈、也没有人工开平仓——这两个入口只在**用户明确指示**时用，每一笔都落盘标明是人工的：
+# 规则里没有人工开平仓（v5 起有「赚到权利金 90% 自动买回」，那是规则，事件名 `put_closed_auto`，与这里无关）——这两个入口只在**用户明确指示**时用，每一笔都落盘标明是人工的：
 # 平仓记 `put_closed_manual`；新开的 put 照记 `put_sold`（页面 / KPI 照常认），但 `rule_version = "manual"`，
 # 比较规则表现时按它排除。成交价由调用方给、连同来源与价格所属日期一起记（不在这里取数、不猜）。
 # ⚠️ 手动开仓**不判 60% 总额度**（用户指示可越过，越过多少照实记进 `cap_check`），但现金担保仍要够——
@@ -1098,14 +1177,18 @@ def kpis(state: Optional[Dict] = None) -> Dict:
     return {"available": True, "n_put_sold": len(by("put_sold")), "n_put_expired": len(by("put_expired")),
             "n_assigned": len(by("put_assigned")), "n_call_sold": len(by("call_sold")),
             "n_called_away": len(by("call_called_away")), "premium_collected_usd": round(prem, 2),
-            "n_put_closed_manual": len(by("put_closed_manual")),
+            # 买回 put 花掉的钱：累计权利金是毛收入，不减它就会把已经付出去的那部分也当成赚到的
+            "buyback_cost_usd": round(sum((_num(e.get("close_price")) or 0.0) * CONTRACT * int(e.get("contracts") or 1)
+                                          for e in by("put_closed_manual") + by("put_closed_auto")), 2),
+            "n_put_closed_manual": len(by("put_closed_manual")), "n_put_closed_auto": len(by("put_closed_auto")),
             # v0.45.809：按 bid 成交比按 mid 少收的合计（只数记了 fill 的开仓；之前的与手动开仓没有这项）
             "mid_gap_usd": round(sum((e.get("fill") or {}).get("mid_gap_usd") or 0.0 for e in ev
                                      if e["event"] in ("put_sold", "call_sold")), 2),
             "n_with_mid": sum(1 for e in ev if e["event"] in ("put_sold", "call_sold")
                               and (e.get("fill") or {}).get("mid_gap_usd") is not None),
             "n_put_sold_manual": sum(1 for e in by("put_sold") if e.get("rule_version") == MANUAL_RULE),
-            "cycles_closed": len(by("call_called_away")) + len(by("put_expired")) + len(by("put_closed_manual")),
+            "cycles_closed": len(by("call_called_away")) + len(by("put_expired")) + len(by("put_closed_manual"))
+                             + len(by("put_closed_auto")),
             "nav": nav, "starting_capital": start,
             "return_pct": round((nav / start - 1) * 100, 3) if (nav is not None and start) else None,
             "last_run_date": (st.get("meta") or {}).get("last_run_date")}
@@ -1118,8 +1201,8 @@ def render_markdown(state: Optional[Dict] = None) -> str:
     k = kpis(st)
     L = [f"## 接货型卖 put 账本（只记录，非检验；规则见 experiments/sell_put_wheel_prereg.md）", "",
          f"- 最近运行：{k['last_run_date']} · NAV {k['nav']} · 起始 {k['starting_capital']} · 收益 {k['return_pct']}%",
-         f"- 卖 put {k['n_put_sold']} 次 · 作废 {k['n_put_expired']} · 被行权接货 {k['n_assigned']} · 卖 call {k['n_call_sold']} · "
-         f"被叫走 {k['n_called_away']} · 累计权利金 ${k['premium_collected_usd']}", ""]
+         f"- 卖 put {k['n_put_sold']} 次 · 作废 {k['n_put_expired']} · 自动买回 {k['n_put_closed_auto']} · 被行权接货 {k['n_assigned']} · 卖 call {k['n_call_sold']} · "
+         f"被叫走 {k['n_called_away']} · 累计权利金 ${k['premium_collected_usd']}（买回花掉 ${k['buyback_cost_usd']}）", ""]
     for l in st["lots"]:
         leg = l.get("put") or l.get("call") or {}
         L.append(f"- {l['ticker']}：{l['state']} · {leg.get('symbol', '—')} · 到期 {leg.get('expiry', '—')} · "
