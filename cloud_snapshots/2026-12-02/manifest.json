@@ -1,0 +1,35 @@
+{
+ "schema_version": 1,
+ "date": "2026-12-02",
+ "generated_at_utc": "2026-12-02T21:11:29.618254+00:00",
+ "elapsed_sec": 10.1,
+ "tickers_requested": 30,
+ "tickers_ok": 1,
+ "ok": [
+  "AMZN"
+ ],
+ "failed": {
+  "ABBV": "StaleVintageError: CBOE ABBV 数据陈旧：last_trade=2026-11-23，应为 2026-12-02",
+  "AMC": "StaleVintageError: CBOE AMC 数据陈旧：last_trade=2026-12-01，应为 2026-12-02",
+  "BILI": "StaleVintageError: CBOE BILI 数据陈旧：last_trade=2026-11-20，应为 2026-12-02",
+  "BRK-B": "StaleVintageError: CBOE BRK-B 数据陈旧：last_trade=2026-11-23，应为 2026-12-02",
+  "COST": "StaleVintageError: CBOE COST 数据陈旧：last_trade=2026-11-23，应为 2026-12-02"
+ },
+ "market_cboe_ok": true,
+ "market_degraded_sections": [],
+ "fear_greed_ok": true,
+ "vintage_ok": 1,
+ "vintage_unverifiable": [],
+ "vintage_stale": [
+  "ABBV",
+  "AMC",
+  "BILI",
+  "BRK-B",
+  "COST"
+ ],
+ "vintage_unverifiable_all": false,
+ "abort_reason": "stale_vintage",
+ "price_stale_intraday": [
+  "AMZN"
+ ]
+}
