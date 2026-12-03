@@ -135,6 +135,21 @@ CONFIG = {
         "conf_multiplier": {"high": 1.0, "mid": 0.6, "low": 0.0},   # 保留置信分层的相对比例（旧 5:3）
         "vol_source_max_age_days": 5,     # 用 as_of 当日或最近 5 天内的 volatility_20d
     },
+    # ── v0.45.852 单笔规模的按日期生效缩放（用户 2026-12-03 定）────────────────
+    # 开仓日 >= `from` 的新仓，最终仓位再乘 `mult`（多条时取 `from` <= 开仓日里最晚的一条；
+    # 没有命中 ⇒ 1.0、sizing 不留痕）。×0.5 与「target / min / max 三个数同时减半」逐分相同
+    # （钳位是线性的），但**按日期生效**：回放旧日期仍是当时的规模。
+    # 为什么不直接改上面三个数：`experiments/fg_exposure_gate_forward_test.py`（预注册，
+    # 前瞻窗口 2026-09-16 起）的自证要求「现行 CONFIG 重放 = 生产当时记下的每笔仓位金额」，
+    # 直接改数会让窗口内已发生的每一笔都对不上 ⇒ 检验恒「无法判定」。
+    # 依据：9-04~12-02 的沙盒回放里，规模减半时交易集合不变（109 笔、胜率相同），收益 / 成本 /
+    # 回撤恰好减半——信号的方向优势尚未检出，这一步只降损耗，**不宣称提升收益**。
+    # 不分 sizing_mode（tier 回放的是历史日期，生效日之前不受影响）。恢复 = 把这张表清空，
+    # 或再加一条 `{"from": 日期, "mult": 1.0}`（**别删已生效的旧条目**，删了旧日期的重放就变了）。
+    # 入口校验 `_validate_size_scale_schedule`：写坏了当天就炸，不等到有候选要开仓。
+    "size_scale_schedule": [
+        {"from": "2026-12-04", "mult": 0.5},
+    ],
     # ⚠️ v0.45.12 (2026-08-25) 中性化 —— 与 TICKER_ACCURACY_FEEDBACK 同一前提被否。
     # 本表假设标的历史胜率可外推，但走查检验（experiments/ticker_winrate_persistence.py）
     # 显示 trailing 胜率对前向胜率无预测力、点估计方向相反。
@@ -1138,6 +1153,47 @@ def _tier_size_pct(conf: str) -> float:
     return float(CONFIG["size_pct_by_tier"].get(conf, 0.0))
 
 
+def _validate_size_scale_schedule() -> List[Dict]:
+    """`CONFIG["size_scale_schedule"]` 的唯一读法（v0.45.852）：返回按 `from` 升序的条目，写坏了就抛。
+
+    缺键 / 空表 ⇒ `[]`（不缩放）。每条必须是 `{"from": "YYYY-MM-DD", "mult": 有限且 0 < mult <= 1 的数}`，
+    `from` 不许重复。上限 1：这张表只用来**收**规模，放大是另一个未经验证的假设，要放大先改这里的判据。
+    """
+    raw = CONFIG.get("size_scale_schedule")
+    if raw is None:
+        return []
+    if not isinstance(raw, (list, tuple)):
+        raise ValueError(f"CONFIG['size_scale_schedule'] 必须是列表，得到 {type(raw).__name__}")
+    out, seen = [], set()
+    for i, e in enumerate(raw):
+        if not isinstance(e, dict) or set(e) != {"from", "mult"}:
+            raise ValueError(f"CONFIG['size_scale_schedule'][{i}] 必须恰好是 {{'from', 'mult'}}，得到 {e!r}")
+        frm, mult = e["from"], e["mult"]
+        try:
+            ok_date = isinstance(frm, str) and datetime.strptime(frm, "%Y-%m-%d").strftime("%Y-%m-%d") == frm
+        except ValueError:
+            ok_date = False
+        if not ok_date:
+            raise ValueError(f"CONFIG['size_scale_schedule'][{i}]['from']={frm!r} 不是 YYYY-MM-DD")
+        if (not isinstance(mult, (int, float)) or isinstance(mult, bool)
+                or not math.isfinite(mult) or not (0 < mult <= 1)):
+            raise ValueError(f"CONFIG['size_scale_schedule'][{i}]['mult']={mult!r} 必须是 (0, 1] 内的有限数")
+        if frm in seen:
+            raise ValueError(f"CONFIG['size_scale_schedule'] 里 from={frm} 重复")
+        seen.add(frm)
+        out.append({"from": frm, "mult": float(mult)})
+    return sorted(out, key=lambda e: e["from"])
+
+
+def _size_scale(as_of: str) -> Tuple[float, str]:
+    """开仓日 `as_of` 生效的规模缩放（v0.45.852）。返回 (乘数, sizing_note 追加片段)；没有命中 ⇒ `(1.0, "")`。"""
+    mult = 1.0
+    for e in _validate_size_scale_schedule():
+        if e["from"] <= as_of:
+            mult = e["mult"]
+    return (mult, f",scale×{mult:.2f}") if mult != 1.0 else (1.0, "")
+
+
 def _fg_exposure_multiplier(direction: str, market_fear_greed: Optional[Dict]) -> Tuple[float, str]:
     """v0.45.262：`fg_exposure_gate` 的仓位乘数。返回 (乘数, sizing_note 追加片段)。
 
@@ -1274,6 +1330,11 @@ def _open_position(
     if fg_mult != 1.0:
         size_usd *= fg_mult
         sizing_note += fg_note
+    # v0.45.852：按日期生效的规模缩放（`size_scale_schedule`）。同样乘在校验之前；没命中时逐字节不变。
+    scale_mult, scale_note = _size_scale(as_of)
+    if scale_mult != 1.0:
+        size_usd *= scale_mult
+        sizing_note += scale_note
     # v0.45.97：`size_usd <= 1` 挡不住 NaN（NaN 的任何比较都返回 False），
     # 于是 NaN 会一路走到 `shares = size_usd / entry_price` 变成 NaN 仓位。
     if not isinstance(size_usd, (int, float)) or not math.isfinite(size_usd) or size_usd <= 1:
@@ -1754,6 +1815,7 @@ def _run_for_date(as_of: str, verbose: bool = False,
     if _mode not in _SIZING_MODES:
         raise ValueError(f"CONFIG['sizing_mode']={_mode!r} 未知，"
                          f"只认 {' / '.join(repr(m) for m in _SIZING_MODES)}")
+    _validate_size_scale_schedule()   # v0.45.852：同理，写坏的缩放表当天就炸
 
     # v0.45.262：F&G 是当天全池同一个常数，一天只解析一次，不逐标的重复查询。
     # 今天 → 实时读数（复用 BuzzBee 已经在用的 fear_greed.get_fear_greed()，走它自己的
@@ -2170,8 +2232,18 @@ def _render_sparkline_svg(nav_series: List[Tuple[str, float]], width: int = 320,
             f'</svg>')
 
 
+def _size_scale_rule_text() -> str:
+    """卡片「规则」行的缩放说明（v0.45.852）：列出缩放表里的每一条；空表 ⇒ 空串。"""
+    sched = _validate_size_scale_schedule()
+    return "".join(f' · {e["from"]} 起新仓规模 ×{e["mult"]:g}' for e in sched)
+
+
 def _sizing_rule_text() -> str:
-    """组合卡片「规则」行里描述当前生效的仓位算法（v0.45.100）。"""
+    """组合卡片「规则」行里描述当前生效的仓位算法（v0.45.100；v0.45.852 起带规模缩放表）。"""
+    return _sizing_base_rule_text() + _size_scale_rule_text()
+
+
+def _sizing_base_rule_text() -> str:
     if CONFIG.get("sizing_mode", "tier") == "vol_target":
         vt = CONFIG["vol_target"]
         cm = vt["conf_multiplier"]
