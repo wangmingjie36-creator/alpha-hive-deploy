@@ -566,12 +566,17 @@ def _resolve_close(raw, session: str) -> Dict:
 #   phase="mark"：结算 + 盯市 + 净值行；不开仓；核对当天盘中那一轮跑了没有（没跑 ⇒ 计数 open_missing ⇒ P2）
 #   phase="full"：老流程（结算 + 开仓 + 盯市一次做完），只留给测试与补跑历史日
 PHASES = ("full", "open", "mark")
+#: 盘中那一轮的目标时刻（美东）。自动触发（`sell_put_open.py --tick`，v0.45.853 起每分钟核对一次）到了这一刻才跑——
+#: 窗口虽从 15:15 起，自动触发不提前开；窗口下沿只对手动 `--now` 有意义
 OPEN_AT_ET = (15, 30)
 #: 盘中那一轮只在这个美东时间窗里才开仓：launchd 在机器睡眠时错过的任务会在唤醒后补跑，收盘后补跑就不是「盘中」了
 OPEN_WINDOW_ET = ((15, 15), (15, 59))
 #: 从这一天起收盘后的扫描才核对「盘中那一轮跑了没有」（v0.45.810 上线的下一个交易日；之前没有盘中任务）
 OPEN_PHASE_FROM = "2026-11-24"
 OPEN_OUTCOMES = ("ran", "outside_window", "error")
+#: 当天已有这两种结局 ⇒ 自动触发不再跑（v0.45.853）：跑成了不重复开；抛了 / 开始了没跑完的不自动重跑——账本可能写了一半，
+#: 重跑会在半截账上再记一笔 ran、把当晚的 P2 盖掉。要不要补跑由人定（手动 `--now`）
+OPEN_SETTLED = ("ran", "error")
 
 
 def intraday_ok(ch: Optional[dict], as_of: str) -> bool:
@@ -993,8 +998,10 @@ def _check_open_ran(as_of: str, meta: Dict) -> None:
         _note_item(f"open:{it.get('kind')}", it.get("detail"))
 
 
-def record_open_outcome(as_of: str, outcome: str, detail: Optional[str]) -> None:
-    """盘中入口没跑成 run_for_date 时（窗口外 / 抛了）也落一笔，mark 阶段据此报 P2；跑成了由 `_finish_open` 记。"""
+def record_open_outcome(as_of: str, outcome: str, detail: Optional[str], *, only_if_absent: bool = False) -> None:
+    """盘中入口没跑成 run_for_date 时（窗口外 / 抛了）也落一笔，mark 阶段据此报 P2；跑成了由 `_finish_open` 记。
+    `only_if_absent`（v0.45.853，自动触发错过窗口时用）：当天已有任何记录就不写——每分钟一次的核对只记一次，
+    也不拿 outside_window 盖掉更具体的 error。"""
     if outcome not in OPEN_OUTCOMES:
         raise ValueError(outcome)
     p = _paths()
@@ -1002,10 +1009,37 @@ def record_open_outcome(as_of: str, outcome: str, detail: Optional[str]) -> None
     with ledger_io.locked(p["dir"]):
         meta = _load_meta()
         prev = meta.get("last_open_run") or {}
-        if prev.get("date") == as_of and prev.get("outcome") == "ran":
+        if prev.get("date") == as_of and (prev.get("outcome") == "ran" or only_if_absent):
             return                                  # 同一天已经跑成过（比如手动补跑后又被 launchd 补触发），不覆盖
         meta["last_open_run"] = {"date": as_of, "outcome": outcome, "detail": detail}
         ledger_io.write_json(p["meta"], _scrub(meta))
+
+
+def open_outcome_on(as_of: str) -> Optional[Dict]:
+    """当天盘中那一轮的记录（`meta.last_open_run` 的日期是 as_of 才算）；没有 ⇒ None。不持锁：meta 是原子替换写的，
+    读到的不是旧版就是新版。给每分钟一次的自动触发先看一眼——真要动手前由 `claim_open_run` 持锁再核对一次。"""
+    rec = _load_meta().get("last_open_run") or {}
+    return rec if rec.get("date") == as_of else None
+
+
+def claim_open_run(as_of: str, detail: str) -> Optional[Dict]:
+    """自动触发的「先占后跑」（v0.45.853）：持锁核对当天的记录——已是 ran / error（`OPEN_SETTLED`）⇒ 原样返回，调用方不跑；
+    否则先落一笔 `error`（detail = 已开始、没跑完）再返回 None，调用方接着跑 phase="open"。
+
+    跑成了 `_finish_open` 把它盖成 ran；抛了由调用方 `record_open_outcome` 盖成具体的错；进程半路没了 / 跑完没留下结局
+    （`_run_for_date` 提前返回）⇒ 这笔留着：之后每分钟一次的触发不会重跑，当晚 mark 照样报 open_missing ⇒ P2。
+    「跑了没有」只认落了盘的记录：先跑后记的话，任何没走到 `_finish_open` 的一轮都会在一分钟后被再跑一遍。
+    不加新结局码：mark 阶段与 Alpha Bot 接货页都已认得 error。"""
+    p = _paths()
+    p["dir"].mkdir(parents=True, exist_ok=True)
+    with ledger_io.locked(p["dir"]):
+        meta = _load_meta()
+        prev = meta.get("last_open_run") or {}
+        if prev.get("date") == as_of and prev.get("outcome") in OPEN_SETTLED:
+            return prev
+        meta["last_open_run"] = {"date": as_of, "outcome": "error", "detail": detail}
+        ledger_io.write_json(p["meta"], _scrub(meta))
+    return None
 
 
 # ═══════════════════════════ 用户手动干预（v0.45.807） ═══════════════════════════
