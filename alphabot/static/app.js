@@ -33,24 +33,33 @@ export async function refreshMeta() {
   // v0.45.713：启动时代理探活失败 ⇒ yfinance 直连（常被 Yahoo 限流），横幅讲明原因与修法
   const ob = state.meta.outbound;
   const obBanner = document.getElementById("outbound-banner");
-  obBanner.hidden = !(ob && ob.mode === "unchanged");
-  obBanner.textContent = obBanner.hidden ? "" : `未走代理 · ${ob.detail}`;
+  if (!restarting) {
+    obBanner.hidden = !(ob && ob.mode === "unchanged");
+    // 代理是启动时探的：代理起来之后重启一次就走上了 ⇒ 这条横幅也给重启按钮
+    fill(obBanner, ...(obBanner.hidden ? [] : [`未走代理 · ${ob.detail}`, restartButton(state.meta)]));
+  }
   // v0.45.726：磁盘上的代码比正在跑的新 ⇒ 横幅（生产代码目录每个扫描日自动快进；没重启的进程新旧混用）。
   // v0.45.730：服务端根本没报 code ⇒ 它比这个页面旧（726 前起的进程）——页面文件每次现读磁盘、磁盘只往前走，
   // 页面认得 code 而服务不报只可能是服务旧 ⇒ 同样挂横幅（此前这里只在页脚写「版本未知」，偏偏是该重启的时候）
   const serverOlder = !Object.prototype.hasOwnProperty.call(state.meta, "code");
   const cv = state.meta.code;
   const cvBanner = document.getElementById("code-banner");
-  cvBanner.hidden = !(serverOlder || (cv && cv.stale === true));
-  cvBanner.textContent = cvBanner.hidden ? "" : (serverOlder ? OLDER_SERVER_BANNER : codeBannerText(cv));
-  cvBanner.title = cvBanner.hidden || serverOlder ? "" : (cv.on_disk_subject || "");
+  if (!restarting) {
+    cvBanner.hidden = !(serverOlder || (cv && cv.stale === true));
+    // 「服务比页面旧」那种服务不认识重启接口（can_restart 也不会报）⇒ 没有按钮，只能停止后重开
+    fill(cvBanner, ...(cvBanner.hidden ? [] : [serverOlder ? OLDER_SERVER_BANNER : codeBannerText(cv, state.meta),
+      serverOlder ? null : restartButton(state.meta)]));
+    cvBanner.title = cvBanner.hidden || serverOlder ? "" : (cv.on_disk_subject || "");
+  }
   const dl = document.getElementById("ticker-list");
   fill(dl, ...[...(state.meta.watchlist?.tickers || []), ...Object.values(state.meta.watchlist?.index_labels || {})]
     .map((t) => h("option", { value: t })));
   fill(document.getElementById("foot"),
-    h("span", {}, `Alpha Bot ${state.meta.version} · `, codeLabel(cv),
+    h("span", {}, `Alpha Bot ${state.meta.version} · `, codeLabel(cv), autostartLabel(state.meta),
       " · 本机运行，只读卖权账本、财报跨式账本与对冲账本 · 以下为公开信息研究与情景推演，不构成投资建议。"),
-    state.meta.can_shutdown ? h("button", { class: "link-btn", type: "button", onclick: stopServer }, "停止服务") : null,
+    h("span", {}, state.meta.can_restart ? h("button", { class: "link-btn", type: "button", onclick: restartServer }, "重启服务") : null,
+      state.meta.can_restart && state.meta.can_shutdown ? " · " : null,
+      state.meta.can_shutdown ? h("button", { class: "link-btn", type: "button", onclick: stopServer }, "停止服务") : null),
   );
   return state.meta;
 }
@@ -65,16 +74,70 @@ function codeLabel(cv) {
     cv.available ? null : `（有没有更新判不了：${cv.reason || "原因未知"}）`);
 }
 
+// 开盘前自动启动（v0.45.844）：装没装、这个进程是不是它起的、上一次结局失败没有。服务端没报这个键（旧进程）⇒ 不写
+// （「服务比页面旧」另有横幅）；演示模式不写
+export function autostartLabel(meta) {
+  const a = meta?.autostart;
+  if (!a || meta.demo) return null;
+  const last = a.last || null;
+  const tip = last ? `上一次核对：${last.at_et || "—"} ${last.outcome || ""} ${last.detail || ""}` : "还没有核对记录";
+  let text;
+  if (a.installed === false) text = "开盘前自动启动：没装（盘中快照只在 Alpha Bot 开着时拍，见帮助）";
+  else if (a.installed !== true) text = "开盘前自动启动：装没装判不了";
+  else if (last && last.failed) text = `开盘前自动启动：上一次失败（${last.outcome}）`;
+  else text = a.origin ? "开盘前自动启动：已装，这次就是它起的（关窗不停）" : "开盘前自动启动：已装";
+  return h("span", { title: tip }, " · ", text);
+}
+
 // 没重启的服务是新旧混用：页面文件刷新就是新的、部分功能第一次用到时才载入（也是新的），其余仍是启动时的旧代码
 // （v0.45.730 更正：726 的横幅说新代码要重启后才生效，实际一部分新代码已经在用）
 const RESTART_HOWTO = "新旧混用可能出错——请重启：页脚「停止服务」后，再双击 Alpha Bot.app 或重新运行启动命令";
+const RESTART_CLICK = "新旧混用可能出错——点右边的「重启」（窗口不用关，几秒钟）";
 const OLDER_SERVER_BANNER = "服务比页面旧 · 这个 Alpha Bot 进程是在代码更新之前启动的（还不会报代码版本），"
   + `页面已是新的、服务还是旧的，${RESTART_HOWTO}`;
 
-function codeBannerText(cv) {
+function codeBannerText(cv, meta) {
   const n = Number.isInteger(cv.behind) && cv.behind > 0 ? `新了 ${cv.behind} 个提交` : "与正在运行的不同";
   return `代码已更新 · 磁盘上的代码${n}（运行中 ${cv.running} → 磁盘 ${cv.on_disk}）。`
-    + `服务还在跑启动时的代码，刷新后的页面和部分功能会读到新代码，${RESTART_HOWTO}`;
+    + `服务还在跑启动时的代码，刷新后的页面和部分功能会读到新代码，${meta?.can_restart ? RESTART_CLICK : RESTART_HOWTO}`;
+}
+
+// 原地重启（v0.45.845）：服务收尾后在同一个进程里重新载入磁盘上的代码，监听端口不放开 ⇒ 窗口不会被关。
+// 进程号不变，认「已经是新进程」靠 /api/ping 的 boot 变了。重启期间不让每分钟那次 refreshMeta 把横幅改回去
+let restarting = false;
+export const RESTART_WAIT_SEC = 120;
+function restartButton(meta) {
+  return meta?.can_restart ? h("button", { class: "link-btn banner-btn", type: "button", onclick: restartServer }, "重启") : null;
+}
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function restartServer() {
+  if (restarting) return;
+  if (!confirm("重启 Alpha Bot 服务、载入磁盘上的代码？\n\n窗口不用关，通常几秒钟。正在拍的那张盘中快照会先写完（最多等 30 秒）；"
+    + "盯盘和成交活跃度的上一拍对照会从头来。")) return;
+  const before = state.meta?.boot;
+  restarting = true;
+  const banner = document.getElementById("code-banner");
+  try { await api("/api/restart", { method: "POST" }); }
+  catch (e) { restarting = false; alert(`重启没发起：${e.message}`); return; }
+  document.getElementById("outbound-banner").hidden = true;      // 上面还挂着一个「重启」按钮，收起来
+  banner.hidden = false; banner.title = "";
+  fill(banner, "正在重启 · 服务在重新载入代码，好了页面会自己刷新……");
+  // 按时刻截止、每次询问自带 5 秒时限：重启那几秒端口有人听没人答，不设时限的话一次询问就能一直挂着，
+  // 新进程要是卡在启动途中，「没等到」永远不会出现
+  const deadline = Date.now() + RESTART_WAIT_SEC * 1000;
+  while (Date.now() < deadline) {
+    await sleep(1000);
+    try {
+      const p = await api("/api/ping", { signal: AbortSignal.timeout(5000) });
+      if (p.boot && p.boot !== before) { location.reload(); return; }
+    } catch (e) { /* 新进程还没开始接请求：接着等 */ }
+  }
+  restarting = false;
+  // 用弹窗而不是横幅：横幅每分钟会被 refreshMeta 按实际状态重写，这句话留不住
+  alert(`重启没等到：等了 ${RESTART_WAIT_SEC} 秒服务还没以新进程应答。\n看日志 ~/Library/Logs/Alpha Bot/server.log，`
+    + "或页脚「停止服务」后重新打开 Alpha Bot。");
+  refreshMeta().catch(() => {});                 // 把收起来的横幅按实际状态放回去
 }
 
 async function stopServer() {

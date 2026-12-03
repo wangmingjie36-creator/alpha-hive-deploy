@@ -147,6 +147,11 @@ class ThesisClaude:
     def _load(self, t: str) -> Optional[dict]:
         return ledger_io.load_json(self._path(t), default=None)
 
+    def busy(self) -> bool:
+        """有核对在跑（`/api/ping` 报出来，v0.45.844：自动启动任务夜里见到就不停服务）。"""
+        with self._lock:
+            return bool(self._running)
+
     def status(self, ticker: str, date: Optional[str] = None) -> dict:
         t = str(ticker or "").upper()
         out = {"ticker": t, "supported": t in TICKERS, "available": False, "rules": {

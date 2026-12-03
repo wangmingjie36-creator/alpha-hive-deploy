@@ -91,7 +91,8 @@ CHAIN_ARCHIVE_SUFFIX = ".chain.json.gz"
 #: NVDL（2026-10-22）：它的 CBOE 文件整个上午不更新，同一时刻 yfinance 有 15 分钟延迟的成交。
 #: BILI（2026-10-27）：CBOE 文件盘中不更新（一个时点实测：12:47 ET 时文件还是昨天 23:22 ET 生成的；刷新时刻待验证），
 #: 卖权账本约 20 个扫描日里 15 个记 `stale_vintage`。⚠️ BILI 的 Yahoo 链出过坏数据（10-12 OI 清零、put/call 298.46），
-#: 所以备用源对**每一张**链先过 `oi_staleness`、OI 陈旧 / 判不了就拒收（见 `yf_chain` docstring）。要加票改这里；
+#: 所以备用源对**每一张**链先过 `oi_staleness`、OI 陈旧 / 判不了就拒收（见 `yf_chain` docstring）。加票：页面上点
+#: 「这只改用 Yahoo」（存设置，v0.45.846，见下面 `YF_EXTRA_MAX` 上方的说明）；要随代码发布给所有安装才改这里；
 #: **只对 Alpha Bot 里走 `_chain_fetch` 现取链的地方生效**（标的页——溢价子页除外——、盘中快照、接货筛选「取链」、
 #: 跨式页盘中水平、对话里的现算查询）——总览读账本；溢价子页（`_premium_fetch`）、卖权账本、接货账本与日报仍只认 CBOE
 #: （BILI 在账本里仍会记不可得，这是预注册的数据源，不换）。CBOE 一恢复就自动改回 CBOE。
@@ -108,6 +109,18 @@ _CBOE_STALE_2026_11 = ("ABBV", "BRK-B", "COST", "CRCL", "CRM", "CVX", "DE", "ENP
 #: 把 CBOE 当时正常的票也一起禁了）。
 YF_NO_WATCH_TICKERS = frozenset({"NVDL", "BILI"})
 YF_FALLBACK_TICKERS = frozenset({*YF_NO_WATCH_TICKERS, *_CBOE_STALE_2026_11})
+#: 上面是**内置**名单（随代码发布）。v0.45.846 起另有一份**你在页面上追加的**（设置 `yf_fallback_extra`，标的页陈旧时的
+#: 「这只改用 Yahoo」按钮写它）：生效名单 = 两者之和（`AlphaBotService.yf_fallback_tickers`）。语义不变——仍是「名单内
+#: 且 CBOE 陈旧才用」，只是加票不用再发版。追加的票按「偶尔陈旧」对待（盯不盯看最近一次取链走了哪个源）；要「恒不盯」
+#: 仍得进 `YF_NO_WATCH_TICKERS`。
+YF_EXTRA_MAX = 60
+#: 开盘后这么久之内（美东时刻）`stale_vintage` 是人人如此（CBOE 延迟约 15 分钟，文件还没翻日），不是这只票的文件卡住了：
+#: 这段时间不给「改用 Yahoo」按钮，免得把「人人如此」误当成「这只票卡住了」加进名单。
+#: ⚠️ 这只管**加**的那一刻。票一旦在名单里（内置的也一样），每天开盘头这一阵它都算陈旧、都会去拉 Yahoo——
+#: `_chain_fetch` 没有时刻判断，这就是「名单内且陈旧才用」的本义（NVDL 开盘那两轮就常是 `yf_rate_limited`）；
+#: 加进盘中关注列表的票 ⇒ 每个交易日早上多两次 Yahoo 取链，撞上限流会让所有走 Yahoo 的功能停 180 秒。
+#: 用户 2026-12-02 看过这一点后定「保持现状」（不给追加的票加开盘跳过）。
+YF_ADD_AFTER_ET = dtime(9, 50)
 #: 「最近一次取链见到 CBOE 陈旧」这个判断管多久（秒）：过了就放盯盘再试一次（否则盯盘一被拒就没人再取链、CBOE 恢复了
 #: 也看不到）。取缺省轮询间隔 ⇒ 间隔不超过它时，仍陈旧的票被盯盘试拍得不比常规轮询更密；间隔设成 30 / 60 分钟时，
 #: 盯着的那一只仍约每这么久试拍一次（比常规轮询密）
@@ -581,6 +594,8 @@ class AlphaBotService:
             self.stats["live_computed" if ok else "live_failures"] += 1
             if not ok:
                 _log.warning("[%s] 现算不可得：%s", t, res.get("reason"))
+                if res.get("reason") == "stale_vintage":
+                    res["yf_fallback"] = self.yf_fallback_offer(t)
             self._cache[t] = (self.clock(), res)
             return self._stamp(self._cache[t])
 
@@ -1992,9 +2007,29 @@ class AlphaBotService:
             return raw, reason
         return fetch
 
+    def yf_fallback_tickers(self) -> frozenset:
+        """生效的 Yahoo 备用名单 = 内置（`YF_FALLBACK_TICKERS`）+ 设置里追加的（v0.45.846）。每次现读设置：页面上刚加的
+        下一次取链就生效，不用重启。设置文件读不了 ⇒ 只剩内置（`settings()` 已记 WARNING、页面显示）。"""
+        return YF_FALLBACK_TICKERS | frozenset(self.settings().get("yf_fallback_extra") or ())
+
+    def yf_fallback_offer(self, t: str) -> dict:
+        """现算报 `stale_vintage` 时页面要不要给「这只改用 Yahoo」按钮。`can_add` 为假时 `why_not` 说原因。"""
+        base = {"listed": t in self.yf_fallback_tickers(), "builtin": t in YF_FALLBACK_TICKERS}
+        if self.demo:
+            why = "demo"
+        elif t.startswith("_"):
+            why = "index"                    # 指数链不走 Yahoo（`yf_chain` 没接指数）
+        elif base["listed"]:
+            why = "already_listed"           # 在名单里还报陈旧：只可能是没经过取链入口的旧结果，再拉一次即可
+        else:
+            sess = market_session(self.now_fn())
+            now_t = datetime.fromisoformat(sess["now_et"]).time()
+            why = "opening_window" if sess["live"] and now_t < YF_ADD_AFTER_ET else None
+        return {**base, "can_add": why is None, "why_not": why, "add_after_et": YF_ADD_AFTER_ET.isoformat(timespec="minutes")}
+
     def _chain_fetch(self, *, invalidate: bool):
         """Alpha Bot 取链的唯一入口：注入的取数函数（演示 / 测试）原样用；生产 = CBOE（与卖权页同一个取数函数），
-        CBOE 报 `stale_vintage` 且该票在 `YF_FALLBACK_TICKERS` 里 ⇒ 改拉 yfinance（`alphabot.yf_chain`）。
+        CBOE 报 `stale_vintage` 且该票在生效名单里（`yf_fallback_tickers`：内置 + 设置里追加的）⇒ 改拉 yfinance（`alphabot.yf_chain`）。
         `invalidate`：先清该票的进程内 CBOE 缓存（`compute_live_detail` 缺省取数的行为：不清会拿 4 小时内的旧链重算）。
         失败如实带原因返回（页面显示「现算不可得：…」+ `stats.yf_fallback_failed`），不吞。"""
         if self.fetch_fn is not None:
@@ -2007,7 +2042,7 @@ class AlphaBotService:
             raw, reason = R.LG._default_fetch(t, as_of=as_of)
             if raw is not None:
                 self._yf_stale_seen.pop(t, None)     # CBOE 给了能用的链（别的失败原因说明不了陈旧与否，不动）
-            if raw is None and reason == "stale_vintage" and t in YF_FALLBACK_TICKERS:
+            if raw is None and reason == "stale_vintage" and t in self.yf_fallback_tickers():
                 from alphabot import yf_chain
                 self._yf_stale_seen[t] = self.clock()
                 raw, reason = yf_chain.fetch_yf_raw_contracts(t, as_of=as_of)
@@ -2585,7 +2620,9 @@ class AlphaBotService:
         base = {"favorites": [], "focus": list(DEFAULT_FOCUS), "interval_min": DEFAULT_INTERVAL_MIN,
                 "poll_enabled": True, "chat_enabled": False,
                 # 接货页「筛选」的名单与接货价（v0.45.722）：空名单 = 用接货账本的名单；接货价缺 = 占位（现价 × 90%）。只供显示，不改账本
-                "wheel_watch": [], "wheel_accept": {}}
+                "wheel_watch": [], "wheel_accept": {},
+                # 你在页面上追加的 Yahoo 备用票（v0.45.846）；内置名单在代码里，不存这里
+                "yf_fallback_extra": []}
         p = self._settings_path()
         if p.is_file():
             try:
@@ -2642,6 +2679,18 @@ class AlphaBotService:
                 if len(merged) > WS.MAX_ACCEPT:
                     raise BadRequest(f"接货价最多 {WS.MAX_ACCEPT} 条", param="wheel_accept")
                 cur["wheel_accept"] = merged
+            if "yf_fallback_extra" in patch:
+                raw_list = patch["yf_fallback_extra"]
+                if not isinstance(raw_list, list):
+                    raise BadRequest("yf_fallback_extra 须为代码列表", param="yf_fallback_extra")
+                extra = list(dict.fromkeys(norm_ticker(x) for x in raw_list))
+                bad = [x for x in extra if x.startswith("_")]
+                if bad:
+                    raise BadRequest(f"指数不走 Yahoo 备用源：{', '.join(bad)}", param="yf_fallback_extra")
+                extra = [x for x in extra if x not in YF_FALLBACK_TICKERS]      # 内置名单里已有的不重复存
+                if len(extra) > YF_EXTRA_MAX:
+                    raise BadRequest(f"追加的 Yahoo 备用票最多 {YF_EXTRA_MAX} 只", param="yf_fallback_extra")
+                cur["yf_fallback_extra"] = extra
             if "poll_enabled" in patch:
                 cur["poll_enabled"] = bool(patch["poll_enabled"])
             if "chat_enabled" in patch:

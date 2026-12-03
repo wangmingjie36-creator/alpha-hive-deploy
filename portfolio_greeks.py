@@ -653,6 +653,10 @@ def _default_quotes(ticker: str, symbols: List[str]) -> Dict[str, Optional[dict]
 # ══════════════════════════════════════════════════════════════════════════════
 
 def _blank_row(ticker: str, kind: str) -> Dict:
+    """一行暴露的空壳。⚠️ `price_missing` / `quote_missing` / `beta_missing` 的含义是「**这一行算暴露要用、却没有**」
+    （v0.45.813 写明）：聚合的 `partial`、`price_check` 的 gaps / 告警、日报「不据此对冲」都按这三个旗读；对冲闸读的是
+    `beta_dollar_delta` 有没有值。两边必须同真同假，`_row_gaps` / `aggregate` 每天对账（不一致 ⇒ ERROR + 当 unknown）。
+    不需要某个输入的行（到期锁定的腿，见 `_lock_at_expiry`）就不许因为那个输入取不到而标缺。"""
     return {"ticker": ticker, "kind": kind, "qty": None, "price": None,
             "dollar_delta": None, "beta": None, "beta_source": None, "beta_dollar_delta": None,
             "gamma_dollar_per_1pct": None, "vega_dollar_per_pt": None, "theta_dollar_per_day": None,
@@ -671,6 +675,37 @@ def _apply_beta(row: Dict, beta_fn, as_of: str) -> None:
     row["beta_missing"] = beta is None
     dd = _num(row.get("dollar_delta"))
     row["beta_dollar_delta"] = round(dd * beta, 2) if (dd is not None and beta is not None) else None
+
+
+def _lock_at_expiry(row: Dict, g0: Dict, beta_fn, as_of: str) -> None:
+    """到期锁定的腿（当天到期且 S 是这一场收盘：v0.45.803；已过到期日待结算：v0.45.811）的**唯一**写法。
+
+    跨式账本按到期那一场收盘的内在价值现金结算，盈亏在那一刻锁定 ⇒ 这条腿对标的的暴露**按构造恰为 0**：
+    Greeks、$Delta、β·$Delta 全 0，跟今天的价、β、CBOE 报价都无关。所以它**不需要**这三样输入——取不到也不算缺
+    （v0.45.813：此前 β 取不到 ⇒ β·$Delta = 0 × None = None ⇒ 整组 unknown 不对冲，正是 803/811 要修的形状；
+    价取不到 ⇒ 标 price_missing ⇒ 日报写「不据此对冲」、price_check 报缺价告警，而对冲闸其实照常做了决定）。
+    价 / β 若取得到照记在行上（展示用），只是不进「缺」。"""
+    row.update(g0)
+    row["expiry_intrinsic"] = True    # 已按到期那一场收盘锁定、现金结算，Greeks 0（不看 CBOE 报价）
+    row["vega_dollar_per_pt"] = row["theta_dollar_per_day"] = row["gamma_dollar_per_1pct"] = 0.0
+    row["dollar_delta"] = 0.0
+    _apply_beta(row, beta_fn, as_of)  # 只为展示 / 按标的取 β 的读者；取不到不影响这一行
+    row["beta_dollar_delta"] = 0.0
+    row["price_missing"] = row["price_stale"] = row["beta_missing"] = row["quote_missing"] = False
+    row.pop("stale_price", None)
+
+
+def _inconsistent_rows(rows: List[Dict]) -> List[str]:
+    """「缺数据」旗（`_row_gaps`）与对冲闸读的 β·$Delta 对不上的行（标识符）。两种都算：标了缺却算出了值
+    （日报说不对冲、闸照样下单），没标缺却算不出（闸 unknown、却说不出缺什么）。"""
+    return list(dict.fromkeys(str(r.get("symbol") or r.get("ticker")) for r in rows
+                              if bool(_row_gaps(r)) != (_num(r.get("beta_dollar_delta")) is None)))
+
+
+def _row_gaps(row: Dict) -> List[str]:
+    """这一行「算暴露要用、却没有」的输入（`_blank_row` 那三个旗）。`aggregate` 的 partial 只从这里来。"""
+    return [k for k, flag in (("price", "price_missing"), ("quote", "quote_missing"), ("beta", "beta_missing"))
+            if row.get(flag)]
 
 
 def stock_exposures(as_of: str, positions: Optional[List[Dict]] = None,
@@ -808,11 +843,7 @@ def option_exposures(as_of: str, positions: Optional[List[Dict]] = None,
             else:
                 g0 = _expiry_intrinsic(cp, S, row["strike"]) if (dte_i == 0 and m.get("at_close")) else None
             if g0 is not None:
-                row.update(g0)
-                row["expiry_intrinsic"] = True    # 到期日收盘后：已按这一场收盘锁定、现金结算，Greeks 0（不看 CBOE 报价）
-                row["vega_dollar_per_pt"] = row["theta_dollar_per_day"] = row["gamma_dollar_per_1pct"] = 0.0
-                row["dollar_delta"] = 0.0
-                _apply_beta(row, beta_fn, as_of)
+                _lock_at_expiry(row, g0, beta_fn, as_of)
                 rows.append(row)
                 continue
             g = {k: _num(q.get(k)) for k in ("mid", "iv", "delta", "gamma", "vega", "theta")} if (ok or bid_zero) else {}
@@ -1198,6 +1229,9 @@ def aggregate(rows: List[Dict], nav: Optional[float]) -> Dict:
     """求和 + 折 % NAV + 覆盖率 + β·Delta 带状判定。
     band_status："unknown" 只要有任何一行的 β·$Delta 算不出来（缺价/缺报价/缺 β）——
     缺的那部分可能大到翻转结论，所以宁可说不知道。
+    「数据不全」只有一个定义（v0.45.813）：`partial` 只从 `_row_gaps` 来，并逐行与对冲闸读的 β·$Delta 对账——
+    「标了缺却算出了 β·$Delta」或「没标缺却算不出」都是口径不一致（`coverage.n_inconsistent` / `inconsistent`），
+    ERROR 点名、整组当 unknown 不对冲（不知道哪边对，就不拿它下单）、price_check 的 gaps 也会报。
     `n_price_stale`（v0.45.423）⊆ `n_price_missing`：价看到了，但不是 as_of 那一场的。"""
     nav = _pos(nav)
     sums = {k: 0.0 for k in _GREEK_KEYS}
@@ -1214,17 +1248,22 @@ def aggregate(rows: List[Dict], nav: Optional[float]) -> Dict:
         n_bid_zero += bool(r.get("bid_zero"))
         n_expiry_intrinsic += bool(r.get("expiry_intrinsic"))
         n_beta += bool(r.get("beta_missing"))
-        n_with_beta += _num(r.get("beta")) is not None
+        n_with_beta += not r.get("beta_missing")    # 不缺「要用的」β（到期锁定的腿不要 β，v0.45.813）
         n_incomplete_bdd += _num(r.get("beta_dollar_delta")) is None
     n_rows = len(rows)
+    inconsistent = _inconsistent_rows(rows)
+    if inconsistent:
+        _log.error("[PortfolioGreeks] ⚠️ %d 行「缺数据」旗与 β·$Delta 对不上（%s）——口径不一致，整组按 unknown 不对冲",
+                   len(inconsistent), ", ".join(inconsistent[:_PRICE_CHECK_LIST_MAX]))
     pct = {k: (round(sums[k] / nav * 100.0, 4) if nav else None) for k in _GREEK_KEYS}
     coverage = {"n_rows": n_rows, "n_price_missing": n_price, "n_price_stale": n_stale,
                 "n_quote_missing": n_quote, "n_bid_zero": n_bid_zero, "n_expiry_intrinsic": n_expiry_intrinsic,
                 "n_beta_missing": n_beta, "n_beta_dd_incomplete": n_incomplete_bdd,
-                "beta_coverage": (round(n_with_beta / n_rows, 4) if n_rows else None)}
-    partial = bool(n_price or n_quote or n_beta)
+                "beta_coverage": (round(n_with_beta / n_rows, 4) if n_rows else None),
+                "n_inconsistent": len(inconsistent), "inconsistent": inconsistent[:_PRICE_CHECK_LIST_MAX]}
+    partial = any(_row_gaps(r) for r in rows) or bool(inconsistent)
     target, band = CONFIG["beta_delta_target_pct"], CONFIG["beta_delta_band_pct"]
-    if nav is None or n_incomplete_bdd > 0 or n_rows == 0:
+    if nav is None or n_incomplete_bdd > 0 or inconsistent or n_rows == 0:
         status = "unknown" if n_rows else "empty"
     else:
         p = pct["beta_dollar_delta"]
@@ -1464,6 +1503,8 @@ def hedge_recommendation(agg: Dict, spy_price: Optional[float], nav: Optional[fl
             why.append(f"{cov['n_quote_missing']} quote missing")
         if cov.get("n_beta_missing"):
             why.append(f"{cov['n_beta_missing']} beta missing")
+        if cov.get("n_inconsistent"):
+            why.append(f"{cov['n_inconsistent']} row(s) inconsistent: gap flags disagree with β·Δ")
         base["reason"] = "partial data — no hedge on partial data (" + ", ".join(why or ["unknown"]) + ")"
         return base
     if status == "empty":
@@ -1726,6 +1767,7 @@ def _price_check(as_of: str, rows: List[Dict], spy_mark: Dict, rec: Optional[Dic
     bid_zero = _ids(lambda r: r.get("bid_zero"))
     expiry_intrinsic = _ids(lambda r: r.get("expiry_intrinsic"))
     beta_missing = list(dict.fromkeys(str(r.get("ticker")) for r in rows if r.get("beta_missing")))
+    inconsistent = _inconsistent_rows(rows)
     chk = {"as_of": as_of, "expected_session": _expected_session(as_of), "version": _VERSION,
             "n_rows": len(rows), "n_priced": sum(1 for r in rows if _pos(r.get("price")) is not None),
             "n_stale": len(stale), "stale": stale[:_PRICE_CHECK_LIST_MAX],
@@ -1736,6 +1778,7 @@ def _price_check(as_of: str, rows: List[Dict], spy_mark: Dict, rec: Optional[Dic
             "n_expiry_intrinsic": len(expiry_intrinsic), "expiry_intrinsic": expiry_intrinsic[:_PRICE_CHECK_LIST_MAX],
             "n_beta_missing": sum(1 for r in rows if r.get("beta_missing")),
             "beta_missing": beta_missing[:_PRICE_CHECK_LIST_MAX],
+            "n_inconsistent": len(inconsistent), "inconsistent": inconsistent[:_PRICE_CHECK_LIST_MAX],
             "nav_missing": list(nav_missing or []),
             "nav_fallback": dict(nav_fallback) if nav_fallback else None,     # v0.45.704：股票账净值读不了、用审计旧值顶上
             "hedge_undecided": _hedge_undecided(rec),
@@ -1769,6 +1812,9 @@ def _data_gaps(chk: Dict) -> List[str]:
         out.append(f"缺报价 {chk['n_quote_missing']} 张")
     if chk.get("n_beta_missing"):
         out.append(f"缺 β {chk['n_beta_missing']} 行（" + ",".join(chk.get("beta_missing") or []) + "）")
+    if chk.get("n_inconsistent"):
+        out.append(f"缺数据口径不一致 {chk['n_inconsistent']} 行（" + ",".join(chk.get("inconsistent") or [])
+                   + "）：标的「缺」与 β·$Delta 对不上，按 unknown 不对冲")
     if chk.get("flatten_blocked"):
         out.append(f"已无可对冲敞口、该全平 SPY 覆盖，但跨式账本对不上：{chk['flatten_blocked']}")
     if chk.get("nav_missing"):

@@ -647,6 +647,11 @@ class ChatEngine:
     def enabled(self) -> bool:
         return bool(self.svc.settings().get("chat_enabled")) and not self.svc.demo
 
+    def busy(self) -> bool:
+        """有付费调用在途（已预留额度、还没结算）。`/api/ping` 报出来：自动启动任务夜里见到就不停服务（v0.45.844）。"""
+        with self._lock:
+            return self._inflight > 1e-9          # 浮点加减的残渣不算在途
+
     def status(self) -> dict:
         out = {"model": MODEL, "effort": EFFORT, "cap_usd": self.cap_usd, "date": self._today(), "demo": self.svc.demo,
                "enabled": self.enabled(), "web_search": True, "web_search_max_uses": WEB_SEARCH_MAX_USES,

@@ -4,7 +4,7 @@
 收盘（15:59:59，今天一张合约都没成交过），同一轮里 NVDA / TSLA / META / AMZN 都是新的；yfinance 同一时刻有 10:50 ET
 的成交。用户要求「换 yfinance 试一下」。
 
-用法（`alphabot/service.py::_chain_fetch`）：**只有** CBOE 报 `stale_vintage`、**且**该票在 `service.YF_FALLBACK_TICKERS`
+用法（`alphabot/service.py::_chain_fetch`）：**只有** CBOE 报 `stale_vintage`、**且**该票在生效名单里（`service.YF_FALLBACK_TICKERS` 内置 + 设置里追加的，v0.45.846；`service.yf_fallback_tickers()`）
 里才走这里——CBOE 一恢复就自动改回 CBOE，不是「永久换源」。⚠️ **只给 Alpha Bot 里现取链的地方**（标的页——溢价子页
 除外——、盘中快照、接货筛选「取链」、跨式页盘中水平、对话里的现算查询）；总览读账本、溢价子页、卖权账本
 （`sell_strike_ledger._default_fetch`，预注册检验）、接货账本与日报仍只认 CBOE，不经过这里。

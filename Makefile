@@ -1,4 +1,4 @@
-.PHONY: test test-cov test-fast test-select test-changed lint scan docker-build docker-run clean alphabot alphabot-demo alphabot-app alphabot-stop
+.PHONY: test test-cov test-fast test-select test-changed lint scan docker-build docker-run clean alphabot alphabot-demo alphabot-app alphabot-stop alphabot-autostart alphabot-autostart-off
 
 # ==================== 测试 ====================
 test:
@@ -83,3 +83,11 @@ alphabot-app:
 
 alphabot-stop:
 	/usr/local/bin/python3 -m alphabot.launcher --stop
+
+# 开盘前自动起 Alpha Bot 服务（v0.45.844，launchd 每 10 分钟核对）。plist 指向本目录的代码 ⇒ 用生产克隆里的：
+#   make -C ~/alpha-hive-prod alphabot-autostart      卸：make -C ~/alpha-hive-prod alphabot-autostart-off
+alphabot-autostart:
+	/usr/local/bin/python3 -m alphabot.autostart --install
+
+alphabot-autostart-off:
+	/usr/local/bin/python3 -m alphabot.autostart --uninstall

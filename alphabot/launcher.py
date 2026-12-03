@@ -38,6 +38,8 @@ READY_TIMEOUT_SEC = 90.0
 SERVER_LOG_MAX_BYTES = 5 * 1024 * 1024
 #: 「启动壳过时」提醒延后几秒弹（等窗口先开，见 `MacUI.notice`）
 NOTICE_DELAY_SEC = 3
+#: 双击时端口有人听却没应答：隔几秒再探、最多几次（合计约半分钟）才报「被别的程序占着」
+BUSY_RETRIES, BUSY_RETRY_SEC, BUSY_PROBE_TIMEOUT_SEC = 4, 3.0, 5.0
 
 
 class LauncherError(Exception):
@@ -133,12 +135,12 @@ def probe(port: int = DEFAULT_PORT, timeout: float = 2.0) -> dict:
         reason = getattr(exc, "reason", exc)
         if isinstance(reason, ConnectionRefusedError):
             return {"state": "free"}
-        return {"state": "other", "detail": str(reason)}
+        return {"state": "other", "detail": str(reason), "timeout": isinstance(reason, TimeoutError)}
     except ConnectionRefusedError:
         return {"state": "free"}
     except (TimeoutError, OSError, ValueError, http.client.HTTPException) as exc:
         # HTTPException（如 BadStatusLine）不是 OSError：端口上是个不说 HTTP 的服务时就是它
-        return {"state": "other", "detail": f"{type(exc).__name__}: {exc}"}
+        return {"state": "other", "detail": f"{type(exc).__name__}: {exc}", "timeout": isinstance(exc, TimeoutError)}
 
 
 # ── 弹窗 / 浏览器（macOS 走 osascript；测试注入假的）────────────────────────
@@ -275,8 +277,9 @@ def _tail(p: Path, n: int = 12) -> str:
         return "（日志读不到）"
 
 
-def spawn_server(mode: dict, port: int, *, python: Optional[str] = None) -> tuple:
-    cmd = ([python or sys.executable, "-m", "alphabot", "--port", str(port), "--from-app"]
+def spawn_server(mode: dict, port: int, *, python: Optional[str] = None, origin: str = "--from-app") -> tuple:
+    """`origin`：`--from-app`（双击起的，关窗即停）/ `--autostart`（`alphabot.autostart` 起的，关窗不停，v0.45.844）。"""
+    cmd = ([python or sys.executable, "-m", "alphabot", "--port", str(port), origin]
            + (["--demo"] if mode["demo"] else []))
     env = dict(os.environ)
     env["PATH"] = "/usr/local/bin:" + env.get("PATH", "")      # 子进程再 spawn python 也走 3.11（CLAUDE.md）
@@ -383,7 +386,7 @@ def _present(ui, url: str, port: int, *, use_window: bool, stop_on_close: bool,
         except OSError:
             pass
         if not stop_on_close:
-            _log("窗口已关；服务不带 --from-app（终端或旧版启动器起的），留着")
+            _log("窗口已关；服务不带 --from-app（终端、开盘前自动启动或旧版启动器起的），留着")
             return
         _log("窗口已关 ⇒ 停服务" if stop_running(port) else "窗口已关；服务已经不在了")
 
@@ -485,6 +488,14 @@ def run(ui, *, port: Optional[int] = None, python: Optional[str] = None, browser
                 return 0
             _log(f"窗口进程 {owner} 在，但调不到前面 ⇒ 另开一个窗口")
     p = probe(port)
+    # 端口有人听、只是没在时限内答（`timeout`）：多半是 Alpha Bot 正忙或正在原地重启（v0.45.845，那几秒端口不放开）——
+    # 再等几次才下「被别的程序占着」的结论；别的程序（答了但不是 Alpha Bot）不重试
+    for _ in range(BUSY_RETRIES):
+        if not (p["state"] == "other" and p.get("timeout")):
+            break
+        _log("端口有人听但没应答（正忙 / 正在重启？）⇒ 稍等再探")
+        time.sleep(BUSY_RETRY_SEC)
+        p = probe(port, timeout=BUSY_PROBE_TIMEOUT_SEC)
     if p["state"] == "alphabot":
         _log(f"已在运行（{p['info'].get('version')}{'，演示' if p['info'].get('demo') else ''}）⇒ 只开窗口 / 页面")
         return _present(ui, url, port, use_window=use_window, stop_on_close=p["info"].get("from_app") is True,
