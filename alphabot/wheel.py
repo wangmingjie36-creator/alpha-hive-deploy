@@ -181,6 +181,9 @@ def build_overview(state: dict, *, rules: Optional[dict] = None) -> dict:
         "skipped": skipped, "close_unjudged": unjudged,
         "deferred": [{**x, "reason_zh": DEFER_ZH.get(x.get("reason"), x.get("reason"))} for x in run.get("deferred") or []],
         "chain_errors": chain_errors,
+        # v0.45.854：收盘盯市那一轮 CBOE 链陈旧时问备用源（纳斯达克）的结果，原样给页面；只有 mark 那一轮会有
+        "mark_fallback": {tk: {**fb, "date": run.get("date"), "reason_text": W.MARK_FALLBACK_FAIL_TEXT.get(fb.get("reason"))}
+                          for tk, fb in (run.get("mark_fallback") or {}).items() if isinstance(fb, dict)},
         "open_run": ({k: opened.get(k) for k in ("date", "outcome", "detail", "quote_times")}
                      | {"outcome_zh": OPEN_OUTCOME_ZH.get(opened.get("outcome"), opened.get("outcome"))}) if opened else None,
         "equity": [{k: r.get(k) for k in ("date", "nav", "cash", "n_lots")} for r in equity[-EQUITY_SHOWN:]],

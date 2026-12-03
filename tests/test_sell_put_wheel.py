@@ -1202,7 +1202,10 @@ class TestReasonTable:
     def test_every_written_code_is_registered_and_none_are_dead(self):
         written = self._written_codes()
         assert written, "扫描空转了"
-        assert written <= set(W.SKIP_REASONS), written - set(W.SKIP_REASONS)
+        # v0.45.854：盯市备用源的原因码是另一张表（不是「没开仓」的原因），同样要登记才许写
+        known = set(W.SKIP_REASONS) | set(W.MARK_FALLBACK_FAIL_TEXT)
+        assert written <= known, written - known
+        assert not set(W.SKIP_REASONS) & set(W.MARK_FALLBACK_FAIL_TEXT), "两张表不许撞码"
         dead = set(W.SKIP_REASONS) - written
         assert not dead, f"登记了却没人写的原因码：{dead}"
 
@@ -1374,3 +1377,166 @@ class TestHookIsWired:
         block = src[i - 200:i + 1300]
         # v0.45.810：收盘后的扫描只结算 + 盯市（开仓在盘中 launchd 任务里）
         assert '_spw.run_for_date(self.date_str, phase="mark")' in block and "接货型卖 put 账本更新失败(非致命)" in block
+
+
+# ───────────────────────────── 盯市备用源（v0.45.854） ─────────────────────────────
+
+class TestMarkFallback:
+    """CBOE 链陈旧时，收盘盯市改问备用源（纳斯达克）。只用于盯市：开仓 / 买回 / 结算读的 `chains` 一个字不动。"""
+
+    D1 = "2026-11-05"
+
+    def _opened(self):
+        W.run_for_date(D0, contracts_fn=contracts_for({D0: {"AAA": chain(100.0, STD_PUTS)}}), closes_fn=closes_for({}))
+        W.reset_stats()
+        return _lot()["AAA"]["put"]["symbol"]
+
+    @staticmethod
+    def _broken(reason="stale_vintage"):
+        return lambda tk, as_of: (None, reason)
+
+    def _quote(self, sym, bid=0.5, ask=0.7, vintage=None, **over):
+        calls = []
+
+        def fn(tk, symbols):
+            calls.append((tk, list(symbols)))
+            return {"available": True, "reason": "price_unavailable", "vintage_date": vintage or self.D1,
+                    "payload_last_trade_time": f"{vintage or self.D1}T16:00:00", "source": "nasdaq",
+                    "quotes": {sym: {"bid": bid, "ask": ask}}, **over}
+        return fn, calls
+
+    def _run(self, fn, reason="stale_vintage", day=None, phase="full"):
+        return W.run_for_date(day or self.D1, contracts_fn=self._broken(reason), closes_fn=closes_for({}),
+                              mark_quote_fn=fn, phase=phase)
+
+    def test_stale_cboe_chain_is_marked_from_the_fallback_and_says_so(self):
+        sym = self._opened()
+        cash = _state()["meta"]["cash"]
+        fn, calls = self._quote(sym)                       # 收盘后备用源不给现价（reason=price_unavailable）也照用
+        r = self._run(fn)
+        leg = _lot()["AAA"]["put"]
+        assert calls == [("AAA", [sym])]
+        assert leg["last_mark"] == pytest.approx(0.6) and leg["last_mark_date"] == self.D1 and leg["stale_days"] == 0
+        assert leg["mark_source"] == "nasdaq"
+        run = _state()["meta"]["last_run"]
+        assert run["chain_errors"] == {"AAA": "stale_vintage"}, "CBOE 的状态照实记，不因为备用源用上了就抹掉"
+        fb = run["mark_fallback"]["AAA"]
+        assert fb["ok"] is True and fb["marked"] == [sym] and fb["missed"] == [] and fb["cboe_reason"] == "stale_vintage"
+        assert fb["vintage_date"] == self.D1 and fb["quote_time"] == f"{self.D1}T16:00:00"
+        assert r["nav"] == pytest.approx(cash - 0.6 * 100 * _lot()["AAA"]["contracts"])
+        st = W.stats()
+        assert st["mark_fallback_used"] == 1 and st["mark_fallback_failed"] == 0
+
+    @pytest.mark.parametrize("reason", sorted(W.MARK_FALLBACK_REASONS))
+    def test_every_listed_reason_asks(self, reason):
+        sym = self._opened()
+        fn, calls = self._quote(sym)
+        self._run(fn, reason)
+        assert len(calls) == 1 and _lot()["AAA"]["put"]["mark_source"] == "nasdaq"
+
+    def test_other_cboe_failures_do_not_ask(self):
+        sym = self._opened()
+        fn, calls = self._quote(sym)
+        self._run(fn, "unavailable")
+        leg = _lot()["AAA"]["put"]
+        assert calls == [] and "mark_source" not in leg and leg["stale_days"] == 1
+        assert "mark_fallback" not in _state()["meta"]["last_run"]
+
+    def test_a_good_cboe_chain_never_asks_and_clears_the_source_tag(self):
+        sym = self._opened()
+        fn, calls = self._quote(sym)
+        self._run(fn)
+        assert _lot()["AAA"]["put"]["mark_source"] == "nasdaq"
+        d2 = "2026-11-06"
+        W.run_for_date(d2, contracts_fn=contracts_for({d2: {"AAA": chain(100.0, STD_PUTS)}}), closes_fn=closes_for({}),
+                       mark_quote_fn=fn)
+        leg = _lot()["AAA"]["put"]
+        assert len(calls) == 1 and "mark_source" not in leg and leg["last_mark_date"] == d2
+
+    def test_a_cboe_chain_that_only_lacks_this_contract_does_not_ask(self):
+        """CBOE 取到了链、只是这张合约不在里面：不是「整条链陈旧」，不换源——沿用旧 mark。"""
+        sym = self._opened()
+        fn, calls = self._quote(sym)
+        W.run_for_date(self.D1, contracts_fn=contracts_for({self.D1: {"AAA": chain(100.0, [put(40, 0.5)])}}),
+                       closes_fn=closes_for({}), mark_quote_fn=fn, phase="mark")
+        leg = _lot()["AAA"]["put"]
+        assert calls == [] and "mark_source" not in leg and leg["last_mark_date"] == D0 and leg["stale_days"] == 1
+
+    def test_a_quote_from_another_session_is_refused(self):
+        """备用源没有历史：补跑过去的日期（或它自己停在上一场）必须拿不到，不把别的日子的价记成这一天的。"""
+        sym = self._opened()
+        fn, _calls = self._quote(sym, vintage="2026-11-04")
+        self._run(fn)
+        leg = _lot()["AAA"]["put"]
+        assert leg["last_mark_date"] == D0 and leg["stale_days"] == 1 and "mark_source" not in leg
+        fb = _state()["meta"]["last_run"]["mark_fallback"]["AAA"]
+        assert fb["ok"] is False and fb["reason"] == "vintage_not_as_of" and fb["missed"] == [sym]
+        assert W.stats()["mark_fallback_failed"] == 1 and W.stats()["mark_fallback_used"] == 0
+
+    @pytest.mark.parametrize("make, why", [
+        (lambda sym: (lambda tk, s: {"available": False, "reason": "nasdaq_fetch_error:URLError", "quotes": {}}),
+         "nasdaq_fetch_error:URLError"),
+        (lambda sym: (lambda tk, s: (_ for _ in ()).throw(RuntimeError("boom"))), "exception:RuntimeError"),
+        (lambda sym: (lambda tk, s: None), "bad_result"),
+        (lambda sym: (lambda tk, s: {"available": True, "vintage_date": "2026-11-05", "quotes": {sym: {"bid": 0.0, "ask": 0.7}}}),
+         "no_two_sided_quote"),
+        (lambda sym: (lambda tk, s: {"available": True, "vintage_date": "2026-11-05", "quotes": {sym: None}}),
+         "no_two_sided_quote"),
+    ])
+    def test_fallback_failing_keeps_the_old_mark_and_names_the_reason(self, make, why):
+        sym = self._opened()
+        before = dict(_lot()["AAA"]["put"])
+        self._run(make(sym))
+        leg = _lot()["AAA"]["put"]
+        assert leg["last_mark"] == before["last_mark"] and leg["last_mark_date"] == D0 and leg["stale_days"] == 1
+        assert "mark_source" not in leg
+        fb = _state()["meta"]["last_run"]["mark_fallback"]["AAA"]
+        assert fb["ok"] is False and fb["reason"] == why and fb["missed"] == [sym]
+
+    def test_open_phase_never_asks(self):
+        """盘中那一轮（开仓 / 自动买回）不碰备用源：§2.7 写明买回只认 CBOE。"""
+        sym = self._opened()
+        fn, calls = self._quote(sym, bid=0.01, ask=0.02)      # 便宜到够买回门槛也不许用
+        r = self._run(fn, phase="open")
+        assert calls == [] and list(r["events"]) == []
+        assert "mark_source" not in _lot()["AAA"]["put"]
+
+    def test_same_day_rerun_does_not_ask_again_and_is_byte_identical(self):
+        sym = self._opened()
+        fn, _calls = self._quote(sym)
+        self._run(fn)
+        d = W._state_dir()
+        first = {p.name: p.read_bytes() for p in sorted(d.glob("*")) if p.is_file()}
+        fn2, calls2 = self._quote(sym, bid=0.9, ask=1.1)      # 备用源的价变了
+        self._run(fn2)
+        assert calls2 == [] and {p.name: p.read_bytes() for p in sorted(d.glob("*")) if p.is_file()} == first
+
+    def test_injected_chain_without_a_fallback_never_reaches_the_default(self, monkeypatch):
+        self._opened()
+        monkeypatch.setattr(W, "_default_mark_quote", lambda *a: pytest.fail("注入了取链函数的用例不许走到真备用源"))
+        W.run_for_date(self.D1, contracts_fn=self._broken(), closes_fn=closes_for({}))
+        assert _lot()["AAA"]["put"]["stale_days"] == 1
+
+    def test_production_default_is_wired(self, monkeypatch):
+        """没注入取链函数（生产）⇒ 缺省备用源真的接上了——上一条证明的是「测试不出网」，这一条证明「生产有它」。"""
+        sym = self._opened()
+        fn, calls = self._quote(sym)
+        monkeypatch.setattr(W, "_default_contracts", self._broken())
+        monkeypatch.setattr(W, "_default_mark_quote", fn)
+        W.run_for_date(self.D1, closes_fn=closes_for({}))
+        assert calls == [("AAA", [sym])] and _lot()["AAA"]["put"]["mark_source"] == "nasdaq"
+
+    def test_default_points_at_the_nasdaq_module(self, monkeypatch):
+        from alphabot import nasdaq_options
+        monkeypatch.setattr(nasdaq_options, "quote_held", lambda tk, syms: {"seen": (tk, syms)})
+        assert W._default_mark_quote("AAA", ["S"]) == {"seen": ("AAA", ["S"])}
+
+    def test_alphabot_live_panel_uses_the_same_reason_set(self):
+        from alphabot.service import AlphaBotService
+        assert AlphaBotService.WHEEL_NASDAQ_FALLBACK_REASONS == W.MARK_FALLBACK_REASONS
+
+    def test_sizing_pass_never_asks(self):
+        leg = {"symbol": "X", "premium": 3.0, "last_mark": 3.1, "last_mark_date": D0, "stale_days": 0}
+        lots = {"c": {"ticker": "AAA", "contracts": 1, "put": leg, "call": None, "shares": None}}
+        W._nav_estimate(0.0, lots, {"AAA": None}, None, as_of=self.D1, why_no_chain={"AAA": "stale_vintage"},
+                        mark_quote=lambda *a: pytest.fail("估额度那一遍不问备用源"))

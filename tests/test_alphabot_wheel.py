@@ -111,6 +111,50 @@ class TestOverview:
         assert v["close_unjudged"] == []
         assert set(WH.OPEN_OUTCOME_ZH) == set(W.OPEN_OUTCOMES)
 
+    def test_mark_fallback_is_passed_through_with_its_date_and_words(self):
+        """v0.45.854：收盘盯市问备用源的结果原样给页面，带上是哪一天的、失败原因的人话；没问过 ⇒ 空表。"""
+        assert WH.build_overview(_state())["mark_fallback"] == {}
+        st = _state()
+        st["meta"]["last_run"].update(date="2026-12-02", mark_fallback={
+            "EEE": {"source": "nasdaq", "cboe_reason": "stale_vintage", "ok": False, "reason": "vintage_not_as_of",
+                    "marked": [], "missed": ["S1"], "vintage_date": "2026-12-01", "quote_time": None},
+            "GGG": {"source": "nasdaq", "cboe_reason": "stale_vintage", "ok": True, "reason": None,
+                    "marked": ["S2"], "missed": [], "vintage_date": "2026-12-02", "quote_time": "2026-12-02T16:00:00"}})
+        fb = WH.build_overview(st)["mark_fallback"]
+        assert fb["EEE"]["reason_text"] == W.MARK_FALLBACK_FAIL_TEXT["vintage_not_as_of"] and fb["EEE"]["date"] == "2026-12-02"
+        assert fb["GGG"]["ok"] is True and fb["GGG"]["reason_text"] is None and fb["GGG"]["marked"] == ["S2"]
+
+    def test_banner_says_what_the_fallback_did(self):
+        """在 node 里真跑 `wheel.js::chainErrorText`。node 缺失 ⇒ 红（不 skip）。"""
+        import json
+        import shutil
+        import subprocess
+        node = shutil.which("node")
+        assert node, "需要 node 来真跑接货页横幅；本机 / CI 都应有 node"
+        src = (STATIC / "pages" / "wheel.js").read_text(encoding="utf-8")      # 本进程读一遍：选测登记表看不到 node 里的读
+        assert "export function chainErrorText" in src and "chainErrorText(tk, why, (d.mark_fallback || {})[tk])" in src
+        (STATIC / "lib.js").read_text(encoding="utf-8")
+        cases = {
+            "none": ["XOM", "stale_vintage", None],
+            "ok": ["XOM", "stale_vintage", {"source": "nasdaq", "ok": True, "date": "2026-12-03", "marked": ["S"], "missed": []}],
+            "fail": ["XOM", "stale_vintage", {"source": "nasdaq", "ok": False, "date": "2026-12-03", "reason": "vintage_not_as_of",
+                                              "reason_text": "备用源给的不是这一场的报价", "marked": ["A"], "missed": ["B"]}],
+            "raw": ["XOM", "stale_vintage", {"source": "nasdaq", "ok": False, "reason": "nasdaq_fetch_error:URLError",
+                                             "marked": [], "missed": ["B"]}],
+        }
+        script = (f"globalThis.document = {{ createElement: () => ({{}}), createTextNode: (s) => s }};\n"
+                  f"const {{ chainErrorText }} = await import({json.dumps((STATIC / 'pages' / 'wheel.js').as_uri())});\n"
+                  f"const cases = {json.dumps(cases)};\n"
+                  "console.log(JSON.stringify(Object.fromEntries(Object.entries(cases).map(([k, a]) => [k, chainErrorText(...a)]))));\n")
+        r = subprocess.run([node, "--input-type=module", "-e", script], capture_output=True, text=True, timeout=60)
+        assert r.returncode == 0, r.stderr[:600]
+        out = json.loads(r.stdout.strip().splitlines()[-1])
+        assert out["none"] == "XOM 今天没取到 CBOE 期权链：stale_vintage"
+        assert "2026-12-03 收盘盯市时持仓已改用纳斯达克的报价" in out["ok"] and "仍只认 CBOE" in out["ok"]
+        assert "备用源给的不是这一场的报价（B）" in out["fail"] and "沿用上次的盯市价；A 已按纳斯达克盯市" in out["fail"]
+        assert "vintage_not_as_of" not in out["fail"]
+        assert "最近一次收盘盯市时改问纳斯达克也没取全：nasdaq_fetch_error:URLError（B）" in out["raw"]
+
     def test_events_newest_first_with_a_word_for_each(self):
         v = WH.build_overview(_state())
         dates = [e["date"] for e in v["events"]]
