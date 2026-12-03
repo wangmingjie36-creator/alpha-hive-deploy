@@ -44,7 +44,7 @@ curl_cffi 不读系统代理；守卫核对两边一致）。
   sell_put_open.py --now           手动现在跑一次：窗口（15:15~15:59 ET）外只记一笔 outside_window、不开仓；
                                    不等 15:30、也不看当天跑没跑过（v0.45.810 的 plist 调的就是它，未重装前行为不变）
   sell_put_open.py --print-plist   打印 launchd plist
-  sell_put_open.py --install       写 plist 并（重新）登记到 launchd：先卸旧任务、等它真的消失再装；原 plist 不同就另存 `.bak`
+  sell_put_open.py --install       写 plist 并（重新）登记到 launchd：任务正在跑就拒装；先卸旧任务、等它真的消失再写再装；原 plist 不同就另存 `.bak`（只留第一份）
 
 装（要用生产克隆里的这份：`~/Desktop` 下的检出 launchd 读不了；生产克隆要先快进到含 `--install` 的版本，否则这条只报
 「未知参数」、什么都不动）。装的时候若正在 15:30~15:59 ET、当天还没跑过，装完一分钟内就会跑（RunAtLoad）：
@@ -57,6 +57,7 @@ from __future__ import annotations
 import argparse
 import os
 import plistlib
+import re
 import subprocess
 import sys
 import time
@@ -97,6 +98,14 @@ def _trading_day(d: date) -> bool:
     return W.expected_session(d.isoformat()) == d.isoformat()
 
 
+def _as_et(now_et: Optional[datetime]) -> datetime:
+    """时刻一律换成美东再判（`--tick` 与 `--now` 同一口径）；不带时区的拒收——不知道它是哪只钟。"""
+    now = now_et or datetime.now(ET)
+    if now.tzinfo is None:
+        raise ValueError("now_et 必须带时区：时段按美东判，不按本机钟")
+    return now.astimezone(ET)
+
+
 def _run_open(now: datetime, as_of: str, runner: Optional[Callable]) -> int:
     """真跑 phase="open"，打一行结果（`--now` 与 `--tick` 共用）。抛了 / 没动账就返回了 ⇒ 记 error（当晚 mark 据此报 P2）。"""
     import sell_put_wheel as W
@@ -121,7 +130,7 @@ def run_now(now_et: Optional[datetime] = None, *, runner: Optional[Callable] = N
             trading_day: Optional[Callable[[date], bool]] = None) -> int:
     """手动 `--now`（也是 v0.45.810 那份 plist 调的入口）：休市不跑不记；窗口外只记 outside_window；窗口内直接跑。"""
     import sell_put_wheel as W
-    now = now_et or datetime.now(ET)
+    now = _as_et(now_et)
     as_of = now.date().isoformat()
     if not (trading_day or _trading_day)(now.date()):
         print(f"sell_put_open: {as_of} 休市，不跑")
@@ -137,10 +146,7 @@ def tick(now_et: Optional[datetime] = None, *, runner: Optional[Callable] = None
          trading_day: Optional[Callable[[date], bool]] = None) -> int:
     """launchd 每分钟一次（v0.45.853）。时段只按美东判，规则见模块 docstring「每次 `--tick`」；不该动的时候不写、不打印。"""
     import sell_put_wheel as W
-    now = now_et or datetime.now(ET)
-    if now.tzinfo is None:
-        raise ValueError("now_et 必须带时区：时段按美东判，不按本机钟")
-    now = now.astimezone(ET)
+    now = _as_et(now_et)
     if (now.hour, now.minute) < tuple(W.OPEN_AT_ET):
         return EXIT_OK                       # 还没到 15:30：窗口虽从 15:15 起，自动触发不提前开
     if not (trading_day or _trading_day)(now.date()):
@@ -155,8 +161,9 @@ def tick(now_et: Optional[datetime] = None, *, runner: Optional[Callable] = None
         return _run_open(now, as_of, runner)
     if rec:
         return EXIT_OK                       # 窗口已过、当天已记过（outside_window）：只记一次
-    W.record_open_outcome(as_of, "outside_window", f"{now:%H:%M} ET 才核对到，已过盘中开仓窗口（机器睡过了窗口？）",
-                          only_if_absent=True)
+    if not W.record_open_outcome(as_of, "outside_window", f"{now:%H:%M} ET 才核对到，已过盘中开仓窗口（机器睡过了窗口？）",
+                                 only_if_absent=True):
+        return EXIT_OK                       # 持锁再核对时已有记录（别的进程刚写了）：不另记、不打印
     print(f"sell_put_open: {as_of} {now:%H:%M} ET 才核对到、已过窗口，只记 outside_window")
     return EXIT_OUTSIDE
 
@@ -202,6 +209,15 @@ def _loaded(run) -> bool:
     return _launchctl(run, "print", f"gui/{os.getuid()}/{LABEL}").returncode == 0
 
 
+def _running(run) -> bool:
+    """任务此刻正在跑（`launchctl print` 顶层那行 `state = running`；嵌套的事件源写 `state = active`，不算）。"""
+    r = _launchctl(run, "print", f"gui/{os.getuid()}/{LABEL}")
+    if r.returncode != 0:
+        return False
+    m = re.search(r"^\tstate = (.+)$", r.stdout or "", re.M)
+    return bool(m) and m.group(1).strip() == "running"
+
+
 def _bootout_and_wait(run, sleep: Callable[[float], None], tries: int = 20) -> bool:
     """卸掉旧任务并等它真的从 launchd 里消失（bootout 返回时任务可能还在收尾，紧跟着 bootstrap 会报 Input/output error；
     同 `alphabot.autostart`）。→ 最后是否已不在。"""
@@ -214,8 +230,8 @@ def _bootout_and_wait(run, sleep: Callable[[float], None], tries: int = 20) -> b
 
 
 def install(*, python: str = PYTHON, script=None, run=None, sleep: Callable[[float], None] = time.sleep) -> int:
-    """写 plist（原来的内容不同就另存 `.bak`，回滚用）→ 卸旧任务并等它消失 → 登记 → 核对已登记。
-    → 0 装好 / 1 launchd 那步没成 / 2 拒装（代码在 launchd 读不了的目录、解释器不是绝对路径）。"""
+    """任务正在跑就拒装 → 卸旧任务并等它消失 → 写 plist（原内容不同且还没有 `.bak` 就另存一份，回滚用；只留第一份）→ 登记 → 核对已登记。
+    → 0 装好 / 1 正在跑或 launchd 那步没成 / 2 拒装（代码在 launchd 读不了的目录、解释器不是绝对路径）。"""
     run = _launch_runner(run)
     script = Path(script or __file__).resolve()
     why = code_dir_problem(script)
@@ -224,18 +240,24 @@ def install(*, python: str = PYTHON, script=None, run=None, sleep: Callable[[flo
     if why:
         print(f"sell_put_open: {why}", file=sys.stderr)
         return 2
+    if _running(run):
+        # bootout 会 SIGTERM 正在跑的那一轮：`_finish_open` 依次写 events / lots / meta，杀在中间就是半截账
+        print("sell_put_open: 任务此刻正在跑（盘中开仓进行中），等它跑完（约一分钟）再装；什么都没改", file=sys.stderr)
+        return 1
     dest, logs = plist_path(), _log_dir()
     body = render_plist(python=python, script=str(script), log_dir=str(logs))
+    if not _bootout_and_wait(run, sleep):
+        # 先卸再写：卸不掉就什么都不写，磁盘上的 plist 与 launchd 里登记的仍是同一份
+        print("sell_put_open: 旧任务卸不掉（bootout 后仍登记着），什么都没改", file=sys.stderr)
+        return 1
     dest.parent.mkdir(parents=True, exist_ok=True)
     logs.mkdir(parents=True, exist_ok=True)
-    if dest.exists() and dest.read_bytes() != body:
-        dest.with_name(dest.name + ".bak").write_bytes(dest.read_bytes())
+    bak = dest.with_name(dest.name + ".bak")
+    if dest.exists() and dest.read_bytes() != body and not bak.exists():
+        bak.write_bytes(dest.read_bytes())          # 只留第一份：回滚到装 --tick 之前的那份，不被后来的重装盖掉
     tmp = dest.with_name(dest.name + ".tmp")
     tmp.write_bytes(body)
     os.replace(tmp, dest)
-    if not _bootout_and_wait(run, sleep):
-        print(f"sell_put_open: plist 写好了（{dest}），但旧任务卸不掉（bootout 后仍登记着），没装新的", file=sys.stderr)
-        return 1
     r = _launchctl(run, "bootstrap", f"gui/{os.getuid()}", str(dest))
     if r.returncode != 0 or not _loaded(run):
         print(f"sell_put_open: plist 写好了（{dest}），但 launchctl bootstrap 没成功："

@@ -998,10 +998,10 @@ def _check_open_ran(as_of: str, meta: Dict) -> None:
         _note_item(f"open:{it.get('kind')}", it.get("detail"))
 
 
-def record_open_outcome(as_of: str, outcome: str, detail: Optional[str], *, only_if_absent: bool = False) -> None:
+def record_open_outcome(as_of: str, outcome: str, detail: Optional[str], *, only_if_absent: bool = False) -> bool:
     """盘中入口没跑成 run_for_date 时（窗口外 / 抛了）也落一笔，mark 阶段据此报 P2；跑成了由 `_finish_open` 记。
     `only_if_absent`（v0.45.853，自动触发错过窗口时用）：当天已有任何记录就不写——每分钟一次的核对只记一次，
-    也不拿 outside_window 盖掉更具体的 error。"""
+    也不拿 outside_window 盖掉更具体的 error。→ 这一笔写了没有。"""
     if outcome not in OPEN_OUTCOMES:
         raise ValueError(outcome)
     p = _paths()
@@ -1010,9 +1010,10 @@ def record_open_outcome(as_of: str, outcome: str, detail: Optional[str], *, only
         meta = _load_meta()
         prev = meta.get("last_open_run") or {}
         if prev.get("date") == as_of and (prev.get("outcome") == "ran" or only_if_absent):
-            return                                  # 同一天已经跑成过（比如手动补跑后又被 launchd 补触发），不覆盖
+            return False                            # 同一天已经跑成过（比如手动补跑后又被 launchd 补触发），不覆盖
         meta["last_open_run"] = {"date": as_of, "outcome": outcome, "detail": detail}
         ledger_io.write_json(p["meta"], _scrub(meta))
+    return True
 
 
 def open_outcome_on(as_of: str) -> Optional[Dict]:
@@ -1339,7 +1340,7 @@ if __name__ == "__main__":  # pragma: no cover - 命令行：看进度（只读�
     ap = argparse.ArgumentParser(description="接货型卖 put 纸面账本")
     ap.add_argument("--run", metavar="YYYY-MM-DD", help="手动跑某一天（写账本）")
     ap.add_argument("--phase", choices=PHASES, default="mark",
-                    help="缺省 mark（只结算 + 盯市，与收盘后扫描相同）；盘中开仓走 sell_put_open.py --now")
+                    help="缺省 mark（只结算 + 盯市，与收盘后扫描相同）；盘中开仓由 launchd 每分钟调 sell_put_open.py --tick；手动补跑用 --now")
     args = ap.parse_args()
     if args.run:
         print(run_for_date(args.run, phase=args.phase))

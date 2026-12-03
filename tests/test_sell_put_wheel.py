@@ -1357,18 +1357,41 @@ class TestOpenTick:
         import sell_put_open as O
         with pytest.raises(ValueError):
             O.tick(datetime(2027, 3, 15, 15, 30), runner=self._recording([]), trading_day=_trading)
+        with pytest.raises(ValueError):
+            O.run_now(datetime(2027, 3, 15, 15, 30), runner=self._recording([]), trading_day=_trading)
+
+    def test_manual_now_is_judged_in_et_too(self):
+        """`--now` 与 `--tick` 同一口径：本机 12:30（UTC-7，2027-03-15）= 15:30 ET ⇒ 在窗口内照跑，不按本机钟点判成窗口外。"""
+        import sell_put_open as O
+        calls = []
+        assert O.run_now(datetime(2027, 3, 15, 12, 30, tzinfo=LOCAL), runner=self._recording(calls),
+                         trading_day=_trading) == O.EXIT_OK
+        assert calls == [("2027-03-15", "open")]
+
+    def test_a_late_tick_that_lost_the_race_neither_logs_nor_claims_outside_window(self, monkeypatch, capsys):
+        """不持锁那一眼没看到记录、持锁写时别的进程已写了：不另记，也不打印「只记 outside_window」、不返回 EXIT_OUTSIDE。"""
+        import sell_put_open as O
+        assert W.record_open_outcome(D_LIVE, "error", "别的进程刚写的") is True
+        monkeypatch.setattr(W, "open_outcome_on", lambda as_of: None)
+        assert O.tick(self._et(16, 10), runner=self._recording([]), trading_day=_trading) == O.EXIT_OK
+        assert capsys.readouterr() == ("", "") and W._load_meta()["last_open_run"]["detail"] == "别的进程刚写的"
+
+    def test_record_open_outcome_says_whether_it_wrote(self):
+        assert W.record_open_outcome(D_LIVE, "outside_window", "a", only_if_absent=True) is True
+        assert W.record_open_outcome(D_LIVE, "outside_window", "b", only_if_absent=True) is False
+        assert W._load_meta()["last_open_run"]["detail"] == "a"
 
 
 class FakeLaunchctl:
     """假 launchctl：记下动词。`lingering` = bootout 之后 print 还报「在」几次（任务还在收尾）；`never_unloads` = 一直卸不掉。"""
 
-    def __init__(self, loaded=True, bootstrap_rc=0, lingering=0, never_unloads=False):
+    def __init__(self, loaded=True, bootstrap_rc=0, lingering=0, never_unloads=False, running=False):
         self.calls, self.is_loaded, self.bootstrap_rc = [], loaded, bootstrap_rc
-        self.lingering, self.never_unloads, self.pending = lingering, never_unloads, 0
+        self.lingering, self.never_unloads, self.pending, self.running = lingering, never_unloads, 0, running
 
     def __call__(self, cmd, **kw):
         assert cmd[0] == "/bin/launchctl" and kw.get("check") is False
-        verb = cmd[1]
+        verb, out = cmd[1], ""
         self.calls.append(verb)
         if verb == "bootout":
             rc, self.pending = (0 if self.is_loaded else 3), self.lingering
@@ -1376,6 +1399,8 @@ class FakeLaunchctl:
                 self.is_loaded = False
         elif verb == "print":
             rc = 0 if self.is_loaded else 113
+            if rc == 0:      # 与真 launchctl 同形：顶层一行 state，嵌套的事件源写 active
+                out = f"gui/501/x = {{\n\tstate = {'running' if self.running else 'not running'}\n\t\tstate = active\n}}\n"
             if self.pending:
                 self.pending -= 1
                 if not self.pending and not self.never_unloads:
@@ -1385,7 +1410,7 @@ class FakeLaunchctl:
             self.is_loaded = rc == 0
         else:
             raise AssertionError(f"没想到会调 launchctl {verb}")
-        return subprocess.CompletedProcess(cmd, rc, "", "fake: failed" if rc else "")
+        return subprocess.CompletedProcess(cmd, rc, out, "fake: failed" if rc else "")
 
 
 @pytest.fixture
@@ -1412,7 +1437,7 @@ class TestOpenInstall:
         old = dest.read_bytes()
         lc = FakeLaunchctl(loaded=True)
         assert O.install(python="/py/python3", script=self.PROD, run=lc, sleep=self.nap) == 0
-        assert lc.calls == ["bootout", "print", "bootstrap", "print"]
+        assert lc.calls == ["print", "bootout", "print", "bootstrap", "print"]
         doc = plistlib.loads(dest.read_bytes())
         assert doc["ProgramArguments"] == ["/py/python3", str(self.PROD), "--tick"] and doc["StartInterval"] == O.TICK_SEC
         assert doc["StandardOutPath"] == str(fake_home / ".claude" / "logs" / "sell_put_open.out.log")
@@ -1432,13 +1457,37 @@ class TestOpenInstall:
         import sell_put_open as O
         lc, naps = FakeLaunchctl(loaded=True, lingering=2), []
         assert O.install(python="/py/python3", script=self.PROD, run=lc, sleep=naps.append) == 0
-        assert lc.calls == ["bootout", "print", "print", "print", "bootstrap", "print"] and naps == [0.25, 0.25]
+        assert lc.calls == ["print", "bootout", "print", "print", "print", "bootstrap", "print"] and naps == [0.25, 0.25]
+
+    def test_a_job_that_is_running_right_now_is_not_touched(self, fake_home, capsys):
+        """bootout 会 SIGTERM 正在跑的那一轮（`_finish_open` 依次写 events / lots / meta，杀在中间就是半截账）⇒ 拒装、什么都不写。"""
+        import sell_put_open as O
+        lc = FakeLaunchctl(loaded=True, running=True)
+        assert O.install(python="/py/python3", script=self.PROD, run=lc, sleep=self.nap) == 1
+        assert lc.calls == ["print"] and not O.plist_path().exists() and "正在跑" in capsys.readouterr().err
+
+    def test_a_job_that_is_loaded_but_idle_is_replaced(self, fake_home):
+        """嵌套事件源的 `state = active` 不算「正在跑」。"""
+        import sell_put_open as O
+        assert O.install(python="/py/python3", script=self.PROD, run=FakeLaunchctl(loaded=True), sleep=self.nap) == 0
+
+    def test_the_first_backup_survives_later_reinstalls(self, fake_home):
+        """`.bak` 只留第一份（装 --tick 之前那份）：之后内容不同的重装不盖掉它，回滚目标不丢。"""
+        import sell_put_open as O
+        dest = O.plist_path()
+        dest.parent.mkdir(parents=True)
+        dest.write_bytes(b"810")
+        assert O.install(python="/py/python3", script=self.PROD, run=FakeLaunchctl(), sleep=self.nap) == 0
+        dest.write_bytes(b"something later")
+        assert O.install(python="/py/python3", script=self.PROD, run=FakeLaunchctl(), sleep=self.nap) == 0
+        assert dest.with_name(dest.name + ".bak").read_bytes() == b"810"
 
     def test_an_old_job_that_never_unloads_is_reported_and_nothing_is_bootstrapped(self, fake_home, capsys):
         import sell_put_open as O
         lc = FakeLaunchctl(loaded=True, never_unloads=True)
         assert O.install(python="/py/python3", script=self.PROD, run=lc, sleep=self.nap) == 1
         assert "bootstrap" not in lc.calls and "卸不掉" in capsys.readouterr().err
+        assert not O.plist_path().exists()          # 先卸再写：卸不掉就不写，磁盘与 launchd 不会各是一份
 
     def test_bootstrap_failure_is_reported(self, fake_home, capsys):
         import sell_put_open as O
