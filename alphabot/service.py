@@ -43,6 +43,7 @@ from alphabot import options_compare as OC
 from alphabot import premium as PM
 from alphabot import price_alerts as PA
 from alphabot import sector_map as SM
+from alphabot import futures as FU
 from alphabot import price_events as PE
 from alphabot import price_intraday as PI
 from alphabot import relative_strength as RS
@@ -381,7 +382,7 @@ class AlphaBotService:
                  ohlc_fn=None, minute_fn=None, thesis_fetch_fn=None, thesis_config_path=None,
                  sector_holdings_fn=None, sector_quotes_fn=None, sector_etf_fn=None,
                  flow_stock_fn=None, flow_etf_fn=None, hedge_quotes_fn=None, wheel_quote_fn=None, wheel_nasdaq_fn=None, vprofile_fn=None,
-                 rs_fetch_fn=None):
+                 rs_fetch_fn=None, futures_quotes_fn=None, futures_bars_fn=None, futures_vx_fn=None):
         self.fetch_fn = fetch_fn
         self.bars_fn = bars_fn or _default_bars
         # 价格页 K 线的开高低（v0.45.762）：`ohlc_fn(标的) -> ({日期: {open, high, low, close}}, {n, reason, …})`。
@@ -454,6 +455,19 @@ class AlphaBotService:
         self._sector_etf_note: Optional[dict] = None
         self._sector_etf_retry_at = 0.0
         self._sector_lock = threading.Lock()
+        # 「期指」页（v0.45.856）：`futures_quotes_fn(代码表) -> (报价, meta)`、`futures_bars_fn(代码) -> (分钟线, meta)`、
+        # `futures_vx_fn() -> (VIX 期货, meta)`。缺省接线规则同 `sector_*`（注入了日线而没给它们 ⇒ 不取，免得测试出网；演示 ⇒ 不取）。
+        # 只在内存：`_fut_cache = {键: (取到的时刻, 值, 美东时刻文本)}`、`_fut_fail = {键: (最早再试的时刻, meta)}`；
+        # `_fut_close_basis = {(合约, 现货收盘日): 收盘基差}`——收盘那一刻的基差定了就不变，一天每对只算一次
+        self.futures_quotes_fn = futures_quotes_fn
+        self.futures_bars_fn = futures_bars_fn
+        self.futures_vx_fn = futures_vx_fn
+        self._futures_default = bars_fn is None and not demo
+        self._fut_cache: Dict[tuple, tuple] = {}
+        self._fut_fail: Dict[tuple, tuple] = {}
+        self._fut_close_basis: Dict[tuple, dict] = {}
+        self._fut_close_pending: set = set()      # 收盘基差还等着期货线走过收盘那一分钟的对：这几对改按短间隔重取
+        self._futures_lock = threading.Lock()
         # 「资金」子页（v0.45.795）：`flow_stock_fn(标的, known_market=) -> (逐日行, meta)`（东方财富）、
         # `flow_etf_fn(代码表) -> ({代码: 净值历史}, meta)`（道富）。缺省接线规则同 `sector_*`（注入了日线而没给它们 ⇒ 不取，
         # 免得测试出网；演示 ⇒ 不取）。只在内存：`_flow_stock = {标的: (取到的时刻, 逐日行, meta, 美东时刻文本)}`、
@@ -536,7 +550,7 @@ class AlphaBotService:
                       "flow_stock_fetches": 0, "flow_etf_fetches": 0, "flow_cache_hits": 0, "flow_failures": 0,
                       "vprofile_fetches": 0, "vprofile_failures": 0,
                       "wheel_live_failures": 0, "price_events_failures": 0, "price_events_unreadable": 0,
-                      "rs_failures": 0}
+                      "rs_failures": 0, "futures_fetches": 0, "futures_cache_hits": 0, "futures_failures": 0}
 
     # ── 路径（调用时求值）
     def state_dir(self) -> Path:
@@ -1175,6 +1189,219 @@ class AlphaBotService:
                              "multi_sector": holdings.get("multi_sector") or {},
                              "refresh_failed": ({**hnote, "reason_zh": SM.REASONS.get(hnote.get("reason"), hnote.get("reason"))}
                                                 if hnote else None)}})
+
+    # ── 「期指」页（v0.45.856）
+    def _fut_cached(self, key: tuple, ttl: float, fail_ttl: float, fetch: Callable[[], tuple]):
+        """`fetch() -> (值 | None, meta)` 带缓存与失败冷却。返回 `(值 | None, 取到多久了 | None, 这次失败的 meta | None)`：
+        刷新失败而手上有旧的 ⇒ 旧值 + 失败 meta（页面写「刷新失败、显示的是 N 分钟前的」）。"""
+        now = self.clock()
+        ent, failed = self._fut_cache.get(key), None
+        if ent is not None and now - ent[0] < ttl:
+            self.stats["futures_cache_hits"] += 1
+        elif key in self._fut_fail and now < self._fut_fail[key][0]:
+            failed = self._fut_fail[key][1]
+        else:
+            self.stats["futures_fetches"] += 1
+            try:
+                val, meta = fetch()
+            except Exception as e:  # noqa: BLE001 - 取数函数本该不抛；抛了也只是这一块没数
+                val, meta = None, {"reason": "fetch_error", "detail": type(e).__name__}
+            if val is None or (isinstance(val, list) and not val):
+                self.stats["futures_failures"] += 1
+                failed = dict(meta or {}) or {"reason": "fetch_error"}
+                wait = fail_ttl
+                if failed.get("reason") == "rate_limited" and isinstance(failed.get("retry_after_sec"), (int, float)):
+                    wait = max(float(failed["retry_after_sec"]), 1.0)
+                self._fut_fail[key] = (now + wait, failed)
+            else:
+                ent = self._fut_cache[key] = (now, val, self.now_fn().isoformat(timespec="seconds"))
+                self._fut_fail.pop(key, None)
+        if failed is not None:
+            failed = {**failed, "reason_zh": FU.REASONS.get(failed.get("reason"), failed.get("reason"))}
+            if key in self._fut_fail and failed.get("reason") == "rate_limited":
+                failed["retry_after_sec"] = max(0.0, round(self._fut_fail[key][0] - now, 0))
+        return (ent[1] if ent else None), (round(now - ent[0], 0) if ent else None), failed
+
+    def _fut_bars(self, symbol: str, ttl: float) -> Tuple[List[dict], Optional[dict]]:
+        fn = self.futures_bars_fn or (FU.fetch_bars if self._futures_default else None)
+        if fn is None:
+            return [], {"reason": "no_fetcher", "reason_zh": FU.REASONS["no_fetcher"]}
+        val, _age, failed = self._fut_cached(("bars", symbol), ttl, FU.RULES["bars_fail_ttl_sec"], lambda: fn(symbol))
+        return (val or []), failed
+
+    def _cash_close_at(self, day: str) -> Optional[datetime]:
+        """`day` 那天现货的收盘时刻（美东，带时区；提前收盘日按日历）。判不了 ⇒ None（调用方就不做「收盘后才取」的核对）。"""
+        try:
+            d = datetime.fromisoformat(day).replace(hour=12, tzinfo=ET)
+            hh, mm = (int(x) for x in market_session(d)["close"].split(":"))
+            return d.replace(hour=hh, minute=mm)
+        except (TypeError, ValueError):
+            return None
+
+    def _cash_close_hhmm(self, day: str) -> Optional[str]:
+        at = self._cash_close_at(day)
+        return at.strftime("%H:%M") if at else None
+
+    def futures(self, selected: str = "ES", refresh: bool = False) -> dict:
+        """「期指」页：四大股指期货 + 现货指数 + 原油 / 黄金 / 10 年美债（Yahoo 报价，一个请求）、选中那只的这一场分钟线、
+        同一分钟两根分钟线算的基差、VIX 月度期货（CBOE）。口径见 `alphabot.futures`。只展示。"""
+        base = {"available": False, "rules": FU.public_rules(), "disclaimer": FU.DISCLAIMER,
+                "vix_reads": {k: {"zh": v[0], "read": v[1]} for k, v in DR.VIX_TERM_READS.items()}}
+
+        def fail(reason, **extra):
+            return clean_json(base | {"reason": reason, "reason_zh": FU.REASONS.get(reason, reason)} | extra)
+        if self.demo:
+            return fail("demo")
+        keys = [f["key"] for f in FU.INDEX_FUTURES]
+        sel = str(selected or "ES").upper()
+        if sel not in keys:
+            raise BadRequest(f"不认识的期指：{selected}（可选 {'、'.join(keys)}）", "key")
+        with self._futures_lock:
+            now_dt = self.now_fn().astimezone(ET)
+            now_ts = now_dt.timestamp()
+            sess = market_session(now_dt)
+            # 报价：期货有一只还在交易就按盘中节奏（60 秒），全都休市按闲时（10 分钟）
+            prev = self._fut_cache.get(("quotes",))
+            fut_live = prev is None or any(FU.quote_status(prev[1].get(f["symbol"]), now_ts)["live"] for f in FU.INDEX_FUTURES)
+            ttl = FU.RULES["quote_ttl_live_sec"] if fut_live else FU.RULES["quote_ttl_idle_sec"]
+            if refresh:
+                ttl = min(ttl, FU.RULES["quote_fail_ttl_sec"])
+            qfn = self.futures_quotes_fn or (FU.fetch_quotes if self._futures_default else None)
+            if qfn is None:
+                return fail("no_fetcher")
+            quotes, q_age, q_failed = self._fut_cached(("quotes",), ttl, FU.RULES["quote_fail_ttl_sec"],
+                                                       lambda: qfn(FU.all_symbols()))
+            if quotes is None:
+                return fail((q_failed or {}).get("reason") or "fetch_error", detail=(q_failed or {}).get("detail"),
+                            retry_after_sec=(q_failed or {}).get("retry_after_sec"))
+
+            def qblock(q, status=True):
+                if not q:
+                    return {"reason": "no_quote"}
+                chg, chg_pct = FU.change(q)
+                out = {"price": q.get("price"), "prev_close": q.get("prev_close"), "change": chg, "change_pct": chg_pct,
+                       "last_trade_et": FU.utc_iso(q.get("time")), "state": q.get("state"), "delay_min": q.get("delay_min"),
+                       "name": q.get("name"), "contract": q.get("contract"), "contract_symbol": q.get("contract_symbol"),
+                       "expiry": q.get("expiry")}
+                if status:
+                    out.update(FU.quote_status(q, now_ts))
+                if q.get("expiry"):
+                    try:
+                        out["days_to_expiry"] = (datetime.fromisoformat(q["expiry"]).date() - now_dt.date()).days
+                    except ValueError:
+                        pass
+                return out
+
+            rows, chart, bars_failed = [], None, []
+            for f in FU.INDEX_FUTURES:
+                q, cq = quotes.get(f["symbol"]), quotes.get(f["cash"])
+                is_sel = f["key"] == sel
+                row = {**{k: f[k] for k in ("key", "symbol", "name", "cash", "cash_name")}, "selected": is_sel,
+                       "quote": qblock(q), "cash_quote": qblock(cq, status=False)}
+                csym = (q or {}).get("contract_symbol")
+                # 报价延迟 + 余量之内的那根还没收完：盘中基差与走势图都只用收完的线（缓存里的原样留着，用的时候切）
+                delay = FU.forming_cut_sec(q)
+                cash_delay = FU.forming_cut_sec(cq, default=0)
+                fut_live = FU.quote_status(q, now_ts)["live"]
+                fb: List[dict] = []
+                dropped = 0
+                if not csym:
+                    row["basis"] = {"reason": "no_contract"}
+                elif sess["live"]:
+                    t = FU.RULES["bars_ttl_selected_sec"] if is_sel else FU.RULES["bars_ttl_other_sec"]
+                    raw_fb, ff = self._fut_bars(csym, t)
+                    raw_cb, cf = self._fut_bars(f["cash"], t)
+                    bars_failed += [x | {"symbol": s} for x, s in ((ff, csym), (cf, f["cash"])) if x]
+                    fb, dropped = FU.drop_forming(raw_fb, now_ts, delay)
+                    cb = FU.drop_forming(raw_cb, now_ts, cash_delay)[0]
+                    lb = FU.live_basis(fb, cb, sess["date_et"]) if fb and cb else {"reason": "no_bars"}
+                    row["basis"] = {"mode": "live", **lb}
+                    row["prev_close_basis"] = (FU.close_basis(fb, cb, before_date=sess["date_et"], close_of=self._cash_close_hhmm)
+                                               if fb and cb else {"reason": "no_bars"})
+                else:
+                    cash_day = (FU.utc_iso((cq or {}).get("time")) or "")[:10]
+                    ck = (csym, cash_day)
+                    cbz = self._fut_close_basis.get(ck)
+                    pending = ck in self._fut_close_pending
+                    retry = FU.RULES["close_pending_retry_sec"]
+                    if is_sel or cbz is None:
+                        if is_sel:
+                            t = FU.RULES["bars_ttl_selected_sec"] if fut_live else FU.RULES["bars_ttl_idle_sec"]
+                        else:
+                            t = retry if pending else FU.RULES["bars_ttl_idle_sec"]
+                        raw_fb, ff = self._fut_bars(csym, t)
+                        if ff:
+                            bars_failed.append(ff | {"symbol": csym})
+                        fb, dropped = FU.drop_forming(raw_fb, now_ts, delay)
+                    if cbz is None:
+                        # 指数分钟线必须是收盘后取的：收盘前取的那份最后一根是 15:5x，会被当成收盘价（页面跨收盘开着时就会这样）
+                        close_at = self._cash_close_at(cash_day)
+                        ent = self._fut_cache.get(("bars", f["cash"]))
+
+                        def before_close(e, close_at=close_at):
+                            return e is not None and close_at is not None and datetime.fromisoformat(e[2]) < close_at
+                        t = 0 if before_close(ent) else (retry if pending else FU.RULES["bars_ttl_idle_sec"])
+                        raw_cb, cf = self._fut_bars(f["cash"], t)
+                        if cf:
+                            bars_failed.append(cf | {"symbol": f["cash"]})
+                        cb = FU.drop_forming(raw_cb, now_ts, cash_delay)[0]
+                        if before_close(self._fut_cache.get(("bars", f["cash"]))):
+                            cbz = {"reason": "close_pending"}
+                        else:
+                            cbz = FU.close_basis(fb, cb, close_of=self._cash_close_hhmm) if fb and cb else {"reason": "no_bars"}
+                        if cbz.get("reason") is None and cbz.get("cash_date") == cash_day:
+                            self._fut_close_basis[ck] = cbz
+                            self._fut_close_pending.discard(ck)
+                        elif cbz.get("reason") == "close_pending":
+                            late = close_at is not None and now_dt > close_at + timedelta(minutes=FU.RULES["close_pending_max_min"])
+                            if late:                    # 不整晚每分钟重取；之后按闲时间隔再试
+                                cbz = {**cbz, "reason": "close_unconfirmed"}
+                                self._fut_close_pending.discard(ck)
+                            else:
+                                self._fut_close_pending.add(ck)
+                    row["basis"] = {"mode": "close", **cbz}
+                    row["implied_cash"] = FU.implied_cash((q or {}).get("price"), cbz)
+                b = row["basis"]
+                cash_ref = b.get("cash_price") or b.get("cash_close")
+                if b.get("basis") is not None and cash_ref:
+                    b["basis_pct"] = round(b["basis"] / cash_ref * 100, 4)
+                if b.get("reason"):
+                    b["reason_zh"] = FU.REASONS.get(b["reason"], b["reason"])
+                if is_sel:
+                    sl = FU.session_slice(fb)
+                    ref = row.get("prev_close_basis") if sess["live"] else row["basis"]
+                    chart = {"key": f["key"], "contract": (q or {}).get("contract"), "dropped_forming": dropped,
+                             "points": [{"et": x["et"], "close": x["close"], "high": x["high"], "low": x["low"]} for x in sl],
+                             "session_start_et": sl[0]["et"] if sl else None,
+                             "ref": ({"price": ref["fut_price"], "fut_et": ref["fut_et"], "cash_date": ref["cash_date"],
+                                      "cash_close": ref["cash_close"]} if ref and ref.get("reason") is None else None),
+                             "reason": None if sl else "no_bars"}
+                rows.append(row)
+
+            others = [{**f, "quote": qblock(quotes.get(f["symbol"]))} for f in FU.OTHER_FUTURES]
+
+            vfn = self.futures_vx_fn or (FU.fetch_vx if self._futures_default else None)
+            vix: dict = {"spot": qblock(quotes.get(FU.VIX_SPOT), status=False)}
+            if vfn is None:
+                vix["reason"] = "no_fetcher"
+            else:
+                vx, vx_age, vx_failed = self._fut_cached(("vx",), FU.RULES["vx_ttl_sec"], FU.RULES["vx_fail_ttl_sec"], vfn)
+                if vx is None:
+                    vix.update(reason=(vx_failed or {}).get("reason") or "fetch_error", refresh_failed=vx_failed)
+                else:
+                    vix.update(reason=None, rows=vx["rows"], updated_et=vx.get("updated_et"),
+                               n_weekly_skipped=vx.get("n_weekly_skipped"), age_sec=vx_age, refresh_failed=vx_failed,
+                               term=FU.vx_term(vix["spot"].get("price"), vx["rows"]))
+            if vix.get("reason"):
+                vix["reason_zh"] = FU.REASONS.get(vix["reason"], vix["reason"])
+
+            return clean_json(base | {
+                "available": True, "selected": sel, "session": sess, "now_et": now_dt.isoformat(timespec="seconds"),
+                "refresh_sec": FU.RULES["quote_ttl_live_sec"],
+                "quotes": {"age_sec": q_age, "fetched_at": self._fut_cache.get(("quotes",), (None, None, None))[2],
+                           "refresh_failed": q_failed},
+                "index": rows, "others": others, "chart": chart, "vix": vix,
+                "bars_failed": bars_failed})
 
     # ── 「资金」子页（v0.45.795）
     def _flow_stock_part(self, t: str, sess: dict, refresh: bool) -> dict:
