@@ -1,0 +1,1215 @@
+{
+  "date": "2026-12-04",
+  "timestamp": "2026-12-04T15:03:20.113969",
+  "system_status": "✅ 蜂群协作完成",
+  "phase_completed": "完整蜂群流程 (Swarm Mode)",
+  "data_quality_summary": {
+    "total_tickers": 30,
+    "degraded_count": 0,
+    "critical_count": 0,
+    "degraded_pct": 0.0,
+    "has_quality_issue": false
+  },
+  "swarm_metadata": {
+    "total_agents": 7,
+    "tickers_analyzed": 30,
+    "resonances_detected": 8,
+    "pheromone_board_entries": 80
+  },
+  "concentration_analysis": {
+    "concentration_risk": "low",
+    "risk_score": 0.0,
+    "sector_breakdown": {
+      "Technology": {
+        "tickers": [
+          "MSFT",
+          "META"
+        ],
+        "pct": 28.6
+      },
+      "Healthcare": {
+        "tickers": [
+          "VKTX"
+        ],
+        "pct": 14.3
+      },
+      "Communication": {
+        "tickers": [
+          "AMC",
+          "NFLX"
+        ],
+        "pct": 28.6
+      },
+      "Consumer": {
+        "tickers": [
+          "COST"
+        ],
+        "pct": 14.3
+      },
+      "Aerospace": {
+        "tickers": [
+          "RKLB"
+        ],
+        "pct": 14.3
+      }
+    },
+    "correlation_warnings": [],
+    "factor_clusters": {},
+    "recommendations": [
+      "✅ 板块分布合理，相关性风险可控"
+    ],
+    "summary": "7个高分标的 | Technology占29%",
+    "tickers_analyzed": [
+      "MSFT",
+      "META",
+      "VKTX",
+      "AMC",
+      "COST",
+      "RKLB",
+      "NFLX"
+    ],
+    "returns_data": {}
+  },
+  "cross_ticker_analysis": {},
+  "sector_sentiment_contagion": {
+    "Technology": {
+      "avg_pct": 47.6,
+      "count": 10
+    },
+    "Healthcare": {
+      "avg_pct": 52.0,
+      "count": 4
+    },
+    "Energy": {
+      "avg_pct": 50.0,
+      "count": 2
+    },
+    "Communication": {
+      "avg_pct": 49.0,
+      "count": 5
+    },
+    "Consumer": {
+      "avg_pct": 53.5,
+      "count": 2
+    },
+    "CleanEnergy": {
+      "avg_pct": 52.0,
+      "count": 2
+    }
+  },
+  "macro_context": {
+    "macro_regime": "risk_off",
+    "macro_score": 1.4,
+    "macro_score_inputs": [
+      "vix",
+      "rate",
+      "market",
+      "dollar",
+      "gold",
+      "curve",
+      "hy"
+    ],
+    "macro_score_missing": [
+      "cpi"
+    ],
+    "vix": 21.67,
+    "vix_change_pct": 17.39,
+    "vix_regime": "elevated",
+    "treasury_10y": 5.08,
+    "treasury_2y": 4.86,
+    "yield_spread": 22.0,
+    "yield_curve": "normal",
+    "rate_environment": "high",
+    "dollar_trend": "neutral",
+    "market_trend": "bear",
+    "spx_change_pct": -1.5,
+    "gold_price": 346.91,
+    "gold_change_pct": 1.19,
+    "gold_trend": "surging",
+    "sector_rotation": {
+      "hot": [],
+      "cold": [],
+      "full": {},
+      "as_of": "2026-12-04",
+      "gaps": {
+        "XLB": "error:YFRateLimited",
+        "XLC": "error:YFRateLimited",
+        "XLE": "error:YFRateLimited",
+        "XLF": "error:YFRateLimited",
+        "XLI": "error:YFRateLimited",
+        "XLK": "error:YFRateLimited",
+        "XLP": "error:YFRateLimited",
+        "XLRE": "error:YFRateLimited",
+        "XLU": "error:YFRateLimited",
+        "XLV": "error:YFRateLimited",
+        "XLY": "error:YFRateLimited"
+      }
+    },
+    "macro_headwinds": [
+      "VIX 单日飙升 +17.4%（2026-12-03→2026-12-04，波动率冲击）",
+      "大盘下行（-1.5%，贝塔风险放大）",
+      "黄金飙升+1.2%（避险需求强烈，资金撤离风险资产）",
+      "HY信用利差 348bp(+0bp日变)（信用利差偏宽，注意边际走阔）"
+    ],
+    "macro_tailwinds": [],
+    "fred_extras": {
+      "unemployment": 4.0,
+      "unemployment_date": "2026-11-01",
+      "fed_funds_rate": 3.89,
+      "fed_funds_rate_date": "2026-12-03",
+      "treasury_2y": 4.86,
+      "treasury_2y_date": "2026-12-03",
+      "hy_spread_bp": 348.0,
+      "hy_spread_date": "2026-12-03",
+      "hy_spread_chg_bp": 0.0
+    },
+    "cpi_yoy": null,
+    "unemployment": 4.0,
+    "fed_funds_rate": 3.89,
+    "hy_spread_bp": 348.0,
+    "hy_spread_chg_bp": 0.0,
+    "summary": "VIX 21.7(elevated) | 10Y 5.08% | 大盘-1.5% | 宏观:risk_off | 曲线:正常 | HY利差348bp | 黄金飙升+1.2%",
+    "data_source": "treasury+finnhub+fred",
+    "field_sources": {
+      "TNX": "treasury_gov@2026-12-03",
+      "FVX": "treasury_gov@2026-12-03",
+      "TWO": "treasury_gov@2026-12-03",
+      "SPX": "finnhub:SPY",
+      "GLD": "finnhub:GLD",
+      "DXY": "finnhub:UUP",
+      "TLT": "finnhub:TLT"
+    },
+    "treasury_2y_source": "treasury_gov",
+    "vix_source": "cboe",
+    "vix_as_of": "2026-12-04",
+    "vix_prev_close": 18.46,
+    "vix_prev_as_of": "2026-12-03",
+    "vix_feed": "delayed_quote",
+    "vix_feed_note": "ok",
+    "vix_history_fetch": "download",
+    "vix_lag_sessions": 0,
+    "vix_stale": false,
+    "vix_quote_check": {
+      "verified": 46,
+      "pending": 0,
+      "mismatches": []
+    },
+    "as_of": "2026-12-04",
+    "as_of_mode": "realtime",
+    "quote_gaps": {
+      "VIX": "error:YFRateLimited"
+    }
+  },
+  "backtest_stats": {
+    "period": "t7",
+    "days_window": 30,
+    "spy_avg_return": -1.248,
+    "spy_sample_n": 359,
+    "metric": "trade",
+    "directional_accuracy": 0.407,
+    "directional_total": 241,
+    "directional_correct": 98,
+    "directional_ci": null,
+    "directional_p": null,
+    "n_eff_weeks": 0,
+    "overall_accuracy": 0.366,
+    "total_checked": 372,
+    "correct_count": 136,
+    "avg_return": -0.423,
+    "avg_score": 5.8,
+    "actionable": {
+      "total": 226,
+      "correct": 94,
+      "accuracy": 0.416,
+      "avg_pnl": -0.22
+    },
+    "by_direction": {
+      "bullish": {
+        "total": 56,
+        "correct": 15,
+        "accuracy": 0.26785714285714285,
+        "avg_return": -3.44
+      },
+      "bearish": {
+        "total": 185,
+        "correct": 83,
+        "accuracy": 0.4486486486486487,
+        "avg_return": 0.49
+      },
+      "neutral": {
+        "total": 131,
+        "correct": 38,
+        "accuracy": 0.2900763358778626,
+        "avg_return": -2.65
+      }
+    },
+    "by_ticker": {
+      "TMUS": {
+        "total": 14,
+        "correct": 3,
+        "accuracy": 0.21428571428571427,
+        "avg_return": 1.07,
+        "avg_score": 5.3
+      },
+      "SNOW": {
+        "total": 14,
+        "correct": 0,
+        "accuracy": 0.0,
+        "avg_return": 1.49,
+        "avg_score": 5.6
+      },
+      "RKLB": {
+        "total": 14,
+        "correct": 7,
+        "accuracy": 0.5,
+        "avg_return": -4.74,
+        "avg_score": 5.5
+      },
+      "NVDA": {
+        "total": 14,
+        "correct": 10,
+        "accuracy": 0.7142857142857143,
+        "avg_return": -5.23,
+        "avg_score": 5.7
+      },
+      "NFLX": {
+        "total": 14,
+        "correct": 5,
+        "accuracy": 0.35714285714285715,
+        "avg_return": -2.41,
+        "avg_score": 7.0
+      },
+      "MU": {
+        "total": 14,
+        "correct": 3,
+        "accuracy": 0.21428571428571427,
+        "avg_return": 0.18,
+        "avg_score": 6.1
+      },
+      "MSFT": {
+        "total": 14,
+        "correct": 4,
+        "accuracy": 0.2857142857142857,
+        "avg_return": -4.41,
+        "avg_score": 5.8
+      },
+      "META": {
+        "total": 14,
+        "correct": 4,
+        "accuracy": 0.2857142857142857,
+        "avg_return": -0.66,
+        "avg_score": 6.3
+      },
+      "ENPH": {
+        "total": 14,
+        "correct": 6,
+        "accuracy": 0.42857142857142855,
+        "avg_return": -5.4,
+        "avg_score": 5.1
+      },
+      "DELL": {
+        "total": 14,
+        "correct": 5,
+        "accuracy": 0.35714285714285715,
+        "avg_return": -0.3,
+        "avg_score": 6.1
+      },
+      "CVX": {
+        "total": 14,
+        "correct": 3,
+        "accuracy": 0.21428571428571427,
+        "avg_return": -0.12,
+        "avg_score": 6.3
+      },
+      "CRM": {
+        "total": 14,
+        "correct": 5,
+        "accuracy": 0.35714285714285715,
+        "avg_return": -4.77,
+        "avg_score": 5.2
+      },
+      "CRCL": {
+        "total": 14,
+        "correct": 13,
+        "accuracy": 0.9285714285714286,
+        "avg_return": -8.64,
+        "avg_score": 6.2
+      },
+      "BILI": {
+        "total": 14,
+        "correct": 6,
+        "accuracy": 0.42857142857142855,
+        "avg_return": -5.85,
+        "avg_score": 6.0
+      },
+      "AMC": {
+        "total": 14,
+        "correct": 7,
+        "accuracy": 0.5,
+        "avg_return": -4.0,
+        "avg_score": 7.1
+      },
+      "VKTX": {
+        "total": 13,
+        "correct": 4,
+        "accuracy": 0.3076923076923077,
+        "avg_return": 3.92,
+        "avg_score": 5.9
+      },
+      "TSLA": {
+        "total": 13,
+        "correct": 3,
+        "accuracy": 0.23076923076923078,
+        "avg_return": 0.47,
+        "avg_score": 5.9
+      },
+      "DE": {
+        "total": 13,
+        "correct": 3,
+        "accuracy": 0.23076923076923078,
+        "avg_return": -3.4,
+        "avg_score": 4.9
+      },
+      "QCOM": {
+        "total": 12,
+        "correct": 2,
+        "accuracy": 0.16666666666666666,
+        "avg_return": -2.99,
+        "avg_score": 5.8
+      },
+      "COST": {
+        "total": 12,
+        "correct": 7,
+        "accuracy": 0.5833333333333334,
+        "avg_return": 1.27,
+        "avg_score": 5.4
+      },
+      "WMT": {
+        "total": 11,
+        "correct": 7,
+        "accuracy": 0.6363636363636364,
+        "avg_return": 1.57,
+        "avg_score": 6.0
+      },
+      "JNJ": {
+        "total": 11,
+        "correct": 2,
+        "accuracy": 0.18181818181818182,
+        "avg_return": -1.7,
+        "avg_score": 5.5
+      },
+      "AMZN": {
+        "total": 11,
+        "correct": 1,
+        "accuracy": 0.09090909090909091,
+        "avg_return": -1.96,
+        "avg_score": 5.8
+      },
+      "XOM": {
+        "total": 10,
+        "correct": 1,
+        "accuracy": 0.1,
+        "avg_return": -2.52,
+        "avg_score": 6.4
+      },
+      "T": {
+        "total": 10,
+        "correct": 10,
+        "accuracy": 1.0,
+        "avg_return": 3.26,
+        "avg_score": 6.2
+      },
+      "NEE": {
+        "total": 10,
+        "correct": 5,
+        "accuracy": 0.5,
+        "avg_return": -0.85,
+        "avg_score": 5.4
+      },
+      "BRK-B": {
+        "total": 10,
+        "correct": 3,
+        "accuracy": 0.3,
+        "avg_return": -0.42,
+        "avg_score": 5.0
+      },
+      "ABBV": {
+        "total": 10,
+        "correct": 2,
+        "accuracy": 0.2,
+        "avg_return": 1.32,
+        "avg_score": 5.0
+      },
+      "VZ": {
+        "total": 8,
+        "correct": 4,
+        "accuracy": 0.5,
+        "avg_return": 1.97,
+        "avg_score": 5.3
+      },
+      "TMO": {
+        "total": 8,
+        "correct": 1,
+        "accuracy": 0.125,
+        "avg_return": -1.3,
+        "avg_score": 5.9
+      }
+    }
+  },
+  "markdown_report": "# 【2026-12-04】Alpha Hive 蜂群协作日报\n\n**自动生成于**：2026-12-04 15:03:20\n**系统模式**：完全去中心化蜂群协作 | 7 个自治工蜂（6 核心 + BearBeeContrarian）\n\n## 1) 今日摘要\n\n- 扫描标的：30 个 | 共振信号：8/30\n\n- 🟢 **高优先级**（≥7.5）：\n  - **AMC** BULLISH 8.6/10 共振✅\n  - **RKLB** BULLISH 7.6/10 共振✅\n- 🟡 **观察名单**（6.0~7.4）：\n  - **MSFT** BEARISH 7.3/10 共振✅\n  - **META** BEARISH 6.7/10 \n  - **NFLX** BEARISH 6.5/10 共振✅\n  - **COST** NEUTRAL 6.3/10 \n  - **VKTX** NEUTRAL 6.0/10 \n- ⚫ **暂不行动**（<6.0）：\n  - **TMO** NEUTRAL 5.8/10 \n  - **AMZN** NEUTRAL 5.8/10 \n  - **NVDA** BEARISH 5.8/10 共振✅\n  - **TSLA** BEARISH 5.6/10 共振✅\n  - **SNOW** NEUTRAL 5.6/10 \n  - **DELL** NEUTRAL 5.6/10 \n  - **CRM** BEARISH 5.5/10 共振✅\n  - **NEE** NEUTRAL 5.5/10 \n  - **MU** NEUTRAL 5.4/10 \n  - **TMUS** NEUTRAL 5.4/10 \n  - **DE** NEUTRAL 5.3/10 \n  - **ENPH** NEUTRAL 5.2/10 \n  - **BILI** NEUTRAL 5.1/10 \n  - **XOM** NEUTRAL 5.1/10 \n  - **CVX** NEUTRAL 4.9/10 \n  - **BRK-B** NEUTRAL 4.9/10 \n  - **VZ** NEUTRAL 4.9/10 \n  - **WMT** NEUTRAL 4.9/10 \n  - **ABBV** BEARISH 4.5/10 \n  - **JNJ** BEARISH 4.5/10 \n  - **QCOM** NEUTRAL 4.2/10 \n  - **CRCL** BEARISH 4.1/10 共振✅\n  - **T** BEARISH 3.9/10 \n\n## 2) 今日聪明钱动向\n\n### AMC\n- ARON ADAM M 授予 3,059,582股 | 拥挤度 18/100（低拥挤度） | 动量 +7.5% | 历史5条:多3/空0,均分6.4|历史T+7准确率46%(46次,均收益+2.19%) | 供应链数据不可用\n- 内幕交易情绪：**neutral** | 申报数：5\n  - ARON ADAM M：授予 3,059,582 股\n  - Goodman Sean D.：授予 708,535 股\n- 拥挤度：18/100\n\n### RKLB\n- 内幕卖出 $10,538,516 | Spice Adam C. 卖出 140,157股 | 拥挤度 24/100（低拥挤度） | 动量 +18.2% | 历史5条:多5/空0,均分7.0|历史T+7准确率46%(50次,均收益-2.81%) | 供应链数据不可用\n- 内幕交易情绪：**bearish** | 申报数：5\n- 内幕卖出金额：$10,538,516\n  - Spice Adam C.：卖出 140,157 股\n  - Klein Frank：卖出 36,860 股\n- 拥挤度：24/100\n\n### MSFT\n- 内幕卖出 $6,631,633 | Hood Amy 卖出 7,305股 | 拥挤度 37/100（中等拥挤度） | 动量 -7.6% | 历史5条:多5/空0,均分7.0|历史T+7准确率42%(38次,均收益-0.08%) | 供应链数据不可用\n- 内幕交易情绪：**bearish** | 申报数：5\n- 内幕卖出金额：$6,631,633\n  - Hood Amy：卖出 7,305 股\n  - Numoto Takeshi：卖出 5,000 股\n- 拥挤度：37/100\n\n### META\n- 内幕卖出 $13,403,780 | LI SUSAN J 卖出 9,116股 | 拥挤度 24/100（低拥挤度） | 动量 -1.2% | 历史5条:多5/空0,均分6.8|历史T+7准确率50%(44次,均收益+0.01%) | 供应链数据不可用\n- 内幕交易情绪：**bearish** | 申报数：5\n- 内幕卖出金额：$13,403,780\n  - LI SUSAN J：卖出 9,116 股\n  - Bosworth Andrew：卖出 7,847 股\n- 拥挤度：24/100\n\n### NFLX\n- 拥挤度 17/100（低拥挤度） | 动量 -5.8% | 历史5条:多4/空0,均分7.1|历史T+7准确率38%(50次,均收益-1.83%) | 供应链数据不可用\n- 内幕交易情绪：**neutral** | 申报数：5\n- 拥挤度：17/100\n\n### COST\n- 内幕卖出 $1,804,622 | Sullivan John Christopher 税费扣股 3,763股 | 拥挤度 18/100（低拥挤度） | 动量 +0.8% | 历史5条:多3/空1,均分6.3|历史T+7准确率53%(43次,均收益+2.91%) | 供应链数据不可用\n- 内幕交易情绪：**bearish** | 申报数：5\n- 内幕卖出金额：$1,804,622\n  - Sullivan John Christopher：税费扣股 3,763 股\n  - POLIT JAVIER：税费扣股 1,572 股\n- 拥挤度：18/100\n\n### VKTX\n- 内幕卖出 $6,267,665 | Lian Brian 卖出 148,517股 | 拥挤度 17/100（低拥挤度） | 动量 +9.9% | 历史5条:多5/空0,均分7.0|历史T+7准确率57%(49次,均收益+1.35%) | 供应链数据不可用\n- 内幕交易情绪：**bearish** | 申报数：5\n- 内幕卖出金额：$6,267,665\n  - Lian Brian：卖出 148,517 股\n  - ZANTE GREG：卖出 21,217 股\n- 拥挤度：17/100\n\n### TMO\n- 内幕卖出 $12,105,926 | CASPER MARC N 卖出 10,000股 | 拥挤度 17/100（低拥挤度） | 动量 +1.3% | 历史5条:多5/空0,均分5.7|历史T+7准确率46%(39次,均收益+1.52%) | 供应链数据不可用\n- 内幕交易情绪：**bearish** | 申报数：5\n- 内幕卖出金额：$12,105,926\n  - CASPER MARC N：卖出 10,000 股\n  - CASPER MARC N：行权 10,000 股\n- 拥挤度：17/100\n\n### AMZN\n- 内幕卖出 $14,652,168 | Jassy Andrew R 卖出 19,368股 | 拥挤度 24/100（低拥挤度） | 动量 +1.8% | 历史5条:多4/空0,均分6.0|历史T+7准确率23%(44次,均收益-0.18%) | 供应链数据不可用\n- 内幕交易情绪：**bearish** | 申报数：5\n- 内幕卖出金额：$14,652,168\n  - Jassy Andrew R：卖出 19,368 股\n  - Garman Matthew S：卖出 13,891 股\n- 拥挤度：24/100\n\n### NVDA\n- 内幕卖出 $11,329,314 | Teter Timothy S. 卖出 30,460股 | 拥挤度 62/100（高拥挤度） | 动量 -9.0% | 历史5条:多1/空0,均分6.1|历史T+7准确率54%(46次,均收益-4.12%) | 供应链数据不可用\n- 内幕交易情绪：**bearish** | 申报数：5\n- 内幕卖出金额：$11,329,314\n  - Teter Timothy S.：卖出 30,460 股\n  - Teter Timothy S.：卖出 30,000 股\n- 拥挤度：62/100\n\n### TSLA\n- 内幕卖出 $938,419 | Taneja Vaibhav 卖出 2,606股 | 拥挤度 37/100（中等拥挤度） | 动量 -0.7% | 历史5条:多5/空0,均分6.5|历史T+7准确率21%(47次,均收益-0.01%) | 供应链数据不可用\n- 内幕交易情绪：**bearish** | 申报数：1\n- 内幕卖出金额：$938,419\n  - Taneja Vaibhav：卖出 2,606 股\n- 拥挤度：37/100\n\n### SNOW\n- 内幕卖出 $116,296,336 | Slootman Frank 卖出 225,010股 | 拥挤度 18/100（低拥挤度） | 动量 +0.7% | 历史5条:多1/空4,均分6.5|历史T+7准确率13%(47次,均收益-0.30%) | 供应链数据不可用\n- 内幕交易情绪：**bearish** | 申报数：5\n- 内幕卖出金额：$116,296,336\n  - Slootman Frank：卖出 225,010 股\n  - Slootman Frank：卖出 74,647 股\n- 拥挤度：18/100\n\n### DELL\n- 内幕卖出 $1,696,458 | Kennedy David Alan 税费扣股 3,094股 | 拥挤度 17/100（低拥挤度） | 动量 +8.2% | 历史5条:多1/空0,均分6.4|历史T+7准确率33%(51次,均收益-2.47%) | 供应链数据不可用\n- 内幕交易情绪：**bearish** | 申报数：5\n- 内幕卖出金额：$1,696,458\n  - Kennedy David Alan：税费扣股 3,094 股\n  - Radakovich Lynn Vojvodich：卖出 2,022 股\n- 拥挤度：17/100\n\n### CRM\n- Niles Sabastian 税费扣股 920股 | 拥挤度 18/100（低拥挤度） | 动量 -7.3% | 历史5条:多4/空0,均分6.6|历史T+7准确率30%(47次,均收益-1.89%) | 供应链数据不可用\n- 内幕交易情绪：**neutral** | 申报数：5\n  - Niles Sabastian：税费扣股 920 股\n  - Milano Miguel：税费扣股 676 股\n- 拥挤度：18/100\n\n### NEE\n- 内幕卖出 $585,480 | Dunne Michael 卖出 6,888股 | 拥挤度 17/100（低拥挤度） | 动量 +2.4% | 历史5条:多0/空0,均分5.6|历史T+7准确率72%(46次,均收益+0.94%) | 供应链数据不可用\n- 内幕交易情绪：**bearish** | 申报数：5\n- 内幕卖出金额：$585,480\n  - Dunne Michael：卖出 6,888 股\n  - May James Michael：税费扣股 1,855 股\n- 拥挤度：17/100\n\n### MU\n- 内幕卖出 $31,573,676 | MEHROTRA SANJAY 税费扣股 166,256股 | 拥挤度 44/100（中等拥挤度） | 动量 +26.6% | 历史5条:多5/空0,均分7.5|历史T+7准确率37%(51次,均收益-1.75%) | 供应链数据不可用\n- 内幕交易情绪：**bearish** | 申报数：5\n- 内幕卖出金额：$31,573,676\n  - MEHROTRA SANJAY：税费扣股 166,256 股\n  - Murphy Mark J.：税费扣股 50,343 股\n- 拥挤度：44/100\n\n### TMUS\n- 内幕卖出 $155,093 | Drobac Daniel James 卖出 772股 | 拥挤度 17/100（低拥挤度） | 动量 +1.5% | 历史5条:多3/空0,均分5.7|历史T+7准确率34%(47次,均收益-0.21%) | 供应链数据不可用\n- 内幕交易情绪：**bearish** | 申报数：4\n- 内幕卖出金额：$155,093\n  - Drobac Daniel James：卖出 772 股\n- 拥挤度：17/100\n\n### DE\n- 拥挤度 17/100（低拥挤度） | 动量 +3.9% | 历史5条:多1/空4,均分6.2|历史T+7准确率49%(43次,均收益-0.72%) | 供应链数据不可用\n- 内幕交易情绪：**neutral** | 申报数：1\n- 拥挤度：17/100\n\n### ENPH\n- 内幕买入 $298,104 | 内幕卖出 $35,391,584 | Rodgers Thurman J 卖出 774,137股 | 拥挤度 24/100（低拥挤度） | 动量 +9.3% | 历史5条:多1/空4,均分5.9|历史T+7准确率40%(50次,均收益-5.80%) | 供应链数据不可用\n- 内幕交易情绪：**bullish** | 申报数：5\n- 内幕买入金额：$298,104\n- 内幕卖出金额：$35,391,584\n  - Rodgers Thurman J：卖出 774,137 股\n  - Rodgers Thurman J：卖出 300,000 股\n- 拥挤度：24/100\n\n### BILI\n- Chen Rui 授予 4,000,000股 | 拥挤度 17/100（低拥挤度） | 动量 +3.8% | 历史5条:多5/空0,均分7.0|历史T+7准确率55%(47次,均收益-2.96%) | 供应链数据不可用\n- 内幕交易情绪：**neutral** | 申报数：5\n  - Chen Rui：授予 4,000,000 股\n  - Li Ni：授予 4,000,000 股\n- 拥挤度：17/100\n\n### XOM\n- Crocker Matthew Richard 税费扣股 7,693股 | 拥挤度 17/100（低拥挤度） | 动量 +2.1% | 历史5条:多5/空0,均分6.9|历史T+7准确率44%(43次,均收益-0.33%) | 供应链数据不可用\n- 内幕交易情绪：**neutral** | 申报数：5\n  - Crocker Matthew Richard：税费扣股 7,693 股\n  - Talley Darrin L：税费扣股 4,880 股\n- 拥挤度：17/100\n\n### CVX\n- 内幕卖出 $25,831,477 | NELSON MARK A 卖出 112,000股 | 拥挤度 17/100（低拥挤度） | 动量 +0.7% | 历史5条:多5/空0,均分6.8|历史T+7准确率42%(48次,均收益-0.07%) | 供应链数据不可用\n- 内幕交易情绪：**bearish** | 申报数：5\n- 内幕卖出金额：$25,831,477\n  - NELSON MARK A：卖出 112,000 股\n  - NELSON MARK A：行权 112,000 股\n- 拥挤度：17/100\n\n### BRK-B\n- 内幕买入 $28,922,192 | BERKSHIRE HATHAWAY INC 买入 743,965股 | 拥挤度 17/100（低拥挤度） | 动量 -0.8% | 历史5条:多5/空0,均分6.3|历史T+7准确率60%(40次,均收益+2.08%) | 供应链数据不可用\n- 内幕交易情绪：**bullish** | 申报数：5\n- 内幕买入金额：$28,922,192\n  - BERKSHIRE HATHAWAY INC：买入 743,965 股\n  - BUFFETT WARREN E：衍生品转换 9,225,000 股\n- 拥挤度：17/100\n\n### VZ\n- 拥挤度 17/100（低拥挤度） | 动量 +0.3% | 历史5条:多5/空0,均分7.0|历史T+7准确率38%(42次,均收益-1.14%) | 供应链数据不可用\n- 内幕交易情绪：**neutral** | 申报数：5\n- 拥挤度：17/100\n\n### WMT\n- 内幕卖出 $416,459 | Bartlett Daniel J 卖出 3,220股 | 拥挤度 17/100（低拥挤度） | 动量 -4.5% | 历史5条:多3/空0,均分6.0|历史T+7准确率62%(40次,均收益+3.38%) | 供应链数据不可用\n- 内幕交易情绪：**bearish** | 申报数：5\n- 内幕卖出金额：$416,459\n  - Bartlett Daniel J：卖出 3,220 股\n- 拥挤度：17/100\n\n### ABBV\n- 内幕卖出 $11,925,738 | Stewart Jeffrey Ryan 卖出 40,619股 | 拥挤度 17/100（低拥挤度） | 动量 -3.0% | 历史5条:多4/空1,均分5.8|历史T+7准确率50%(36次,均收益+2.79%) | 供应链数据不可用\n- 内幕交易情绪：**bearish** | 申报数：4\n- 内幕卖出金额：$11,925,738\n  - Stewart Jeffrey Ryan：卖出 40,619 股\n  - Stewart Jeffrey Ryan：行权 40,619 股\n- 拥挤度：17/100\n\n### JNJ\n- 内幕卖出 $3,717,546 | Forminard Elizabeth 卖出 13,072股 | 拥挤度 17/100（低拥挤度） | 动量 -3.5% | 历史5条:多5/空0,均分6.8|历史T+7准确率41%(41次,均收益+0.80%) | 供应链数据不可用\n- 内幕交易情绪：**bearish** | 申报数：4\n- 内幕卖出金额：$3,717,546\n  - Forminard Elizabeth：卖出 13,072 股\n  - Forminard Elizabeth：行权 13,072 股\n- 拥挤度：17/100\n\n### QCOM\n- 内幕卖出 $542,983 | AMON CRISTIANO R 授予 871,335股 | 拥挤度 17/100（低拥挤度） | 动量 +0.2% | 历史5条:多5/空0,均分6.5|历史T+7准确率44%(45次,均收益-2.12%) | 供应链数据不可用\n- 内幕交易情绪：**bearish** | 申报数：5\n- 内幕卖出金额：$542,983\n  - AMON CRISTIANO R：授予 871,335 股\n  - Palkhiwala Akash J.：授予 261,402 股\n- 拥挤度：17/100\n\n### CRCL\n- 内幕卖出 $5,758,594 | Fox-Geen Jeremy 卖出 100,000股 | 拥挤度 17/100（低拥挤度） | 动量 -7.5% | 历史5条:多5/空0,均分6.6|历史T+7准确率62%(50次,均收益-5.54%) | 供应链数据不可用\n- 内幕交易情绪：**bearish** | 申报数：5\n- 内幕卖出金额：$5,758,594\n  - Fox-Geen Jeremy：卖出 100,000 股\n  - Fox-Geen Jeremy：行权 100,000 股\n- 拥挤度：17/100\n\n### T\n- Sabrina Sanders S 授予 23,876股 | 拥挤度 17/100（低拥挤度） | 动量 -0.3% | 历史5条:多5/空0,均分6.7|历史T+7准确率45%(44次,均收益-1.09%) | 供应链数据不可用\n- 内幕交易情绪：**neutral** | 申报数：5\n  - Sabrina Sanders S：授予 23,876 股\n- 拥挤度：17/100\n\n## 3) 市场隐含预期\n\n### AMC\n- IV 处于理想水位 | 做多气氛浓厚（P/C低） | 检测到 5 个看涨异动 | TermStr:flat(80/80) | Skew25d:0.92 | MaxPain≤7d:$3(+9.7%) | $3.3 | 历史5条:多3/空0,均分6.4|历史T+7准确率46%(46次,均收益+2.19%)\n- 净 GEX：+50.70M$ · 正 gamma（压制波动）\n- IV Rank：47.59（来源 real_iv_69d）\n- Put/Call Ratio：0.22\n- IV-RV 价差：-1.0pp（定价合理）\n- 30 日实现波动率（RV30）：80.7%\n- IV Skew 比值：0.92（neutral）\n- 异常活动：7 个信号\n  - 看涨 large call volume $3.5 (7,219手)\n  - 看跌 large put volume $3.0 (2,508手)\n  - 看涨 large call volume $4.0 (3,575手)\n\n### RKLB\n- IV 处于理想水位 | 检测到 5 个看涨异动 | TermStr:flat(81/80) | Skew25d:1.03 | MaxPain≤7d:$55(+1.7%) | $55.9 | 历史5条:多5/空0,均分7.0|历史T+7准确率46%(50次,均收益-2.81%)\n- 净 GEX：+7.37M$ · 正 gamma（压制波动）\n- IV Rank：44.95（来源 real_iv_70d）\n- Put/Call Ratio：1.29\n- IV-RV 价差：-21.2pp（期权偏便宜）\n- 30 日实现波动率（RV30）：107.1%\n- IV Skew 比值：1.03（neutral）\n- 异常活动：17 个信号\n  - 看跌 large put volume $95.0 (302手)\n  - 看涨 large call volume $60.0 (874手)\n  - 看跌 large put volume $50.0 (791手)\n\n### MSFT\n- IV 处于理想水位 | 做多气氛浓厚（P/C低） | 检测到 26 个看涨异动 | TermStr:flat(34/36) | Skew25d:1.16 | MaxPain≤7d:$475(-5.3%) | $450.0 | 历史5条:多5/空0,均分7.0|历史T+7准确率42%(38次,均收益-0.08%)\n- 净 GEX：-83.24M$ · 负 gamma（放大波动）\n- IV Rank：57.72（来源 real_iv_71d）\n- Put/Call Ratio：0.33\n- IV-RV 价差：+1.4pp（定价合理）\n- 30 日实现波动率（RV30）：33.5%\n- IV Skew 比值：1.16（neutral）\n- 异常活动：53 个信号\n  - 看跌 large put volume $480.0 (831手)\n  - 看跌 large put volume $470.0 (1,020手)\n  - 看跌 large put volume $450.0 (1,787手)\n\n### META\n- 做多气氛浓厚（P/C低） | 检测到 24 个看涨异动 | TermStr:contango(41/45) | Skew25d:1.08 | MaxPain≤7d:$622(+0.5%) | $625.7 | 历史5条:多5/空0,均分6.8|历史T+7准确率50%(44次,均收益+0.01%)\n- 净 GEX：+53.49M$ · 正 gamma（压制波动）\n- IV Rank：36.57（来源 real_iv_70d）\n- Put/Call Ratio：0.51\n- IV-RV 价差：-5.2pp（定价合理）\n- 30 日实现波动率（RV30）：47.6%\n- IV Skew 比值：1.08（neutral）\n- 异常活动：41 个信号\n  - 看涨 large call volume $650.0 (4,330手)\n  - 看涨 large call volume $680.0 (4,208手)\n  - 看跌 large put volume $625.0 (743手)\n\n### NFLX\n- 检测到 27 个看涨异动 | TermStr:contango(36/43) | Skew25d:1.01 | MaxPain≤7d:$60(-3.4%) | $58.0 | 历史5条:多4/空0,均分7.1|历史T+7准确率38%(50次,均收益-1.83%)\n- 净 GEX：-150.20M$ · 负 gamma（放大波动）\n- IV Rank：27.61（来源 real_iv_67d）\n- Put/Call Ratio：0.8\n- IV-RV 价差：+6.3pp（定价合理）\n- 30 日实现波动率（RV30）：32.0%\n- IV Skew 比值：1.01（neutral）\n- 异常活动：40 个信号\n  - 看跌 large put volume $90.0 (1,115手)\n  - 看跌 large put volume $80.0 (1,061手)\n  - 看跌 large put volume $79.0 (1,040手)\n\n### COST\n- Error: 期权链不可用（unavailable），本蜂弃权、不打分 | $1105.0\n- 净 GEX：不可得（CBOE 全链视图不可得（不回退截断链））\n\n### VKTX\n- Error: 期权链不可用（unavailable），本蜂弃权、不打分 | $34.4\n- 净 GEX：不可得（CBOE 全链视图不可得（不回退截断链））\n\n### TMO\n- Error: 期权链不可用（unavailable），本蜂弃权、不打分 | $705.9\n- 净 GEX：不可得（CBOE 全链视图不可得（不回退截断链））\n\n### AMZN\n- 检测到 20 个看涨异动 | TermStr:flat(36/37) | Skew25d:1.15 | MaxPain≤7d:$252(+0.8%) | $254.5 | 历史5条:多4/空0,均分6.0|历史T+7准确率23%(44次,均收益-0.18%)\n- 净 GEX：+158.99M$ · 正 gamma（压制波动）\n- IV Rank：27.84（来源 real_iv_70d）\n- Put/Call Ratio：0.73\n- IV-RV 价差：-5.6pp（定价合理）\n- 30 日实现波动率（RV30）：43.1%\n- IV Skew 比值：1.15（neutral）\n- 异常活动：39 个信号\n  - 看涨 large call volume $150.0 (452手)\n  - 看涨 large call volume $260.0 (3,368手)\n  - 看跌 large put volume $245.0 (2,872手)\n\n### NVDA\n- 检测到 74 个看涨异动 | TermStr:severe_backwardation(63/53) | Skew25d:1.04 | MaxPain≤7d:$150(-7.5%) | $138.8 | 历史5条:多1/空0,均分6.1|历史T+7准确率54%(46次,均收益-4.12%)\n- 净 GEX：-363.25M$ · 负 gamma（放大波动）\n- IV Rank：73.13（来源 real_iv_71d）\n- Put/Call Ratio：0.86\n- IV-RV 价差：-35.4pp（期权偏便宜）\n- 30 日实现波动率（RV30）：105.7%\n- IV Skew 比值：1.04（neutral）\n- 异常活动：145 个信号\n  - 看跌 large put volume $150.0 (11,681手)\n  - 看跌 large put volume $210.0 (1,455手)\n  - 看涨 large call volume $140.0 (13,727手)\n\n### TSLA\n- IV 处于理想水位 | 检测到 43 个看涨异动 | TermStr:flat(47/47) | Skew25d:1.08 | MaxPain≤7d:$402(+2.0%) | $410.6 | 历史5条:多5/空0,均分6.5|历史T+7准确率21%(47次,均收益-0.01%)\n- 净 GEX：+95.80M$ · 正 gamma（压制波动）\n- IV Rank：49.0（来源 real_iv_71d）\n- Put/Call Ratio：1.06\n- IV-RV 价差：-17.3pp（期权偏便宜）\n- 30 日实现波动率（RV30）：65.6%\n- IV Skew 比值：1.08（neutral）\n- 异常活动：80 个信号\n  - 看涨 large call volume $420.0 (3,285手)\n  - 看涨 large call volume $410.0 (2,218手)\n  - 看涨 large call volume $430.0 (3,996手)\n\n### SNOW\n- 检测到 15 个看涨异动 | TermStr:flat(55/57) | Skew25d:1.01 | MaxPain≤7d:$280(+4.7%) | $293.2 | 历史5条:多1/空4,均分6.5|历史T+7准确率13%(47次,均收益-0.30%)\n- 净 GEX：+23.87M$ · 正 gamma（压制波动）\n- IV Rank：24.07（来源 real_iv_66d）\n- Put/Call Ratio：0.94\n- IV-RV 价差：-3.5pp（定价合理）\n- 30 日实现波动率（RV30）：59.7%\n- IV Skew 比值：1.01（neutral）\n- 异常活动：19 个信号\n  - 看涨 large call volume $300.0 (1,677手)\n  - 看跌 large put volume $280.0 (362手)\n  - 看涨 large call volume $325.0 (522手)\n\n### DELL\n- 检测到 16 个看涨异动 | TermStr:backwardation(76/72) | Skew25d:1.04 | MaxPain≤7d:$335(+6.0%) | $355.2 | 历史5条:多1/空0,均分6.4|历史T+7准确率33%(51次,均收益-2.47%)\n- 净 GEX：+1.29M$ · 正 gamma（压制波动）\n- IV Rank：39.28（来源 real_iv_69d）\n- Put/Call Ratio：1.19\n- IV-RV 价差：-45.7pp（期权偏便宜）\n- 30 日实现波动率（RV30）：122.4%\n- IV Skew 比值：1.04（neutral）\n- 异常活动：28 个信号\n  - 看涨 call sweep $300.0 (301手)\n  - 看涨 large call volume $335.0 (304手)\n  - 看跌 large put volume $350.0 (589手)\n\n### CRM\n- 检测到 13 个看涨异动 | TermStr:flat(42/43) | Skew25d:1.05 | MaxPain≤7d:$185(-2.6%) | $180.2 | 历史5条:多4/空0,均分6.6|历史T+7准确率30%(47次,均收益-1.89%)\n- 净 GEX：-27.68M$ · 负 gamma（放大波动）\n- IV Rank：19.72（来源 real_iv_68d）\n- Put/Call Ratio：0.93\n- IV-RV 价差：-1.1pp（定价合理）\n- 30 日实现波动率（RV30）：45.2%\n- IV Skew 比值：1.05（neutral）\n- 异常活动：22 个信号\n  - 看跌 large put volume $195.0 (1,850手)\n  - 看跌 put sweep $175.0 (645手)\n  - 看涨 call sweep $187.5 (868手)\n\n### NEE\n- Error: 期权链不可用（unavailable），本蜂弃权、不打分 | $87.4\n- 净 GEX：不可得（CBOE 全链视图不可得（不回退截断链））\n\n### MU\n- 检测到 49 个看涨异动 | TermStr:severe_backwardation(81/65) | Skew25d:1.03 | MaxPain≤7d:$720(+1.0%) | $727.1 | 历史5条:多5/空0,均分7.5|历史T+7准确率37%(51次,均收益-1.75%)\n- 净 GEX：+20.06M$ · 正 gamma（压制波动）\n- IV Rank：79.95（来源 real_iv_70d）\n- Put/Call Ratio：1.22\n- IV-RV 价差：-40.5pp（期权偏便宜）\n- 30 日实现波动率（RV30）：122.2%\n- IV Skew 比值：1.03（neutral）\n- 异常活动：87 个信号\n  - 看涨 large call volume $700.0 (1,684手)\n  - 看涨 large call volume $750.0 (2,438手)\n  - 看涨 large call volume $800.0 (3,455手)\n\n### TMUS\n- Error: 期权链不可用（unavailable），本蜂弃权、不打分 | $168.2\n- 净 GEX：不可得（CBOE 全链视图不可得（不回退截断链））\n\n### DE\n- Error: 期权链不可用（unavailable），本蜂弃权、不打分 | $670.2\n- 净 GEX：不可得（CBOE 全链视图不可得（不回退截断链））\n\n### ENPH\n- Error: 期权链不可用（unavailable），本蜂弃权、不打分 | $21.9\n- 净 GEX：不可得（CBOE 全链视图不可得（不回退截断链））\n\n### BILI\n- Error: 期权链不可用（unavailable），本蜂弃权、不打分 | $11.6\n- 净 GEX：不可得（CBOE 全链视图不可得（不回退截断链））\n\n### XOM\n- Error: 期权链不可用（unavailable），本蜂弃权、不打分 | $162.3\n- 净 GEX：不可得（CBOE 全链视图不可得（不回退截断链））\n\n### CVX\n- Error: 期权链不可用（unavailable），本蜂弃权、不打分 | $212.3\n- 净 GEX：不可得（CBOE 全链视图不可得（不回退截断链））\n\n### BRK-B\n- Error: 期权链不可用（unavailable），本蜂弃权、不打分 | $582.0\n- 净 GEX：不可得（CBOE 全链视图不可得（不回退截断链））\n\n### VZ\n- Error: 期权链不可用（unavailable），本蜂弃权、不打分 | $48.5\n- 净 GEX：不可得（CBOE 全链视图不可得（不回退截断链））\n\n### WMT\n- 检测到 11 个看涨异动 | TermStr:contango(24/27) | Skew25d:1.12 | MaxPain≤7d:$127(-0.2%) | $126.8 | 历史5条:多3/空0,均分6.0|历史T+7准确率62%(40次,均收益+3.38%)\n- 净 GEX：+5.71M$ · 正 gamma（压制波动）\n- IV Rank：15.72（来源 real_iv_69d）\n- Put/Call Ratio：1.05\n- IV-RV 价差：+0.2pp（定价合理）\n- 30 日实现波动率（RV30）：24.9%\n- IV Skew 比值：1.12（neutral）\n- 异常活动：16 个信号\n  - 看涨 large call volume $135.0 (648手)\n  - 看涨 large call volume $136.0 (561手)\n  - 看跌 large put volume $122.0 (358手)\n\n### ABBV\n- Error: 期权链不可用（unavailable），本蜂弃权、不打分 | $289.6\n- 净 GEX：不可得（CBOE 全链视图不可得（不回退截断链））\n\n### JNJ\n- Error: 期权链不可用（unavailable），本蜂弃权、不打分 | $268.3\n- 净 GEX：不可得（CBOE 全链视图不可得（不回退截断链））\n\n### QCOM\n- Error: 期权链不可用（unavailable），本蜂弃权、不打分 | $162.0\n- 净 GEX：不可得（CBOE 全链视图不可得（不回退截断链））\n\n### CRCL\n- 检测到 10 个看涨异动 | TermStr:severe_backwardation(94/86) | Skew25d:1.04 | MaxPain≤7d:$48(-7.8%) | $44.7 | 历史5条:多5/空0,均分6.6|历史T+7准确率62%(50次,均收益-5.54%)\n- 净 GEX：-16.57M$ · 负 gamma（放大波动）\n- IV Rank：100.0（来源 real_iv_69d）\n- Put/Call Ratio：1.78\n- IV-RV 价差：+25.6pp（期权偏贵）\n- 30 日实现波动率（RV30）：71.8%\n- IV Skew 比值：1.04（neutral）\n- 异常活动：18 个信号\n  - 看涨 call sweep $50.0 (2,727手)\n  - 看跌 large put volume $58.0 (401手)\n  - 看跌 put sweep $44.0 (542手)\n\n### T\n- Error: 期权链不可用（unavailable），本蜂弃权、不打分 | $22.9\n- 净 GEX：不可得（CBOE 全链视图不可得（不回退截断链））\n\n## 4) X 情绪汇总\n\n### AMC\n- 情绪 61% | 动量 +7.5% | 量比 N/A | Reddit #90(rising,5提及) | 看多叙事主导 | F&G 40(Fear) | 历史5条:多3/空0,均分6.4|历史T+7准确率46%(46次,均收益+2.19%)\n- 看多情绪：61%\n- 5 日动量：+7.5%\n\n### RKLB\n- 情绪 62% | 动量 +18.2% | 量比 N/A | Reddit #42(rising,12提及) | 看多叙事主导 | F&G 40(Fear) | 历史5条:多5/空0,均分7.0|历史T+7准确率46%(50次,均收益-2.81%)\n- 看多情绪：62%\n- 5 日动量：+18.2%\n\n### MSFT\n- 情绪 42% | 动量 -7.6% | 量比 N/A | Reddit #8(rising,71提及) | 看多叙事主导 | F&G 40(Fear) | 历史5条:多5/空0,均分7.0|历史T+7准确率42%(38次,均收益-0.08%)\n- 看多情绪：42%\n- 5 日动量：-7.6%\n\n### META\n- 情绪 53% | 动量 -1.2% | 量比 N/A | Reddit #18(rising,28提及) | 看多叙事主导 | F&G 40(Fear) | 历史5条:多5/空0,均分6.8|历史T+7准确率50%(44次,均收益+0.01%)\n- 看多情绪：53%\n- 5 日动量：-1.2%\n\n### NFLX\n- 情绪 42% | 动量 -5.8% | 量比 N/A | Reddit #97(quiet,4提及) | 看多叙事主导 | F&G 40(Fear) | 情绪动量:declining | 历史5条:多4/空0,均分7.1|历史T+7准确率38%(50次,均收益-1.83%)\n- 看多情绪：42%\n- 5 日动量：-5.8%\n\n### COST\n- 情绪 61% | 动量 +0.8% | 量比 N/A | Reddit #65(rising,8提及) | 看多叙事主导 | F&G 40(Fear) | 情绪动量:rising | 历史5条:多3/空1,均分6.3|历史T+7准确率53%(43次,均收益+2.91%)\n- 看多情绪：61%\n- 5 日动量：+0.8%\n\n### VKTX\n- 情绪 60% | 动量 +9.9% | 量比 N/A | Reddit 无热度 | 看多叙事主导 | F&G 40(Fear) | 历史5条:多5/空0,均分7.0|历史T+7准确率57%(49次,均收益+1.35%)\n- 看多情绪：60%\n- 5 日动量：+9.9%\n\n### TMO\n- 情绪 58% | 动量 +1.3% | 量比 N/A | Reddit 无热度 | 看多叙事主导 | F&G 40(Fear) | 历史5条:多5/空0,均分5.7|历史T+7准确率46%(39次,均收益+1.52%)\n- 看多情绪：58%\n- 5 日动量：+1.3%\n\n### AMZN\n- 情绪 50% | 动量 +1.8% | 量比 N/A | Reddit #29(quiet,20提及) | 看多叙事主导 | F&G 40(Fear) | 历史5条:多4/空0,均分6.0|历史T+7准确率23%(44次,均收益-0.18%)\n- 看多情绪：50%\n- 5 日动量：+1.8%\n\n### NVDA\n- 情绪 38% | 动量 -9.0% | 量比 N/A | Reddit #1(hot,922提及) | 看空叙事主导 | F&G 40(Fear) | 情绪动量:crashing | 历史5条:多1/空0,均分6.1|历史T+7准确率54%(46次,均收益-4.12%)\n- 看多情绪：38%\n- 5 日动量：-9.0%\n\n### TSLA\n- 情绪 40% | 动量 -0.7% | 量比 N/A | Reddit #12(rising,50提及) | 看多叙事主导 | F&G 40(Fear) | 情绪动量:crashing | 历史5条:多5/空0,均分6.5|历史T+7准确率21%(47次,均收益-0.01%)\n- 看多情绪：40%\n- 5 日动量：-0.7%\n\n### SNOW\n- 情绪 46% | 动量 +0.7% | 量比 N/A | Reddit #69(cooling,8提及) | 无新闻数据 | F&G 40(Fear) | 情绪动量:declining | 历史5条:多1/空4,均分6.5|历史T+7准确率13%(47次,均收益-0.30%)\n- 看多情绪：46%\n- 5 日动量：+0.7%\n\n### DELL\n- 情绪 55% | 动量 +8.2% | 量比 N/A | Reddit 无热度 | 无新闻数据 | F&G 40(Fear) | 历史5条:多1/空0,均分6.4|历史T+7准确率33%(51次,均收益-2.47%)\n- 看多情绪：55%\n- 5 日动量：+8.2%\n\n### CRM\n- 情绪 39% | 动量 -7.3% | 量比 N/A | Reddit #86(cooling,5提及) | 无新闻数据 | F&G 40(Fear) | 情绪动量:declining | 历史5条:多4/空0,均分6.6|历史T+7准确率30%(47次,均收益-1.89%)\n- 看多情绪：39%\n- 5 日动量：-7.3%\n\n### NEE\n- 情绪 54% | 动量 +2.4% | 量比 N/A | Reddit 无热度 | 看多叙事主导 | F&G 40(Fear) | 历史5条:多0/空0,均分5.6|历史T+7准确率72%(46次,均收益+0.94%)\n- 看多情绪：54%\n- 5 日动量：+2.4%\n\n### MU\n- 情绪 60% | 动量 +26.6% | 量比 N/A | Reddit #7(rising,83提及) | 看多叙事主导 | F&G 40(Fear) | 历史5条:多5/空0,均分7.5|历史T+7准确率37%(51次,均收益-1.75%)\n- 看多情绪：60%\n- 5 日动量：+26.6%\n\n### TMUS\n- 情绪 53% | 动量 +1.5% | 量比 N/A | Reddit 无热度 | 看多叙事主导 | F&G 40(Fear) | 历史5条:多3/空0,均分5.7|历史T+7准确率34%(47次,均收益-0.21%)\n- 看多情绪：53%\n- 5 日动量：+1.5%\n\n### DE\n- 情绪 52% | 动量 +3.9% | 量比 N/A | Reddit 无热度 | 无新闻数据 | F&G 40(Fear) | 历史5条:多1/空4,均分6.2|历史T+7准确率49%(43次,均收益-0.72%)\n- 看多情绪：52%\n- 5 日动量：+3.9%\n\n### ENPH\n- 情绪 50% | 动量 +9.3% | 量比 N/A | Reddit 无热度 | 看空叙事主导 | F&G 40(Fear) | 情绪动量:rising | 历史5条:多1/空4,均分5.9|历史T+7准确率40%(50次,均收益-5.80%)\n- 看多情绪：50%\n- 5 日动量：+9.3%\n\n### BILI\n- 情绪 51% | 动量 +3.8% | 量比 N/A | Reddit 无热度 | 叙事分歧 | F&G 40(Fear) | 历史5条:多5/空0,均分7.0|历史T+7准确率55%(47次,均收益-2.96%)\n- 看多情绪：51%\n- 5 日动量：+3.8%\n\n### XOM\n- 情绪 51% | 动量 +2.1% | 量比 N/A | Reddit 无热度 | 无新闻数据 | F&G 40(Fear) | 历史5条:多5/空0,均分6.9|历史T+7准确率44%(43次,均收益-0.33%)\n- 看多情绪：51%\n- 5 日动量：+2.1%\n\n### CVX\n- 情绪 49% | 动量 +0.7% | 量比 N/A | Reddit 无热度 | 无新闻数据 | F&G 40(Fear) | 历史5条:多5/空0,均分6.8|历史T+7准确率42%(48次,均收益-0.07%)\n- 看多情绪：49%\n- 5 日动量：+0.7%\n\n### BRK-B\n- 情绪 49% | 动量 -0.8% | 量比 N/A | Reddit 无热度 | 看多叙事主导 | F&G 40(Fear) | 历史5条:多5/空0,均分6.3|历史T+7准确率60%(40次,均收益+2.08%)\n- 看多情绪：49%\n- 5 日动量：-0.8%\n\n### VZ\n- 情绪 49% | 动量 +0.3% | 量比 N/A | Reddit 无热度 | 无新闻数据 | F&G 40(Fear) | 历史5条:多5/空0,均分7.0|历史T+7准确率38%(42次,均收益-1.14%)\n- 看多情绪：49%\n- 5 日动量：+0.3%\n\n### WMT\n- 情绪 46% | 动量 -4.5% | 量比 N/A | Reddit #96(rising,4提及) | 看多叙事主导 | F&G 40(Fear) | 历史5条:多3/空0,均分6.0|历史T+7准确率62%(40次,均收益+3.38%)\n- 看多情绪：46%\n- 5 日动量：-4.5%\n\n### ABBV\n- 情绪 45% | 动量 -3.0% | 量比 N/A | Reddit 无热度 | 无新闻数据 | F&G 40(Fear) | 历史5条:多4/空1,均分5.8|历史T+7准确率50%(36次,均收益+2.79%)\n- 看多情绪：45%\n- 5 日动量：-3.0%\n\n### JNJ\n- 情绪 45% | 动量 -3.5% | 量比 N/A | Reddit 无热度 | 无新闻数据 | F&G 40(Fear) | 历史5条:多5/空0,均分6.8|历史T+7准确率41%(41次,均收益+0.80%)\n- 看多情绪：45%\n- 5 日动量：-3.5%\n\n### QCOM\n- 情绪 42% | 动量 +0.2% | 量比 N/A | Reddit 无热度 | 叙事分歧 | F&G 40(Fear) | 历史5条:多5/空0,均分6.5|历史T+7准确率44%(45次,均收益-2.12%)\n- 看多情绪：42%\n- 5 日动量：+0.2%\n\n### CRCL\n- 情绪 36% | 动量 -7.5% | 量比 N/A | Reddit 无热度 | 看空叙事主导 | F&G 40(Fear) | 历史5条:多5/空0,均分6.6|历史T+7准确率62%(50次,均收益-5.54%)\n- 看多情绪：36%\n- 5 日动量：-7.5%\n\n### T\n- 情绪 40% | 动量 -0.3% | 量比 N/A | Reddit 无热度 | 看空叙事主导 | F&G 40(Fear) | 情绪动量:declining | 历史5条:多5/空0,均分6.7|历史T+7准确率45%(44次,均收益-1.09%)\n- 看多情绪：40%\n- 5 日动量：-0.3%\n\n## 5) 财报/事件催化剂\n\n### AMC\n- Error: catalyst_sources_unavailable: calendar=YFRateLimited: yfinance 限流冷却中，还剩 121s, manual_calendar=removed_v0.45.32\n\n### RKLB\n- Error: catalyst_sources_unavailable: calendar=YFRateLimited: yfinance 限流冷却中，还剩 180s, manual_calendar=removed_v0.45.32\n\n### MSFT\n- Error: catalyst_sources_unavailable: calendar=YFRateLimited: yfinance 限流冷却中，还剩 180s, manual_calendar=removed_v0.45.32\n\n### META\n- Error: catalyst_sources_unavailable: calendar=YFRateLimited: yfinance 限流冷却中，还剩 180s, manual_calendar=removed_v0.45.32\n\n### NFLX\n- Error: catalyst_sources_unavailable: calendar=YFRateLimited: yfinance 限流冷却中，还剩 180s, manual_calendar=removed_v0.45.32\n\n### COST\n- Error: catalyst_sources_unavailable: calendar=YFRateLimited: yfinance 限流冷却中，还剩 159s, manual_calendar=removed_v0.45.32\n\n### VKTX\n- Error: catalyst_sources_unavailable: calendar=YFRateLimited: yfinance 限流冷却中，还剩 180s, manual_calendar=removed_v0.45.32\n\n### TMO\n- Error: catalyst_sources_unavailable: calendar=YFRateLimited: yfinance 限流冷却中，还剩 100s, manual_calendar=removed_v0.45.32\n\n### AMZN\n- Error: catalyst_sources_unavailable: calendar=YFRateLimited: yfinance 限流冷却中，还剩 180s, manual_calendar=removed_v0.45.32\n\n### NVDA\n- Error: catalyst_sources_unavailable: calendar=YFRateLimited: yfinance 限流冷却中，还剩 180s, manual_calendar=removed_v0.45.32\n\n### TSLA\n- Error: catalyst_sources_unavailable: calendar=YFRateLimited: yfinance 限流冷却中，还剩 180s, manual_calendar=removed_v0.45.32\n\n### SNOW\n- Error: catalyst_sources_unavailable: calendar=YFRateLimited: yfinance 限流冷却中，还剩 179s, manual_calendar=removed_v0.45.32\n\n### DELL\n- Error: catalyst_sources_unavailable: calendar=YFRateLimited: yfinance 限流冷却中，还剩 117s, manual_calendar=removed_v0.45.32\n\n### CRM\n- Error: catalyst_sources_unavailable: calendar=YFRateLimited: yfinance 限流冷却中，还剩 109s, manual_calendar=removed_v0.45.32\n\n### NEE\n- Error: catalyst_sources_unavailable: calendar=YFRateLimited: yfinance 限流冷却中，还剩 180s, manual_calendar=removed_v0.45.32\n\n### MU\n- Error: catalyst_sources_unavailable: calendar=YFRateLimited: yfinance 限流冷却中，还剩 105s, manual_calendar=removed_v0.45.32\n\n### TMUS\n- Error: catalyst_sources_unavailable: calendar=YFRateLimited: yfinance 限流冷却中，还剩 180s, manual_calendar=removed_v0.45.32\n\n### DE\n- Error: catalyst_sources_unavailable: calendar=YFRateLimited: yfinance 限流冷却中，还剩 114s, manual_calendar=removed_v0.45.32\n\n### ENPH\n- Error: catalyst_sources_unavailable: calendar=YFRateLimited: yfinance 限流冷却中，还剩 180s, manual_calendar=removed_v0.45.32\n\n### BILI\n- Error: catalyst_sources_unavailable: calendar=YFRateLimited: yfinance 限流冷却中，还剩 180s, manual_calendar=removed_v0.45.32\n\n### XOM\n- Error: catalyst_sources_unavailable: calendar=YFRateLimited: yfinance 限流冷却中，还剩 163s, manual_calendar=removed_v0.45.32\n\n### CVX\n- Error: catalyst_sources_unavailable: calendar=YFRateLimited: yfinance 限流冷却中，还剩 175s, manual_calendar=removed_v0.45.32\n\n### BRK-B\n- Error: catalyst_sources_unavailable: calendar=YFRateLimited: yfinance 限流冷却中，还剩 154s, manual_calendar=removed_v0.45.32\n\n### VZ\n- Error: catalyst_sources_unavailable: calendar=YFRateLimited: yfinance 限流冷却中，还剩 173s, manual_calendar=removed_v0.45.32\n\n### WMT\n- Error: catalyst_sources_unavailable: calendar=YFRateLimited: yfinance 限流冷却中，还剩 100s, manual_calendar=removed_v0.45.32\n\n### ABBV\n- Error: catalyst_sources_unavailable: calendar=YFRateLimited: yfinance 限流冷却中，还剩 119s, manual_calendar=removed_v0.45.32\n\n### JNJ\n- Error: catalyst_sources_unavailable: calendar=YFRateLimited: yfinance 限流冷却中，还剩 169s, manual_calendar=removed_v0.45.32\n\n### QCOM\n- Error: catalyst_sources_unavailable: calendar=YFRateLimited: yfinance 限流冷却中，还剩 180s, manual_calendar=removed_v0.45.32\n\n### CRCL\n- Error: catalyst_sources_unavailable: calendar=YFRateLimited: yfinance 限流冷却中，还剩 178s, manual_calendar=removed_v0.45.32\n\n### T\n- Error: catalyst_sources_unavailable: calendar=YFRateLimited: yfinance 限流冷却中，还剩 118s, manual_calendar=removed_v0.45.32\n\n## 📌 关注事项（人工维护 · 不参与评分）\n\n> 来源：`watchlist_events.md`，最后更新 2026-10-08（57 天前）\n>\n> ⚠️ **已超过 30 天未更新** —— 下列内容可能已过时，判断前请自行核实。\n>\n> 本段**不影响任何评分**，仅供人工判断；每条的核实状态见末列。\n\n- 未来 90 天内无登记事件\n\n<details><summary>已过期 2 条（保留可见，静默消失正是前身腐烂到没人发现的原因）</summary>\n\n- ~~VKTX 2026-09-30｜VK2735 Phase 1 维持剂量数据（月度注射/口服转皮下）~~\n- ~~CRCL 2026-10-01｜IPO 锁定期到期~~\n\n</details>\n\n## 6) 竞争格局分析\n\n### AMC\n- 预期 7d +6.01% | 30d +9.02% | 历史5条:多3/空0,均分6.4|历史T+7准确率46%(46次,均收益+2.19%)\n\n### RKLB\n- 预期 7d +14.54% | 30d +21.82% | 历史5条:多5/空0,均分7.0|历史T+7准确率46%(50次,均收益-2.81%)\n\n### MSFT\n- 预期 7d -6.11% | 30d -9.16% | 历史5条:多5/空0,均分7.0|历史T+7准确率42%(38次,均收益-0.08%)\n\n### META\n- 预期 7d -0.98% | 30d -1.47% | 历史5条:多5/空0,均分6.8|历史T+7准确率50%(44次,均收益+0.01%)\n\n### NFLX\n- 预期 7d -4.68% | 30d -7.02% | 历史5条:多4/空0,均分7.1|历史T+7准确率38%(50次,均收益-1.83%)\n\n### COST\n- 预期 7d +0.62% | 30d +0.93% | 历史5条:多3/空1,均分6.3|历史T+7准确率53%(43次,均收益+2.91%)\n\n### VKTX\n- 预期 7d +7.93% | 30d +11.89% | 历史5条:多5/空0,均分7.0|历史T+7准确率57%(49次,均收益+1.35%)\n\n### TMO\n- 预期 7d +1.05% | 30d +1.57% | 历史5条:多5/空0,均分5.7|历史T+7准确率46%(39次,均收益+1.52%)\n\n### AMZN\n- 预期 7d +1.47% | 30d +2.20% | 历史5条:多4/空0,均分6.0|历史T+7准确率23%(44次,均收益-0.18%)\n\n### NVDA\n- 预期 7d -7.21% | 30d -10.81% | 历史5条:多1/空0,均分6.1|历史T+7准确率54%(46次,均收益-4.12%)\n\n### TSLA\n- 预期 7d -0.60% | 30d -0.89% | 历史5条:多5/空0,均分6.5|历史T+7准确率21%(47次,均收益-0.01%)\n\n### SNOW\n- 预期 7d +0.54% | 30d +0.82% | 历史5条:多1/空4,均分6.5|历史T+7准确率13%(47次,均收益-0.30%)\n\n### DELL\n- 预期 7d +6.52% | 30d +9.78% | 历史5条:多1/空0,均分6.4|历史T+7准确率33%(51次,均收益-2.47%)\n\n### CRM\n- 预期 7d -5.81% | 30d -8.72% | 历史5条:多4/空0,均分6.6|历史T+7准确率30%(47次,均收益-1.89%)\n\n### NEE\n- 预期 7d +1.90% | 30d +2.85% | 历史5条:多0/空0,均分5.6|历史T+7准确率72%(46次,均收益+0.94%)\n\n### MU\n- 预期 7d +21.27% | 30d +31.90% | 历史5条:多5/空0,均分7.5|历史T+7准确率37%(51次,均收益-1.75%)\n\n### TMUS\n- 预期 7d +1.19% | 30d +1.78% | 历史5条:多3/空0,均分5.7|历史T+7准确率34%(47次,均收益-0.21%)\n\n### DE\n- 预期 7d +3.09% | 30d +4.64% | 历史5条:多1/空4,均分6.2|历史T+7准确率49%(43次,均收益-0.72%)\n\n### ENPH\n- 预期 7d +7.44% | 30d +11.16% | 历史5条:多1/空4,均分5.9|历史T+7准确率40%(50次,均收益-5.80%)\n\n### BILI\n- 预期 7d +3.01% | 30d +4.51% | 历史5条:多5/空0,均分7.0|历史T+7准确率55%(47次,均收益-2.96%)\n\n### XOM\n- 预期 7d +1.66% | 30d +2.50% | 历史5条:多5/空0,均分6.9|历史T+7准确率44%(43次,均收益-0.33%)\n\n### CVX\n- 预期 7d +0.52% | 30d +0.79% | 历史5条:多5/空0,均分6.8|历史T+7准确率42%(48次,均收益-0.07%)\n\n### BRK-B\n- 预期 7d -0.67% | 30d -1.01% | 历史5条:多5/空0,均分6.3|历史T+7准确率60%(40次,均收益+2.08%)\n\n### VZ\n- 预期 7d +0.25% | 30d +0.38% | 历史5条:多5/空0,均分7.0|历史T+7准确率38%(42次,均收益-1.14%)\n\n### WMT\n- 预期 7d -3.58% | 30d -5.37% | 历史5条:多3/空0,均分6.0|历史T+7准确率62%(40次,均收益+3.38%)\n\n### ABBV\n- 预期 7d -2.41% | 30d -3.62% | 历史5条:多4/空1,均分5.8|历史T+7准确率50%(36次,均收益+2.79%)\n\n### JNJ\n- 预期 7d -2.79% | 30d -4.19% | 历史5条:多5/空0,均分6.8|历史T+7准确率41%(41次,均收益+0.80%)\n\n### QCOM\n- 预期 7d +0.18% | 30d +0.26% | 历史5条:多5/空0,均分6.5|历史T+7准确率44%(45次,均收益-2.12%)\n\n### CRCL\n- 预期 7d -6.04% | 30d -9.06% | 历史5条:多5/空0,均分6.6|历史T+7准确率62%(50次,均收益-5.54%)\n\n### T\n- 预期 7d -0.28% | 30d -0.42% | 历史5条:多5/空0,均分6.7|历史T+7准确率45%(44次,均收益-1.09%)\n\n## 6.5) 看空对冲观点\n\n> BearBeeContrarian 专门寻找看空信号，平衡蜂群系统性看多偏差\n\n### AMC (需关注风险点 | 看空强度 5.2/10)\n- 5日涨幅 +7.5%（关注回调风险）\n- 高波动率 83%（年化）\n- *数据来源*：insider=SEC直查 | valuation=不可用 | options=real | momentum=yfinance | news=real | ml=real | guard=real | short_interest=不可用\n\n### RKLB (**看空警告** | 看空强度 8.1/10)\n- 内幕大额抛售 $10,538,516（买入仅 $0）\n- 5日暴涨 +18.2%（超买）\n- P/C Ratio 1.29（偏看跌）\n- *数据来源*：insider=real | valuation=不可用 | options=real | momentum=yfinance | news=real | ml=real | guard=real | short_interest=不可用\n\n### MSFT (**看空警告** | 看空强度 8.1/10)\n- 内幕大额抛售 $6,631,633（买入仅 $0）\n- IV Skew 1.16（看跌期权溢价偏高）\n- 5日下跌 -7.6%\n- 市场情绪略偏谨慎 42%\n- Buzz 情绪分析看空（4.3分）\n- ML预测7日回报-6.1%\n- *数据来源*：insider=real | valuation=不可用 | options=real | momentum=yfinance | news=real | ml=real | guard=real | short_interest=不可用\n\n### META (**看空警告** | 看空强度 7.2/10)\n- 内幕大额抛售 $13,403,779（买入仅 $0）\n- 近期小幅回调 -1.2%\n- 信号一致性极低(25%)，方向不确定\n- *数据来源*：insider=real | valuation=不可用 | options=real | momentum=yfinance | news=real | ml=real | guard=real | short_interest=不可用\n\n### NFLX (**看空警告** | 看空强度 7.2/10)\n- 5日下跌 -5.8%\n- 市场情绪略偏谨慎 42%\n- Buzz 情绪分析看空（4.1分）\n- ML预测7日回报-4.7%\n- *数据来源*：insider=SEC直查 | valuation=不可用 | options=real | momentum=yfinance | news=real | ml=real | guard=real | short_interest=不可用\n\n### COST (**看空警告** | 看空强度 8.0/10)\n- 内幕大额抛售 $1,804,622（买入仅 $0）\n- *数据来源*：insider=real | valuation=不可用 | options=不可用 | momentum=yfinance | news=real | ml=real | guard=real | short_interest=不可用\n\n### VKTX (**看空警告** | 看空强度 7.7/10)\n- 内幕大额抛售 $6,267,665（买入仅 $0）\n- 5日涨幅过大 +9.9%\n- *数据来源*：insider=real | valuation=不可用 | options=不可用 | momentum=yfinance | news=real | ml=real | guard=real | short_interest=不可用\n\n### TMO (**看空警告** | 看空强度 7.9/10)\n- 内幕大额抛售 $12,105,925（买入仅 $0）\n- 信号一致性极低(33%)，方向不确定\n- *数据来源*：insider=real | valuation=不可用 | options=不可用 | momentum=yfinance | news=real | ml=real | guard=real | short_interest=不可用\n\n### AMZN (**看空警告** | 看空强度 7.8/10)\n- 内幕大额抛售 $14,652,168（买入仅 $0）\n- IV Skew 1.15（看跌期权溢价偏高）\n- *数据来源*：insider=real | valuation=不可用 | options=real | momentum=yfinance | news=real | ml=real | guard=real | short_interest=不可用\n\n### NVDA (**看空警告** | 看空强度 7.8/10)\n- 内幕大额抛售 $11,329,314（买入仅 $0）\n- IV Rank 73（波动偏高）\n- 5日下跌 -9.0%\n- 高波动率 137%（年化）\n- 市场情绪偏空 38%\n- ML预测7日回报-7.2%\n- *数据来源*：insider=real | valuation=不可用 | options=real | momentum=yfinance | news=real | ml=real | guard=real | short_interest=不可用\n\n### TSLA (**看空警告** | 看空强度 6.6/10)\n- 内幕卖多买少 卖$938,419/买$0\n- P/C Ratio 1.06（略偏空）\n- 近期小幅回调 -0.7%\n- 高波动率 64%（年化）\n- 市场情绪略偏谨慎 40%\n- Buzz 情绪分析看空（3.5分）\n- *数据来源*：insider=real | valuation=不可用 | options=real | momentum=yfinance | news=real | ml=real | guard=real | short_interest=不可用\n\n### SNOW (**看空警告** | 看空强度 7.6/10)\n- 内幕大额抛售 $116,296,336（买入仅 $0）\n- 高波动率 57%（年化）\n- *数据来源*：insider=real | valuation=不可用 | options=real | momentum=yfinance | news=real | ml=real | guard=real | short_interest=不可用\n\n### DELL (**看空警告** | 看空强度 7.4/10)\n- 内幕大额抛售 $1,696,458（买入仅 $0）\n- 5日涨幅过大 +8.2%\n- P/C Ratio 1.19（略偏空）\n- 高波动率 123%（年化）\n- 信号一致性极低(25%)，方向不确定\n- *数据来源*：insider=real | valuation=不可用 | options=real | momentum=yfinance | news=real | ml=real | guard=real | short_interest=不可用\n\n### CRM (**看空警告** | 看空强度 7.4/10)\n- 5日下跌 -7.3%\n- 市场情绪偏空 39%\n- ML预测7日回报-5.8%\n- *数据来源*：insider=SEC直查 | valuation=不可用 | options=real | momentum=yfinance | news=real | ml=real | guard=real | short_interest=不可用\n\n### NEE (**看空警告** | 看空强度 6.7/10)\n- 内幕卖多买少 卖$585,480/买$0\n- 信号一致性极低(33%)，方向不确定\n- *数据来源*：insider=real | valuation=不可用 | options=不可用 | momentum=yfinance | news=real | ml=real | guard=real | short_interest=不可用\n\n### MU (**看空警告** | 看空强度 8.1/10)\n- 内幕大额抛售 $31,573,675（买入仅 $0）\n- 5日暴涨 +26.6%（超买）\n- P/C Ratio 1.22（偏看跌）\n- IV Rank 80（波动偏高）\n- *数据来源*：insider=real | valuation=不可用 | options=real | momentum=yfinance | news=real | ml=real | guard=real | short_interest=不可用\n\n### TMUS (**看空警告** | 看空强度 5.5/10)\n- 内幕净卖出 $155,093\n- 信号一致性极低(33%)，方向不确定\n- *数据来源*：insider=real | valuation=不可用 | options=不可用 | momentum=yfinance | news=real | ml=real | guard=real | short_interest=不可用\n\n### DE (**看空警告** | 看空强度 5.5/10)\n- 信号一致性极低(33%)，方向不确定\n- *数据来源*：insider=SEC直查 | valuation=不可用 | options=不可用 | momentum=yfinance | news=real | ml=real | guard=real | short_interest=不可用\n\n### ENPH (**看空警告** | 看空强度 7.8/10)\n- 内幕大额抛售 $35,391,583（买入仅 $298,104）\n- 5日涨幅过大 +9.3%\n- 信号一致性极低(33%)，方向不确定\n- *数据来源*：insider=real | valuation=不可用 | options=不可用 | momentum=yfinance | news=real | ml=real | guard=real | short_interest=不可用\n\n### BILI (**看空警告** | 看空强度 5.5/10)\n- 信号一致性极低(33%)，方向不确定\n- *数据来源*：insider=SEC直查 | valuation=不可用 | options=不可用 | momentum=yfinance | news=real | ml=real | guard=real | short_interest=不可用\n\n### XOM (**看空警告** | 看空强度 5.5/10)\n- 信号一致性极低(33%)，方向不确定\n- *数据来源*：insider=SEC直查 | valuation=不可用 | options=不可用 | momentum=yfinance | news=real | ml=real | guard=real | short_interest=不可用\n\n### CVX (**看空警告** | 看空强度 7.9/10)\n- 内幕大额抛售 $25,831,476（买入仅 $0）\n- 信号一致性极低(33%)，方向不确定\n- *数据来源*：insider=real | valuation=不可用 | options=不可用 | momentum=yfinance | news=real | ml=real | guard=real | short_interest=不可用\n\n### BRK-B (需关注风险点 | 看空强度 4.6/10)\n- 近期小幅回调 -0.8%\n- 信号一致性极低(33%)，方向不确定\n- *数据来源*：insider=real | valuation=不可用 | options=不可用 | momentum=yfinance | news=real | ml=real | guard=real | short_interest=不可用\n\n### VZ (**看空警告** | 看空强度 5.5/10)\n- 信号一致性极低(33%)，方向不确定\n- *数据来源*：insider=SEC直查 | valuation=不可用 | options=不可用 | momentum=yfinance | news=real | ml=real | guard=real | short_interest=不可用\n\n### WMT (**看空警告** | 看空强度 6.0/10)\n- 内幕净卖出 $416,458\n- P/C Ratio 1.05（略偏空）\n- 动量转弱 -4.5%\n- ML预测7日回报-3.6%\n- 信号一致性极低(25%)，方向不确定\n- *数据来源*：insider=real | valuation=不可用 | options=real | momentum=yfinance | news=real | ml=real | guard=real | short_interest=不可用\n\n### ABBV (**看空警告** | 看空强度 7.8/10)\n- 内幕大额抛售 $11,925,738（买入仅 $0）\n- 动量转弱 -3.0%\n- 信号一致性极低(33%)，方向不确定\n- *数据来源*：insider=real | valuation=不可用 | options=不可用 | momentum=yfinance | news=real | ml=real | guard=real | short_interest=不可用\n\n### JNJ (**看空警告** | 看空强度 7.8/10)\n- 内幕大额抛售 $3,717,546（买入仅 $0）\n- 动量转弱 -3.5%\n- 信号一致性极低(33%)，方向不确定\n- *数据来源*：insider=real | valuation=不可用 | options=不可用 | momentum=yfinance | news=real | ml=real | guard=real | short_interest=不可用\n\n### QCOM (**看空警告** | 看空强度 6.8/10)\n- 内幕卖多买少 卖$542,982/买$0\n- 市场情绪略偏谨慎 42%\n- Buzz 情绪分析看空（4.2分）\n- 信号一致性极低(33%)，方向不确定\n- *数据来源*：insider=real | valuation=不可用 | options=不可用 | momentum=yfinance | news=real | ml=real | guard=real | short_interest=不可用\n\n### CRCL (**看空警告** | 看空强度 8.4/10)\n- 内幕大额抛售 $5,758,593（买入仅 $0）\n- P/C Ratio 1.78（强看跌信号）\n- IV Rank 100（恐慌高位）\n- 5日下跌 -7.5%\n- 高波动率 70%（年化）\n- 市场情绪偏空 36%\n- ML预测7日回报-6.0%\n- *数据来源*：insider=real | valuation=不可用 | options=real | momentum=yfinance | news=real | ml=real | guard=real | short_interest=不可用\n\n### T (需关注风险点 | 看空强度 4.9/10)\n- 近期小幅回调 -0.3%\n- 市场情绪略偏谨慎 40%\n- Buzz 情绪分析看空（3.9分）\n- *数据来源*：insider=SEC直查 | valuation=不可用 | options=不可用 | momentum=yfinance | news=real | ml=real | guard=real | short_interest=不可用\n\n## 7) 综合判断 & 信号强度\n\n| 标的 | 方向 | 综合分 | 共振 | 投票(多/空/中) | 数据% | 共振判定 | 失效条件 |\n|------|------|--------|------|---------------|-------|---------|---------|\n| **AMC** | BULLISH | 8.6 | Y | 4/0/2 | 92% | 共振✅ 3 Agent 同向 | L1×4 L2×3 |\n| **RKLB** | BULLISH | 7.6 | Y | 4/1/1 | 90% | 共振✅ 3 Agent 同向 | L1×7 L2×5 |\n| **MSFT** | BEARISH | 7.3 | Y | 1/4/1 | 91% | 信号分散 | L1×7 L2×5 |\n| **META** | BEARISH | 6.7 | N | 1/2/3 | 91% | 信号分散 | L1×7 L2×5 |\n| **NFLX** | BEARISH | 6.5 | Y | 1/4/1 | 91% | 信号分散 | L1×4 L2×3 |\n| **COST** | NEUTRAL | 6.3 | N | 3/1/1 | 90% | 信号分散 | L1×4 L2×3 |\n| **VKTX** | NEUTRAL | 6.0 | N | 3/1/1 | 88% | 信号分散 | L1×6 L2×5 |\n| **TMO** | NEUTRAL | 5.8 | N | 2/1/2 | 90% | 信号分散 | L1×4 L2×3 |\n| **AMZN** | NEUTRAL | 5.8 | N | 3/1/2 | 90% | 信号分散 | L1×7 L2×5 |\n| **NVDA** | BEARISH | 5.8 | Y | 0/5/1 | 91% | 共振✅ 3 Agent 同向 | L1×7 L2×6 |\n| **TSLA** | BEARISH | 5.6 | Y | 1/4/1 | 91% | 信号分散 | L1×6 L2×5 |\n| **SNOW** | NEUTRAL | 5.6 | N | 3/1/2 | 90% | 信号分散 | L1×4 L2×3 |\n| **DELL** | NEUTRAL | 5.6 | N | 2/1/3 | 91% | 信号分散 | L1×4 L2×3 |\n| **CRM** | BEARISH | 5.5 | Y | 0/4/2 | 90% | 信号分散 | L1×4 L2×3 |\n| **NEE** | NEUTRAL | 5.5 | N | 2/1/2 | 88% | 信号分散 | L1×7 L2×5 |\n| **MU** | NEUTRAL | 5.4 | N | 3/2/1 | 91% | 信号分散 | L1×4 L2×3 |\n| **TMUS** | NEUTRAL | 5.4 | N | 2/1/2 | 90% | 信号分散 | L1×4 L2×3 |\n| **DE** | NEUTRAL | 5.3 | N | 2/1/2 | 88% | 信号分散 | L1×4 L2×3 |\n| **ENPH** | NEUTRAL | 5.2 | N | 2/1/2 | 90% | 信号分散 | L1×7 L2×5 |\n| **BILI** | NEUTRAL | 5.1 | N | 2/1/2 | 88% | 信号分散 | L1×7 L2×5 |\n| **XOM** | NEUTRAL | 5.1 | N | 2/1/2 | 88% | 信号分散 | L1×4 L2×3 |\n| **CVX** | NEUTRAL | 4.9 | N | 2/1/2 | 87% | 信号分散 | L1×4 L2×3 |\n| **BRK-B** | NEUTRAL | 4.9 | N | 1/1/3 | 90% | 信号分散 | L1×4 L2×3 |\n| **VZ** | NEUTRAL | 4.9 | N | 2/1/2 | 88% | 信号分散 | L1×4 L2×3 |\n| **WMT** | NEUTRAL | 4.9 | N | 0/3/3 | 91% | 信号分散 | L1×4 L2×3 |\n| **ABBV** | BEARISH | 4.5 | N | 0/3/2 | 88% | 信号分散 | L1×4 L2×3 |\n| **JNJ** | BEARISH | 4.5 | N | 0/3/2 | 87% | 信号分散 | L1×7 L2×5 |\n| **QCOM** | NEUTRAL | 4.2 | N | 1/2/2 | 88% | 信号分散 | L1×7 L2×5 |\n| **CRCL** | BEARISH | 4.1 | Y | 0/5/1 | 91% | 共振✅ 3 Agent 同向 | L1×7 L2×5 |\n| **T** | BEARISH | 3.9 | N | 1/3/1 | 90% | 信号分散 | L1×4 L2×3 |\n\n### 7.5) 失效条件（thesis break）\n\n> 论点在什么情况下作废。标「自动」的由历史分位推出，与人工判断不是一个重量。\n>\n> ⚠️ **自动条件的阈值未校准，当前仅供观察，不作为行动依据。**它们用**全标的池化**分位定出，而 IV 的横截面跨度（BRK-B 约 16 → 高波动票 110+）远大于单票的时序跨度 —— 这样的阈值测的是「你是哪只票」，不是「这只票出事没」。逐票分位与锚自身中位两种改法均已实测无效，需等每票攒够真实 IV 序列后重定。\n\n共 **274** 条；可自动核对 **210** 条，其中 **3** 条当前满足；**64** 条因缺当前值未核对；**64** 条为人工条件，求值器碰不到，需人工判读。\n\n**AMC**\n- L1 预警：\n  - 综合分跌破 p2（全历史 1191 obs）：score < 4.0（自动）（当前 8.56，未触发）\n  - 看跌持仓进入 p98：put_call_ratio > 1.59（自动）（当前 0.22，未触发）\n  - IV 进入 p98：iv > 105.7（自动）（当前 79.64，未触发）\n  - 看空信号达 p98（中位仅 3）：bear_signals_count >= 7（自动）（当前 2，未触发）\n- L2 止损：\n  - 综合分跌破 p1：score < 3.65（自动）（当前 8.56，未触发）\n  - 看跌持仓进入 p99：put_call_ratio > 1.9（自动）（当前 0.22，未触发）\n  - IV 进入 p99：iv > 109.0（自动）（当前 79.64，未触发）\n\n**RKLB**\n- L1 预警：\n  - 发射失败：Electron 连续 2 次发射失败（人工条件，未自动核对）\n  - Neutron 火箭进度：Neutron 首飞推迟超 12 个月（人工条件，未自动核对）\n  - 发射订单积压：季度新签合同价值低于 $50M（人工条件，未自动核对）\n  - 综合分跌破 p2（全历史 1191 obs）：score < 4.0（自动）（当前 7.6，未触发）\n  - 看跌持仓进入 p98：put_call_ratio > 1.59（自动）（当前 1.29，未触发）\n  - IV 进入 p98：iv > 105.7（自动）（当前 85.88，未触发）\n  - 看空信号达 p98（中位仅 3）：bear_signals_count >= 7（自动）（当前 3，未触发）\n- L2 止损：\n  - SpaceX 竞争：SpaceX 开始提供类似 Electron 的小卫星专属发射服务并低价 20%+（人工条件，未自动核对）\n  - 现金耗尽：现金储备 < 6 个月运营，且融资无望（人工条件，未自动核对）\n  - 综合分跌破 p1：score < 3.65（自动）（当前 7.6，未触发）\n  - 看跌持仓进入 p99：put_call_ratio > 1.9（自动）（当前 1.29，未触发）\n  - IV 进入 p99：iv > 109.0（自动）（当前 85.88，未触发）\n\n**MSFT**\n- L1 预警：\n  - Azure 收入增速：季度 YoY 增速低于 20%（人工条件，未自动核对）\n  - Copilot 商业化进展：付费席位季度净增 < 5%（人工条件，未自动核对）\n  - 反垄断监管：EU/DOJ 提起重大诉讼或强制拆分令（人工条件，未自动核对）\n  - 综合分跌破 p2（全历史 1191 obs）：score < 4.0（自动）（当前 7.27，未触发）\n  - 看跌持仓进入 p98：put_call_ratio > 1.59（自动）（当前 0.33，未触发）\n  - IV 进入 p98：iv > 105.7（自动）（当前 34.87，未触发）\n  - 看空信号达 p98（中位仅 3）：bear_signals_count >= 7（自动）（当前 6，未触发）\n- L2 止损：\n  - 云市场份额：Azure 份额季度环比下降 > 2pp（人工条件，未自动核对）\n  - EPS 大幅低于预期：实际 < 预期 15%+（人工条件，未自动核对）\n  - 综合分跌破 p1：score < 3.65（自动）（当前 7.27，未触发）\n  - 看跌持仓进入 p99：put_call_ratio > 1.9（自动）（当前 0.33，未触发）\n  - IV 进入 p99：iv > 109.0（自动）（当前 34.87，未触发）\n\n**META**\n- L1 预警：\n  - 日活跃用户增速：全球 DAU 季度 QoQ 增速 < 1%（人工条件，未自动核对）\n  - 广告收入增速：广告收入 YoY 增速 < 10%（人工条件，未自动核对）\n  - 监管/隐私风险：EU/FTC 裁定重大罚款（> $5B）或强制拆分（人工条件，未自动核对）\n  - 综合分跌破 p2（全历史 1191 obs）：score < 4.0（自动）（当前 6.69，未触发）\n  - 看跌持仓进入 p98：put_call_ratio > 1.59（自动）（当前 0.51，未触发）\n  - IV 进入 p98：iv > 105.7（自动）（当前 42.36，未触发）\n  - 看空信号达 p98（中位仅 3）：bear_signals_count >= 7（自动）（当前 3，未触发）\n- L2 止损：\n  - Reality Labs 亏损：单季亏损超 $6B 且无改善路径（人工条件，未自动核对）\n  - TikTok 解禁：TikTok 在美恢复全面运营（人工条件，未自动核对）\n  - 综合分跌破 p1：score < 3.65（自动）（当前 6.69，未触发）\n  - 看跌持仓进入 p99：put_call_ratio > 1.9（自动）（当前 0.51，未触发）\n  - IV 进入 p99：iv > 109.0（自动）（当前 42.36，未触发）\n\n**NFLX**\n- L1 预警：\n  - 综合分跌破 p2（全历史 1191 obs）：score < 4.0（自动）（当前 6.51，未触发）\n  - 看跌持仓进入 p98：put_call_ratio > 1.59（自动）（当前 0.8，未触发）\n  - IV 进入 p98：iv > 105.7（自动）（当前 38.39，未触发）\n  - 看空信号达 p98（中位仅 3）：bear_signals_count >= 7（自动）（当前 4，未触发）\n- L2 止损：\n  - 综合分跌破 p1：score < 3.65（自动）（当前 6.51，未触发）\n  - 看跌持仓进入 p99：put_call_ratio > 1.9（自动）（当前 0.8，未触发）\n  - IV 进入 p99：iv > 109.0（自动）（当前 38.39，未触发）\n\n**COST**\n- L1 预警：\n  - 综合分跌破 p2（全历史 1191 obs）：score < 4.0（自动）（当前 6.3，未触发）\n  - 看跌持仓进入 p98：put_call_ratio > 1.59（自动）（当前值缺失，未核对）\n  - IV 进入 p98：iv > 105.7（自动）（当前值缺失，未核对）\n  - 看空信号达 p98（中位仅 3）：bear_signals_count >= 7（自动）（当前 1，未触发）\n- L2 止损：\n  - 综合分跌破 p1：score < 3.65（自动）（当前 6.3，未触发）\n  - 看跌持仓进入 p99：put_call_ratio > 1.9（自动）（当前值缺失，未核对）\n  - IV 进入 p99：iv > 109.0（自动）（当前值缺失，未核对）\n\n**VKTX**\n- L1 预警：\n  - 临床试验患者脱落：关键患者脱落 > 15%（人工条件，未自动核对）\n  - 竞争对手试验数据：发布更优越的数据（人工条件，未自动核对）\n  - 综合分跌破 p2（全历史 1191 obs）：score < 4.0（自动）（当前 6.02，未触发）\n  - 看跌持仓进入 p98：put_call_ratio > 1.59（自动）（当前值缺失，未核对）\n  - IV 进入 p98：iv > 105.7（自动）（当前值缺失，未核对）\n  - 看空信号达 p98（中位仅 3）：bear_signals_count >= 7（自动）（当前 2，未触发）\n- L2 止损：\n  - FDA 临床试验暂停：IND Hold（试验中止令）（人工条件，未自动核对）\n  - Phase 3 试验失败：关键终点未达到统计学意义（人工条件，未自动核对）\n  - 综合分跌破 p1：score < 3.65（自动）（当前 6.02，未触发）\n  - 看跌持仓进入 p99：put_call_ratio > 1.9（自动）（当前值缺失，未核对）\n  - IV 进入 p99：iv > 109.0（自动）（当前值缺失，未核对）\n\n**TMO**\n- L1 预警：\n  - 综合分跌破 p2（全历史 1191 obs）：score < 4.0（自动）（当前 5.83，未触发）\n  - 看跌持仓进入 p98：put_call_ratio > 1.59（自动）（当前值缺失，未核对）\n  - IV 进入 p98：iv > 105.7（自动）（当前值缺失，未核对）\n  - 看空信号达 p98（中位仅 3）：bear_signals_count >= 7（自动）（当前 2，未触发）\n- L2 止损：\n  - 综合分跌破 p1：score < 3.65（自动）（当前 5.83，未触发）\n  - 看跌持仓进入 p99：put_call_ratio > 1.9（自动）（当前值缺失，未核对）\n  - IV 进入 p99：iv > 109.0（自动）（当前值缺失，未核对）\n\n**AMZN**\n- L1 预警：\n  - AWS 收入增速：季度 YoY 增速低于 15%（人工条件，未自动核对）\n  - 北美零售利润率：营业利润率 QoQ 下降 > 150bps（人工条件，未自动核对）\n  - FTC 反垄断：法院要求拆分零售或云业务（人工条件，未自动核对）\n  - 综合分跌破 p2（全历史 1191 obs）：score < 4.0（自动）（当前 5.8，未触发）\n  - 看跌持仓进入 p98：put_call_ratio > 1.59（自动）（当前 0.73，未触发）\n  - IV 进入 p98：iv > 105.7（自动）（当前 37.53，未触发）\n  - 看空信号达 p98（中位仅 3）：bear_signals_count >= 7（自动）（当前 2，未触发）\n- L2 止损：\n  - AWS 主要客户流失：前 10 大客户中超 3 家迁移至 Azure/GCP（人工条件，未自动核对）\n  - 综合 EPS 大幅低于预期：实际 EPS < 预期 20%+（人工条件，未自动核对）\n  - 综合分跌破 p1：score < 3.65（自动）（当前 5.8，未触发）\n  - 看跌持仓进入 p99：put_call_ratio > 1.9（自动）（当前 0.73，未触发）\n  - IV 进入 p99：iv > 109.0（自动）（当前 37.53，未触发）\n\n**NVDA**\n- L1 预警：\n  - DataCenter Revenue Growth：季度环比下降 > 5%（人工条件，未自动核对）\n  - 竞争对手新产品：AMD 或 Intel 发布超越 NVIDIA 的产品（人工条件，未自动核对）\n  - 毛利率：季度环比下降 > 200bps（人工条件，未自动核对）\n  - 综合分跌破 p2（全历史 1191 obs）：score < 4.0（自动）（当前 5.78，未触发）\n  - 看跌持仓进入 p98：put_call_ratio > 1.59（自动）（当前 0.86，未触发）\n  - IV 进入 p98：iv > 105.7（自动）（当前 70.33，未触发）\n  - 看空信号达 p98（中位仅 3）：bear_signals_count >= 7（自动）（当前 6，未触发）\n- L2 止损：\n  - EPS 大幅低于预期：实际 < 预期 20%+（人工条件，未自动核对）\n  - 美国芯片出口禁令：美国商务部（BIS）新发布规则，禁止或收紧 NVIDIA 当前在售对华产品（H20 / H200 等）的销售；已生效的旧限制（如 H100 / H800）不算（人工条件，未自动核对）\n  - CEO 离职：Jensen Huang 宣布离职（人工条件，未自动核对）\n  - 综合分跌破 p1：score < 3.65（自动）（当前 5.78，未触发）\n  - 看跌持仓进入 p99：put_call_ratio > 1.9（自动）（当前 0.86，未触发）\n  - IV 进入 p99：iv > 109.0（自动）（当前 70.33，未触发）\n\n**TSLA**\n- L1 预警：\n  - 季度交付量：同比下降 > 5%（人工条件，未自动核对）\n  - Gross Margin：环比下降 > 200bps（人工条件，未自动核对）\n  - 综合分跌破 p2（全历史 1191 obs）：score < 4.0（自动）（当前 5.64，未触发）\n  - 看跌持仓进入 p98：put_call_ratio > 1.59（自动）（当前 1.06，未触发）\n  - IV 进入 p98：iv > 105.7（自动）（当前 48.38，未触发）\n  - 看空信号达 p98（中位仅 3）：bear_signals_count >= 7（自动）（当前 6，未触发）\n- L2 止损：\n  - Elon Musk 离职：CEO 卸任或重大丑闻（人工条件，未自动核对）\n  - 财报收入：实际 < 预期 15%+（人工条件，未自动核对）\n  - 综合分跌破 p1：score < 3.65（自动）（当前 5.64，未触发）\n  - 看跌持仓进入 p99：put_call_ratio > 1.9（自动）（当前 1.06，未触发）\n  - IV 进入 p99：iv > 109.0（自动）（当前 48.38，未触发）\n\n**SNOW**\n- L1 预警：\n  - 综合分跌破 p2（全历史 1191 obs）：score < 4.0（自动）（当前 5.62，未触发）\n  - 看跌持仓进入 p98：put_call_ratio > 1.59（自动）（当前 0.94，未触发）\n  - IV 进入 p98：iv > 105.7（自动）（当前 56.27，未触发）\n  - 看空信号达 p98（中位仅 3）：bear_signals_count >= 7（自动）（当前 2，未触发）\n- L2 止损：\n  - 综合分跌破 p1：score < 3.65（自动）（当前 5.62，未触发）\n  - 看跌持仓进入 p99：put_call_ratio > 1.9（自动）（当前 0.94，未触发）\n  - IV 进入 p99：iv > 109.0（自动）（当前 56.27，未触发）\n\n**DELL**\n- L1 预警：\n  - 综合分跌破 p2（全历史 1191 obs）：score < 4.0（自动）（当前 5.6，未触发）\n  - 看跌持仓进入 p98：put_call_ratio > 1.59（自动）（当前 1.19，未触发）\n  - IV 进入 p98：iv > 105.7（自动）（当前 76.7，未触发）\n  - 看空信号达 p98（中位仅 3）：bear_signals_count >= 7（自动）（当前 5，未触发）\n- L2 止损：\n  - 综合分跌破 p1：score < 3.65（自动）（当前 5.6，未触发）\n  - 看跌持仓进入 p99：put_call_ratio > 1.9（自动）（当前 1.19，未触发）\n  - IV 进入 p99：iv > 109.0（自动）（当前 76.7，未触发）\n\n**CRM**\n- L1 预警：\n  - 综合分跌破 p2（全历史 1191 obs）：score < 4.0（自动）（当前 5.5，未触发）\n  - 看跌持仓进入 p98：put_call_ratio > 1.59（自动）（当前 0.93，未触发）\n  - IV 进入 p98：iv > 105.7（自动）（当前 44.18，未触发）\n  - 看空信号达 p98（中位仅 3）：bear_signals_count >= 7（自动）（当前 3，未触发）\n- L2 止损：\n  - 综合分跌破 p1：score < 3.65（自动）（当前 5.5，未触发）\n  - 看跌持仓进入 p99：put_call_ratio > 1.9（自动）（当前 0.93，未触发）\n  - IV 进入 p99：iv > 109.0（自动）（当前 44.18，未触发）\n\n**NEE**\n- L1 预警：\n  - 利率风险：10 年期国债收益率 > 5.0%（公用事业估值压制）（人工条件，未自动核对）\n  - 可再生能源审批：联邦层面大型项目审批暂停超 6 个月（人工条件，未自动核对）\n  - 股息增长承诺：宣布低于承诺 10% 年股息增速（人工条件，未自动核对）\n  - 综合分跌破 p2（全历史 1191 obs）：score < 4.0（自动）（当前 5.49，未触发）\n  - 看跌持仓进入 p98：put_call_ratio > 1.59（自动）（当前值缺失，未核对）\n  - IV 进入 p98：iv > 105.7（自动）（当前值缺失，未核对）\n  - 看空信号达 p98（中位仅 3）：bear_signals_count >= 7（自动）（当前 2，未触发）\n- L2 止损：\n  - 资本支出超支：年度 CapEx 超预算 > 20%（人工条件，未自动核对）\n  - 信用评级下调：穆迪/S&P 将 NEE 降至 BBB- 以下（人工条件，未自动核对）\n  - 综合分跌破 p1：score < 3.65（自动）（当前 5.49，未触发）\n  - 看跌持仓进入 p99：put_call_ratio > 1.9（自动）（当前值缺失，未核对）\n  - IV 进入 p99：iv > 109.0（自动）（当前值缺失，未核对）\n\n**MU**\n- L1 预警：\n  - 综合分跌破 p2（全历史 1191 obs）：score < 4.0（自动）（当前 5.42，未触发）\n  - 看跌持仓进入 p98：put_call_ratio > 1.59（自动）（当前 1.22，未触发）\n  - IV 进入 p98：iv > 105.7（自动）（当前 81.72，未触发）\n  - 看空信号达 p98（中位仅 3）：bear_signals_count >= 7（自动）（当前 4，未触发）\n- L2 止损：\n  - 综合分跌破 p1：score < 3.65（自动）（当前 5.42，未触发）\n  - 看跌持仓进入 p99：put_call_ratio > 1.9（自动）（当前 1.22，未触发）\n  - IV 进入 p99：iv > 109.0（自动）（当前 81.72，未触发）\n\n**TMUS**\n- L1 预警：\n  - 综合分跌破 p2（全历史 1191 obs）：score < 4.0（自动）（当前 5.4，未触发）\n  - 看跌持仓进入 p98：put_call_ratio > 1.59（自动）（当前值缺失，未核对）\n  - IV 进入 p98：iv > 105.7（自动）（当前值缺失，未核对）\n  - 看空信号达 p98（中位仅 3）：bear_signals_count >= 7（自动）（当前 2，未触发）\n- L2 止损：\n  - 综合分跌破 p1：score < 3.65（自动）（当前 5.4，未触发）\n  - 看跌持仓进入 p99：put_call_ratio > 1.9（自动）（当前值缺失，未核对）\n  - IV 进入 p99：iv > 109.0（自动）（当前值缺失，未核对）\n\n**DE**\n- L1 预警：\n  - 综合分跌破 p2（全历史 1191 obs）：score < 4.0（自动）（当前 5.29，未触发）\n  - 看跌持仓进入 p98：put_call_ratio > 1.59（自动）（当前值缺失，未核对）\n  - IV 进入 p98：iv > 105.7（自动）（当前值缺失，未核对）\n  - 看空信号达 p98（中位仅 3）：bear_signals_count >= 7（自动）（当前 1，未触发）\n- L2 止损：\n  - 综合分跌破 p1：score < 3.65（自动）（当前 5.29，未触发）\n  - 看跌持仓进入 p99：put_call_ratio > 1.9（自动）（当前值缺失，未核对）\n  - IV 进入 p99：iv > 109.0（自动）（当前值缺失，未核对）\n\n**ENPH**\n- L1 预警：\n  - 欧洲业务：欧洲季度收入 QoQ 下滑 > 20%（人工条件，未自动核对）\n  - 渠道库存：分销商库存去化周期超 16 周（人工条件，未自动核对）\n  - 微型逆变器竞争：SolarEdge 或新进入者以低 20%+ 价格抢占市场（人工条件，未自动核对）\n  - 综合分跌破 p2（全历史 1191 obs）：score < 4.0（自动）（当前 5.25，未触发）\n  - 看跌持仓进入 p98：put_call_ratio > 1.59（自动）（当前值缺失，未核对）\n  - IV 进入 p98：iv > 105.7（自动）（当前值缺失，未核对）\n  - 看空信号达 p98（中位仅 3）：bear_signals_count >= 7（自动）（当前 3，未触发）\n- L2 止损：\n  - 指引大幅下调：下季度收入指引中点低于市场预期 20%+（人工条件，未自动核对）\n  - 关税影响：新增关税导致产品成本上升 > 15%（人工条件，未自动核对）\n  - 综合分跌破 p1：score < 3.65（自动）（当前 5.25，未触发）\n  - 看跌持仓进入 p99：put_call_ratio > 1.9（自动）（当前值缺失，未核对）\n  - IV 进入 p99：iv > 109.0（自动）（当前值缺失，未核对）\n\n**BILI**\n- L1 预警：\n  - 月活跃用户：季度 MAU 同比下滑 > 3%（人工条件，未自动核对）\n  - 商业化能力：ARPU 季度同比下降 > 10%（人工条件，未自动核对）\n  - 内容监管：监管要求下架核心内容分类或限制直播（人工条件，未自动核对）\n  - 综合分跌破 p2（全历史 1191 obs）：score < 4.0（自动）（当前 5.12，未触发）\n  - 看跌持仓进入 p98：put_call_ratio > 1.59（自动）（当前值缺失，未核对）\n  - IV 进入 p98：iv > 105.7（自动）（当前值缺失，未核对）\n  - 看空信号达 p98（中位仅 3）：bear_signals_count >= 7（自动）（当前 1，未触发）\n- L2 止损：\n  - 退市风险：SEC 或纳斯达克发出退市警告（人工条件，未自动核对）\n  - 现金消耗：自由现金流连续 3 季度为负且无明确改善路径（人工条件，未自动核对）\n  - 综合分跌破 p1：score < 3.65（自动）（当前 5.12，未触发）\n  - 看跌持仓进入 p99：put_call_ratio > 1.9（自动）（当前值缺失，未核对）\n  - IV 进入 p99：iv > 109.0（自动）（当前值缺失，未核对）\n\n**XOM**\n- L1 预警：\n  - 综合分跌破 p2（全历史 1191 obs）：score < 4.0（自动）（当前 5.11，未触发）\n  - 看跌持仓进入 p98：put_call_ratio > 1.59（自动）（当前值缺失，未核对）\n  - IV 进入 p98：iv > 105.7（自动）（当前值缺失，未核对）\n  - 看空信号达 p98（中位仅 3）：bear_signals_count >= 7（自动）（当前 1，未触发）\n- L2 止损：\n  - 综合分跌破 p1：score < 3.65（自动）（当前 5.11，未触发）\n  - 看跌持仓进入 p99：put_call_ratio > 1.9（自动）（当前值缺失，未核对）\n  - IV 进入 p99：iv > 109.0（自动）（当前值缺失，未核对）\n\n**CVX**\n- L1 预警：\n  - 综合分跌破 p2（全历史 1191 obs）：score < 4.0（自动）（当前 4.94，未触发）\n  - 看跌持仓进入 p98：put_call_ratio > 1.59（自动）（当前值缺失，未核对）\n  - IV 进入 p98：iv > 105.7（自动）（当前值缺失，未核对）\n  - 看空信号达 p98（中位仅 3）：bear_signals_count >= 7（自动）（当前 2，未触发）\n- L2 止损：\n  - 综合分跌破 p1：score < 3.65（自动）（当前 4.94，未触发）\n  - 看跌持仓进入 p99：put_call_ratio > 1.9（自动）（当前值缺失，未核对）\n  - IV 进入 p99：iv > 109.0（自动）（当前值缺失，未核对）\n\n**BRK-B**\n- L1 预警：\n  - 综合分跌破 p2（全历史 1191 obs）：score < 4.0（自动）（当前 4.94，未触发）\n  - 看跌持仓进入 p98：put_call_ratio > 1.59（自动）（当前值缺失，未核对）\n  - IV 进入 p98：iv > 105.7（自动）（当前值缺失，未核对）\n  - 看空信号达 p98（中位仅 3）：bear_signals_count >= 7（自动）（当前 2，未触发）\n- L2 止损：\n  - 综合分跌破 p1：score < 3.65（自动）（当前 4.94，未触发）\n  - 看跌持仓进入 p99：put_call_ratio > 1.9（自动）（当前值缺失，未核对）\n  - IV 进入 p99：iv > 109.0（自动）（当前值缺失，未核对）\n\n**VZ**\n- L1 预警：\n  - 综合分跌破 p2（全历史 1191 obs）：score < 4.0（自动）（当前 4.93，未触发）\n  - 看跌持仓进入 p98：put_call_ratio > 1.59（自动）（当前值缺失，未核对）\n  - IV 进入 p98：iv > 105.7（自动）（当前值缺失，未核对）\n  - 看空信号达 p98（中位仅 3）：bear_signals_count >= 7（自动）（当前 1，未触发）\n- L2 止损：\n  - 综合分跌破 p1：score < 3.65（自动）（当前 4.93，未触发）\n  - 看跌持仓进入 p99：put_call_ratio > 1.9（自动）（当前值缺失，未核对）\n  - IV 进入 p99：iv > 109.0（自动）（当前值缺失，未核对）\n\n**WMT**\n- L1 预警：\n  - 综合分跌破 p2（全历史 1191 obs）：score < 4.0（自动）（当前 4.86，未触发）\n  - 看跌持仓进入 p98：put_call_ratio > 1.59（自动）（当前 1.05，未触发）\n  - IV 进入 p98：iv > 105.7（自动）（当前 25.14，未触发）\n  - 看空信号达 p98（中位仅 3）：bear_signals_count >= 7（自动）（当前 5，未触发）\n- L2 止损：\n  - 综合分跌破 p1：score < 3.65（自动）（当前 4.86，未触发）\n  - 看跌持仓进入 p99：put_call_ratio > 1.9（自动）（当前 1.05，未触发）\n  - IV 进入 p99：iv > 109.0（自动）（当前 25.14，未触发）\n\n**ABBV**\n- L1 预警：\n  - 综合分跌破 p2（全历史 1191 obs）：score < 4.0（自动）（当前 4.55，未触发）\n  - 看跌持仓进入 p98：put_call_ratio > 1.59（自动）（当前值缺失，未核对）\n  - IV 进入 p98：iv > 105.7（自动）（当前值缺失，未核对）\n  - 看空信号达 p98（中位仅 3）：bear_signals_count >= 7（自动）（当前 3，未触发）\n- L2 止损：\n  - 综合分跌破 p1：score < 3.65（自动）（当前 4.55，未触发）\n  - 看跌持仓进入 p99：put_call_ratio > 1.9（自动）（当前值缺失，未核对）\n  - IV 进入 p99：iv > 109.0（自动）（当前值缺失，未核对）\n\n**JNJ**\n- L1 预警：\n  - 石棉诉讼赔偿：法院判决总赔偿金额超过 $10B（人工条件，未自动核对）\n  - 制药业务增速：制药板块收入 YoY 增速 < 3%（人工条件，未自动核对）\n  - Darzalex 竞争：新型 BCMA 类药物明显蚕食份额（人工条件，未自动核对）\n  - 综合分跌破 p2（全历史 1191 obs）：score < 4.0（自动）（当前 4.49，未触发）\n  - 看跌持仓进入 p98：put_call_ratio > 1.59（自动）（当前值缺失，未核对）\n  - IV 进入 p98：iv > 105.7（自动）（当前值缺失，未核对）\n  - 看空信号达 p98（中位仅 3）：bear_signals_count >= 7（自动）（当前 3，未触发）\n- L2 止损：\n  - 股息削减：JNJ 宣布削减季度股息（人工条件，未自动核对）\n  - 重大产品召回：FDA 强制召回 JNJ 核心药品或医疗器械（人工条件，未自动核对）\n  - 综合分跌破 p1：score < 3.65（自动）（当前 4.49，未触发）\n  - 看跌持仓进入 p99：put_call_ratio > 1.9（自动）（当前值缺失，未核对）\n  - IV 进入 p99：iv > 109.0（自动）（当前值缺失，未核对）\n\n**QCOM**\n- L1 预警：\n  - Apple 自研基带：Apple 正式宣布将自研基带用于旗舰 iPhone（人工条件，未自动核对）\n  - 手机芯片出货量：全球智能手机出货量 YoY 下滑 > 8%（人工条件，未自动核对）\n  - ARM 授权纠纷：ARM 终止或限制 QCOM 授权（人工条件，未自动核对）\n  - 综合分跌破 p2（全历史 1191 obs）：score < 4.0（自动）（当前 4.16，未触发）\n  - 看跌持仓进入 p98：put_call_ratio > 1.59（自动）（当前值缺失，未核对）\n  - IV 进入 p98：iv > 105.7（自动）（当前值缺失，未核对）\n  - 看空信号达 p98（中位仅 3）：bear_signals_count >= 7（自动）（当前 4，未触发）\n- L2 止损：\n  - Apple 完成基带替换：iPhone 正式搭载 Apple 自研基带（人工条件，未自动核对）\n  - 中国业务受限：中国监管禁止采购 QCOM 芯片（人工条件，未自动核对）\n  - 综合分跌破 p1：score < 3.65（自动）（当前 4.16，未触发）\n  - 看跌持仓进入 p99：put_call_ratio > 1.9（自动）（当前值缺失，未核对）\n  - IV 进入 p99：iv > 109.0（自动）（当前值缺失，未核对）\n\n**CRCL**\n- L1 预警：\n  - USDC 市场份额：USDC 全球稳定币市场份额 < 20%（人工条件，未自动核对）\n  - 稳定币监管：美国国会通过限制商业稳定币运营的法案（人工条件，未自动核对）\n  - 收入集中度：利率收入占总收入比例 > 80% 且利率开始下行（人工条件，未自动核对）\n  - 综合分跌破 p2（全历史 1191 obs）：score < 4.0（自动）（当前 4.09，未触发）\n  - 看跌持仓进入 p98：put_call_ratio > 1.59（自动）（当前 1.78，✅ 已触发）\n  - IV 进入 p98：iv > 105.7（自动）（当前 97.48，未触发）\n  - 看空信号达 p98（中位仅 3）：bear_signals_count >= 7（自动）（当前 7，✅ 已触发）\n- L2 止损：\n  - USDC 脱钩事件：USDC 价格跌破 $0.97 超过 24 小时（人工条件，未自动核对）\n  - 央行数字货币竞争：美联储正式发行 CBDC（数字美元）（人工条件，未自动核对）\n  - 综合分跌破 p1：score < 3.65（自动）（当前 4.09，未触发）\n  - 看跌持仓进入 p99：put_call_ratio > 1.9（自动）（当前 1.78，未触发）\n  - IV 进入 p99：iv > 109.0（自动）（当前 97.48，未触发）\n\n**T**\n- L1 预警：\n  - 综合分跌破 p2（全历史 1191 obs）：score < 4.0（自动）（当前 3.89，✅ 已触发）\n  - 看跌持仓进入 p98：put_call_ratio > 1.59（自动）（当前值缺失，未核对）\n  - IV 进入 p98：iv > 105.7（自动）（当前值缺失，未核对）\n  - 看空信号达 p98（中位仅 3）：bear_signals_count >= 7（自动）（当前 3，未触发）\n- L2 止损：\n  - 综合分跌破 p1：score < 3.65（自动）（当前 3.89，未触发）\n  - 看跌持仓进入 p99：put_call_ratio > 1.9（自动）（当前值缺失，未核对）\n  - IV 进入 p99：iv > 109.0（自动）（当前值缺失，未核对）\n\n### 评分调整说明\n\n- **MSFT**：🛡️ 风控折扣-0.14\n- **COST**：❌ 维度覆盖60%(catalyst/odds)\n- **VKTX**：❌ 维度覆盖60%(catalyst/odds)\n- **TMO**：❌ 维度覆盖60%(catalyst/odds)\n- **TSLA**：🛡️ 风控折扣-0.24\n- **CRM**：🛡️ 风控折扣-0.01\n- **NEE**：❌ 维度覆盖60%(catalyst/odds)\n- **MU**：🛡️ 风控折扣-0.22\n- **TMUS**：❌ 维度覆盖60%(catalyst/odds)\n- **DE**：❌ 维度覆盖60%(catalyst/odds)\n- **ENPH**：🛡️ 风控折扣-0.01 | ❌ 维度覆盖60%(catalyst/odds)\n- **BILI**：❌ 维度覆盖60%(catalyst/odds)\n- **XOM**：❌ 维度覆盖60%(catalyst/odds)\n- **CVX**：🛡️ 风控折扣-0.03 | ❌ 维度覆盖60%(catalyst/odds)\n- **BRK-B**：❌ 维度覆盖60%(catalyst/odds)\n- **VZ**：❌ 维度覆盖60%(catalyst/odds)\n- **WMT**：🛡️ 风控折扣-0.04\n- **ABBV**：🛡️ 风控折扣-0.05 | ❌ 维度覆盖60%(catalyst/odds)\n- **JNJ**：🛡️ 风控折扣-0.06 | ❌ 维度覆盖60%(catalyst/odds)\n- **QCOM**：🛡️ 风控折扣-0.08 | ❌ 维度覆盖60%(catalyst/odds)\n- **T**：❌ 维度覆盖60%(catalyst/odds)\n\n### 交叉验证详情\n\n- **AMC**：共振✅ 3 Agent 同向 | 一致性 75% | 风险调整 1.20 | 历史5条:多3/空0,均分6.4|历史T+7准确率46%(46次,均收益+2.19%) | Macro:risk_off(黄金飙升（避险需求强）)\n- **RKLB**：共振✅ 3 Agent 同向 | 一致性 75% | 风险调整 0.95 | 历史5条:多5/空0,均分7.0|历史T+7准确率46%(50次,均收益-2.81%) | Macro:risk_off(黄金飙升（避险需求强）)\n- **MSFT**：信号分散 | 均分 5.6 | 一致性 50% | 风险调整 0.95 | 历史5条:多5/空0,均分7.0|历史T+7准确率42%(38次,均收益-0.08%) | Macro:risk_off(黄金飙升（避险需求强）)\n- **META**：信号分散 | 均分 5.9 | 一致性 25% | 风险调整 1.20 | 历史5条:多5/空0,均分6.8|历史T+7准确率50%(44次,均收益+0.01%) | Macro:risk_off(黄金飙升（避险需求强）)\n- **NFLX**：信号分散 | 均分 5.6 | 一致性 50% | 风险调整 1.20 | 历史5条:多4/空0,均分7.1|历史T+7准确率38%(50次,均收益-1.83%) | Macro:risk_off(黄金飙升（避险需求强）)\n- **COST**：信号分散 | 均分 5.5 | 一致性 67% | 风险调整 1.20 | 历史5条:多3/空1,均分6.3|历史T+7准确率53%(43次,均收益+2.91%) | Macro:risk_off(黄金飙升（避险需求强）)\n- **VKTX**：信号分散 | 均分 5.4 | 一致性 67% | 风险调整 1.20 | 历史5条:多5/空0,均分7.0|历史T+7准确率57%(49次,均收益+1.35%) | Macro:risk_off(黄金飙升（避险需求强）)\n- **TMO**：信号分散 | 均分 5.3 | 一致性 33% | 风险调整 1.20 | 历史5条:多5/空0,均分5.7|历史T+7准确率46%(39次,均收益+1.52%) | Macro:risk_off(黄金飙升（避险需求强）)\n- **AMZN**：信号分散 | 均分 5.4 | 一致性 50% | 风险调整 1.20 | 历史5条:多4/空0,均分6.0|历史T+7准确率23%(44次,均收益-0.18%) | Macro:risk_off(黄金飙升（避险需求强）)\n- **NVDA**：共振✅ 3 Agent 同向 | 一致性 75% | 风险调整 0.95 | 历史5条:多1/空0,均分6.1|历史T+7准确率54%(46次,均收益-4.12%) | Macro:risk_off(黄金飙升（避险需求强）)\n- **TSLA**：信号分散 | 均分 5.0 | 一致性 50% | 风险调整 0.95 | 历史5条:多5/空0,均分6.5|历史T+7准确率21%(47次,均收益-0.01%) | Macro:risk_off(黄金飙升（避险需求强）)\n- **SNOW**：信号分散 | 均分 5.4 | 一致性 50% | 风险调整 1.20 | 历史5条:多1/空4,均分6.5|历史T+7准确率13%(47次,均收益-0.30%) | Macro:risk_off(黄金飙升（避险需求强）)\n- **DELL**：信号分散 | 均分 5.3 | 一致性 25% | 风险调整 1.20 | 历史5条:多1/空0,均分6.4|历史T+7准确率33%(51次,均收益-2.47%) | Macro:risk_off(黄金飙升（避险需求强）)\n- **CRM**：信号分散 | 均分 5.2 | 一致性 50% | 风险调整 1.20 | 历史5条:多4/空0,均分6.6|历史T+7准确率30%(47次,均收益-1.89%) | Macro:risk_off(黄金飙升（避险需求强）)\n- **NEE**：信号分散 | 均分 5.2 | 一致性 33% | 风险调整 1.20 | 历史5条:多0/空0,均分5.6|历史T+7准确率72%(46次,均收益+0.94%) | Macro:risk_off(黄金飙升（避险需求强）)\n- **MU**：信号分散 | 均分 5.2 | 一致性 50% | 风险调整 0.95 | 历史5条:多5/空0,均分7.5|历史T+7准确率37%(51次,均收益-1.75%) | Macro:risk_off(黄金飙升（避险需求强）)\n- **TMUS**：信号分散 | 均分 5.2 | 一致性 33% | 风险调整 1.20 | 历史5条:多3/空0,均分5.7|历史T+7准确率34%(47次,均收益-0.21%) | Macro:risk_off(黄金飙升（避险需求强）)\n- **DE**：信号分散 | 均分 5.5 | 一致性 33% | 风险调整 1.20 | 历史5条:多1/空4,均分6.2|历史T+7准确率49%(43次,均收益-0.72%) | Macro:risk_off(黄金飙升（避险需求强）)\n- **ENPH**：信号分散 | 均分 5.1 | 一致性 33% | 风险调整 1.20 | 历史5条:多1/空4,均分5.9|历史T+7准确率40%(50次,均收益-5.80%) | Macro:risk_off(黄金飙升（避险需求强）)\n- **BILI**：信号分散 | 均分 5.4 | 一致性 33% | 风险调整 1.20 | 历史5条:多5/空0,均分7.0|历史T+7准确率55%(47次,均收益-2.96%) | Macro:risk_off(黄金飙升（避险需求强）)\n- **XOM**：信号分散 | 均分 5.4 | 一致性 33% | 风险调整 1.20 | 历史5条:多5/空0,均分6.9|历史T+7准确率44%(43次,均收益-0.33%) | Macro:risk_off(黄金飙升（避险需求强）)\n- **CVX**：信号分散 | 均分 5.0 | 一致性 33% | 风险调整 1.20 | 历史5条:多5/空0,均分6.8|历史T+7准确率42%(48次,均收益-0.07%) | Macro:risk_off(黄金飙升（避险需求强）)\n- **BRK-B**：信号分散 | 均分 5.6 | 一致性 33% | 风险调整 1.20 | 历史5条:多5/空0,均分6.3|历史T+7准确率60%(40次,均收益+2.08%) | Macro:risk_off(黄金飙升（避险需求强）)\n- **VZ**：信号分散 | 均分 5.3 | 一致性 33% | 风险调整 1.20 | 历史5条:多5/空0,均分7.0|历史T+7准确率38%(42次,均收益-1.14%) | Macro:risk_off(黄金飙升（避险需求强）)\n- **WMT**：信号分散 | 均分 5.0 | 一致性 25% | 风险调整 1.20 | 历史5条:多3/空0,均分6.0|历史T+7准确率62%(40次,均收益+3.38%) | Macro:risk_off(黄金飙升（避险需求强）)\n- **ABBV**：信号分散 | 均分 4.9 | 一致性 33% | 风险调整 1.20 | 历史5条:多4/空1,均分5.8|历史T+7准确率50%(36次,均收益+2.79%) | Macro:risk_off(黄金飙升（避险需求强）)\n- **JNJ**：信号分散 | 均分 4.9 | 一致性 33% | 风险调整 1.20 | 历史5条:多5/空0,均分6.8|历史T+7准确率41%(41次,均收益+0.80%) | Macro:risk_off(黄金飙升（避险需求强）)\n- **QCOM**：信号分散 | 均分 4.8 | 一致性 33% | 风险调整 1.20 | 历史5条:多5/空0,均分6.5|历史T+7准确率44%(45次,均收益-2.12%) | Macro:risk_off(黄金飙升（避险需求强）)\n- **CRCL**：共振✅ 3 Agent 同向 | 一致性 75% | 风险调整 1.20 | 历史5条:多5/空0,均分6.6|历史T+7准确率62%(50次,均收益-5.54%) | Macro:risk_off(黄金飙升（避险需求强）)\n- **T**：信号分散 | 均分 5.3 | 一致性 67% | 风险调整 1.20 | 历史5条:多5/空0,均分6.7|历史T+7准确率45%(44次,均收益-1.09%) | Macro:risk_off(黄金飙升（避险需求强）)\n\n## 📊 投资组合集中度分析 ✅\n\n**集中度风险**：LOW | **综合评分**：0.0/10\n\n**板块分布**：\n- Technology：29%（MSFT / META）\n- Healthcare：14%（VKTX）\n- Communication：29%（AMC / NFLX）\n- Consumer：14%（COST）\n- Aerospace：14%（RKLB）\n\n**分散化建议**：\n- ✅ 板块分布合理，相关性风险可控\n\n## 🌐 宏观环境 🔴\n\n**宏观政体**：RISK_OFF | **评分**：1.4/10\n\n| 指标 | 数值 | 状态 |\n|------|------|------|\n| VIX | 21.7 | elevated · 2026-12-04 收盘 |\n| 10Y利率 | 5.08% | high |\n| 大盘(1日) | -1.50% | bear |\n| 美元 | — | neutral |\n\n**逆风**：VIX 单日飙升 +17.4%（2026-12-03→2026-12-04，波动率冲击） | 大盘下行（-1.5%，贝塔风险放大） | 黄金飙升+1.2%（避险需求强烈，资金撤离风险资产）\n\n## 📈 历史预测准确率（T+7，近30天）\n\n**可执行方向单**：226 条 | **准确率**：41.6% (94/226) | **均PnL**：-0.22%\n**全部预测**（含观望档/中性）：372 条 | 准确率 36.6% | 平均收益 -0.42%\n**SPY 同期基准**：-1.25%（359 条同口径样本） | **超额**：+0.82pp\n\n| 标的 | 方向准确率 | 预测次数 | 平均收益 |\n|------|-----------|---------|---------|\n| TMUS | 21% | 14 | +1.07% |\n| SNOW | 0% | 14 | +1.49% |\n| RKLB | 50% | 14 | -4.74% |\n| NVDA | 71% | 14 | -5.23% |\n| NFLX | 36% | 14 | -2.41% |\n| MU | 21% | 14 | +0.18% |\n\n**按方向**：看多:27%(56次) | 看空:45%(185次) | 中性:29%(131次)\n\n## 数据质量\n\n**通道健康度**：79%（553/704 通道为真实数据）\n\n**降级通道**（抓取失败/落样本，评分中已按中性处理）：\n- `BuzzBeeWhisper.volume`：30 标的（ABBV, AMC, AMZN, BILI, BRK-B, COST, CRCL, CRM, CVX, DE）\n- `BearBeeContrarian.valuation`：30 标的（ABBV, AMC, AMZN, BILI, BRK-B, COST, CRCL, CRM, CVX, DE）\n- `BearBeeContrarian.short_interest`：30 标的（ABBV, AMC, AMZN, BILI, BRK-B, COST, CRCL, CRM, CVX, DE）\n- `BuzzBeeWhisper.volatility`：21 标的（ABBV, AMZN, BILI, BRK-B, COST, CRM, CVX, DE, ENPH, JNJ）\n- `BearBeeContrarian.options`：16 标的（ABBV, BILI, BRK-B, COST, CVX, DE, ENPH, JNJ, NEE, QCOM）\n- `ScoutBeeNova.short_interest`：15 标的（AMZN, BILI, CRCL, CVX, JNJ, META, MSFT, NEE, NFLX, NVDA）\n- `BuzzBeeWhisper.news`：9 标的（ABBV, CRM, CVX, DE, DELL, JNJ, SNOW, VZ, XOM）\n\n## 8) 数据来源 & 免责声明\n\n**蜂群分工**：\n- ScoutBeeNova：聪明钱侦察（SEC Form 4/13F + 拥挤度）\n- OracleBeeEcho：市场预期（期权 IV/P-C Ratio/Gamma）\n- BuzzBeeWhisper：社交情绪（X/Reddit/Yahoo·AV新闻）\n- ChronosBeeHorizon：催化剂追踪（财报/事件日历）\n- RivalBeeVanguard：竞争格局（ML 预测 + 行业对标）\n- GuardBeeSentinel：交叉验证（共振检测 + 风险调整）\n\n**免责声明**：\n本报告为蜂群 AI 分析，不构成投资建议，不替代持牌投顾。预测存在误差，所有交易决策需自行判断和风控。\n\n## 波动率分层（观察项，未影响仓位）\n\n| 标的 | 波动分 | 分位 | 建议仓位乘数 | 分层 |\n|------|--------|------|--------------|------|\n| AMC | 0.8125 | 0.81 | 0.70x | 高波动·降仓 |\n| CRCL | 0.8125 | 0.81 | 0.70x | 高波动·降仓 |\n| DELL | 0.8125 | 0.81 | 0.70x | 高波动·降仓 |\n| NVDA | 0.8125 | 0.81 | 0.70x | 高波动·降仓 |\n| SNOW | 0.4375 | 0.44 | 1.00x | 中位·基准 |\n| TSLA | 0.4375 | 0.44 | 1.00x | 中位·基准 |\n| META | 0.2500 | 0.25 | 1.25x | 低波动·加仓 |\n| NFLX | 0.1250 | 0.12 | 1.25x | 低波动·加仓 |\n| MSFT | 0.0000 | 0.00 | 1.25x | 低波动·加仓 |\n\n> 组合 = IV 分位 × 0.5 + 20 日已实现波动分位 × 0.5。\n> 实测横截面 IC **+0.663**（四口径全过，667 条样本）；分层后高/低组\n> 实际未来 7 日波动 **4.81% vs 2.32%**（测试期 t=+10.8，样本外几乎不衰减）。\n> ⚠️ 仅用于横截面比较，不可用于择时（票内时变 IC 仅 +0.012）。\n> **当前为观察项，未影响任何下注规模。**\n\n## 期权纸面腿：财报跨式（观察项）\n\n扫描 14 个快照，跨过财报的合格信号 0 个（rich 0 / cheap 0 / fair 0 / untradeable 0）。\n\n**账本**：NAV $76,159（起始 $100,000），已平 12 笔，胜率 33.3%，均值 -33.45%，累计 $-23,841，内在价值平仓 1 笔。\n- long: 2 笔，胜率 0.0%，均值 -28.50%\n- short: 10 笔，胜率 40.0%，均值 -34.44%\n- 其中测到事件 11 笔（胜率 36.4%，累计 $-22,016）；**事件前被平 1 笔**（平仓日 ≤ 财报日，没测到事件，累计 $-1,825）。\n\n> 成交约定：long 按 ask 买 / bid 卖，short 按 bid 卖 / ask 买回（付点差）；盯市用 CBOE mid。\n> 隐含事件波动 = √(跨式² − 0.8σ√T 扩散²)，`raw_straddle` 口径未扣扩散、偏高。\n> ⚠️ 无 delta 对冲；short 跨式风险无上界，权利金封顶只是名义可比性，**不是仓位规则**。\n> **观察项：不进评分、不进股票纸面组合、不构成任何建议。**\n\n## VRP 信号（攒数期，未下注）\n\n✅ VRP 信号已就绪：可用历史 30/30 只达标（IV 索引口径 30 只；条数中位 可用 66 / 索引 68），各 ≥63 条（已结算 1082 行）\n\n| 标的 | IV | RV30 | IV−RV | 历史 n | 时序分位 | 标签 |\n|------|----|------|-------|--------|----------|------|\n| CRCL | 97.5% | 71.8% | 25.63 | 67 | 0.97 | rich |\n| NFLX | 38.4% | 32.0% | 6.34 | 65 | 0.74 | mid |\n| MSFT | 34.9% | 33.5% | 1.41 | 69 | 0.46 | mid |\n| WMT | 25.1% | 24.9% | 0.23 | 66 | 0.42 | mid |\n| AMC | 79.6% | 80.7% | -1.02 | 67 | 0.16 | cheap |\n| CRM | 44.2% | 45.2% | -1.07 | 66 | 0.42 | mid |\n| SNOW | 56.3% | 59.7% | -3.46 | 64 | 0.38 | mid |\n| META | 42.4% | 47.6% | -5.23 | 68 | 0.47 | mid |\n| AMZN | 37.5% | 43.1% | -5.60 | 68 | 0.25 | mid |\n| TSLA | 48.4% | 65.6% | -17.26 | 69 | 0.12 | cheap |\n| RKLB | 85.9% | 107.1% | -21.25 | 68 | 0.10 | cheap |\n| NVDA | 70.3% | 105.7% | -35.40 | 69 | 0.04 | cheap |\n| MU | 81.7% | 122.2% | -40.53 | 67 | 0.06 | cheap |\n| DELL | 76.7% | 122.4% | -45.70 | 67 | 0.04 | cheap |\n\n**结算**：已结算 1082/1707 行（21 个交易日事后 RV）；unlabeled: n=1082, 均值 -2.13；票内 Spearman ρ=0.001（30 只 / 1082 对）\n\n> IV−RV 为百分点；时序分位只与**该票自身**历史比较，从不跨票池化。\n> 历史 < 63 条时分位与标签一律留空 —— 这是量表刻度不够，不是中性。\n> **仅记录与结算，不影响任何仓位或评分。**\n",
+  "twitter_threads": [
+    "【Alpha Hive 蜂群日报 2026-12-04】7 个自治工蜂协作分析，多数投票共振信号。非投资建议，仅数据分析与情景推演。👇\n\n1. **AMC** BULLISH\n蜂群评分：8.6/10 | 共振：✅\nAgent 投票：看多4 vs 看空0\n\n2. **RKLB** BULLISH\n蜂群评分：7.6/10 | 共振：✅\nAgent 投票：看多4 vs 看空1\n\n3. **MSFT** BEARISH\n蜂群评分：7.3/10 | 共振：✅\nAgent 投票：看多1 vs 看空4\n\n🐝 7 个工蜂独立分析（6 核心 + 看空对冲蜂）→ 信息素板实时交换 → 多数投票汇总\n高共振信号优先级最高。风险提示：控制仓位。\n下一步：T+1 验证，T+7 回看准确率。@igg_wang748"
+  ],
+  "opportunities": [
+    {
+      "rank": 1,
+      "ticker": "AMC",
+      "direction": "看多",
+      "opp_score": 8.6,
+      "confidence": "83%",
+      "resonance": true,
+      "supporting_agents": 6,
+      "thesis_break": "共振✅ 3 Agent 同向 | 一致性 75% | 风险调整 1.20 | 历史5条:多3/空0,均分6.4|历史T+7准确率46%(46次,均收益+2.19",
+      "thesis_break_l1": [
+        "综合分跌破 p2（全历史 1191 obs）：score < 4.0（自动）（当前 8.56，未触发）",
+        "看跌持仓进入 p98：put_call_ratio > 1.59（自动）（当前 0.22，未触发）",
+        "IV 进入 p98：iv > 105.7（自动）（当前 79.64，未触发）",
+        "看空信号达 p98（中位仅 3）：bear_signals_count >= 7（自动）（当前 2，未触发）"
+      ],
+      "thesis_break_l2": [
+        "综合分跌破 p1：score < 3.65（自动）（当前 8.56，未触发）",
+        "看跌持仓进入 p99：put_call_ratio > 1.9（自动）（当前 0.22，未触发）",
+        "IV 进入 p99：iv > 109.0（自动）（当前 79.64，未触发）"
+      ]
+    },
+    {
+      "rank": 2,
+      "ticker": "RKLB",
+      "direction": "看多",
+      "opp_score": 7.6,
+      "confidence": "82%",
+      "resonance": true,
+      "supporting_agents": 6,
+      "thesis_break": "共振✅ 3 Agent 同向 | 一致性 75% | 风险调整 0.95 | 历史5条:多5/空0,均分7.0|历史T+7准确率46%(50次,均收益-2.81",
+      "thesis_break_l1": [
+        "发射失败：Electron 连续 2 次发射失败（人工条件，未自动核对）",
+        "Neutron 火箭进度：Neutron 首飞推迟超 12 个月（人工条件，未自动核对）",
+        "发射订单积压：季度新签合同价值低于 $50M（人工条件，未自动核对）",
+        "综合分跌破 p2（全历史 1191 obs）：score < 4.0（自动）（当前 7.6，未触发）",
+        "看跌持仓进入 p98：put_call_ratio > 1.59（自动）（当前 1.29，未触发）",
+        "IV 进入 p98：iv > 105.7（自动）（当前 85.88，未触发）",
+        "看空信号达 p98（中位仅 3）：bear_signals_count >= 7（自动）（当前 3，未触发）"
+      ],
+      "thesis_break_l2": [
+        "SpaceX 竞争：SpaceX 开始提供类似 Electron 的小卫星专属发射服务并低价 20%+（人工条件，未自动核对）",
+        "现金耗尽：现金储备 < 6 个月运营，且融资无望（人工条件，未自动核对）",
+        "综合分跌破 p1：score < 3.65（自动）（当前 7.6，未触发）",
+        "看跌持仓进入 p99：put_call_ratio > 1.9（自动）（当前 1.29，未触发）",
+        "IV 进入 p99：iv > 109.0（自动）（当前 85.88，未触发）"
+      ]
+    },
+    {
+      "rank": 3,
+      "ticker": "MSFT",
+      "direction": "看空",
+      "opp_score": 7.3,
+      "confidence": "76%",
+      "resonance": true,
+      "supporting_agents": 6,
+      "thesis_break": "信号分散 | 均分 5.6 | 一致性 50% | 风险调整 0.95 | 历史5条:多5/空0,均分7.0|历史T+7准确率42%(38次,均收益-0.08%",
+      "thesis_break_l1": [
+        "Azure 收入增速：季度 YoY 增速低于 20%（人工条件，未自动核对）",
+        "Copilot 商业化进展：付费席位季度净增 < 5%（人工条件，未自动核对）",
+        "反垄断监管：EU/DOJ 提起重大诉讼或强制拆分令（人工条件，未自动核对）",
+        "综合分跌破 p2（全历史 1191 obs）：score < 4.0（自动）（当前 7.27，未触发）",
+        "看跌持仓进入 p98：put_call_ratio > 1.59（自动）（当前 0.33，未触发）",
+        "IV 进入 p98：iv > 105.7（自动）（当前 34.87，未触发）",
+        "看空信号达 p98（中位仅 3）：bear_signals_count >= 7（自动）（当前 6，未触发）"
+      ],
+      "thesis_break_l2": [
+        "云市场份额：Azure 份额季度环比下降 > 2pp（人工条件，未自动核对）",
+        "EPS 大幅低于预期：实际 < 预期 15%+（人工条件，未自动核对）",
+        "综合分跌破 p1：score < 3.65（自动）（当前 7.27，未触发）",
+        "看跌持仓进入 p99：put_call_ratio > 1.9（自动）（当前 0.33，未触发）",
+        "IV 进入 p99：iv > 109.0（自动）（当前 34.87，未触发）"
+      ]
+    },
+    {
+      "rank": 4,
+      "ticker": "META",
+      "direction": "看空",
+      "opp_score": 6.7,
+      "confidence": "76%",
+      "resonance": false,
+      "supporting_agents": 6,
+      "thesis_break": "信号分散 | 均分 5.9 | 一致性 25% | 风险调整 1.20 | 历史5条:多5/空0,均分6.8|历史T+7准确率50%(44次,均收益+0.01%",
+      "thesis_break_l1": [
+        "日活跃用户增速：全球 DAU 季度 QoQ 增速 < 1%（人工条件，未自动核对）",
+        "广告收入增速：广告收入 YoY 增速 < 10%（人工条件，未自动核对）",
+        "监管/隐私风险：EU/FTC 裁定重大罚款（> $5B）或强制拆分（人工条件，未自动核对）",
+        "综合分跌破 p2（全历史 1191 obs）：score < 4.0（自动）（当前 6.69，未触发）",
+        "看跌持仓进入 p98：put_call_ratio > 1.59（自动）（当前 0.51，未触发）",
+        "IV 进入 p98：iv > 105.7（自动）（当前 42.36，未触发）",
+        "看空信号达 p98（中位仅 3）：bear_signals_count >= 7（自动）（当前 3，未触发）"
+      ],
+      "thesis_break_l2": [
+        "Reality Labs 亏损：单季亏损超 $6B 且无改善路径（人工条件，未自动核对）",
+        "TikTok 解禁：TikTok 在美恢复全面运营（人工条件，未自动核对）",
+        "综合分跌破 p1：score < 3.65（自动）（当前 6.69，未触发）",
+        "看跌持仓进入 p99：put_call_ratio > 1.9（自动）（当前 0.51，未触发）",
+        "IV 进入 p99：iv > 109.0（自动）（当前 42.36，未触发）"
+      ]
+    },
+    {
+      "rank": 5,
+      "ticker": "NFLX",
+      "direction": "看空",
+      "opp_score": 6.5,
+      "confidence": "76%",
+      "resonance": true,
+      "supporting_agents": 6,
+      "thesis_break": "信号分散 | 均分 5.6 | 一致性 50% | 风险调整 1.20 | 历史5条:多4/空0,均分7.1|历史T+7准确率38%(50次,均收益-1.83%",
+      "thesis_break_l1": [
+        "综合分跌破 p2（全历史 1191 obs）：score < 4.0（自动）（当前 6.51，未触发）",
+        "看跌持仓进入 p98：put_call_ratio > 1.59（自动）（当前 0.8，未触发）",
+        "IV 进入 p98：iv > 105.7（自动）（当前 38.39，未触发）",
+        "看空信号达 p98（中位仅 3）：bear_signals_count >= 7（自动）（当前 4，未触发）"
+      ],
+      "thesis_break_l2": [
+        "综合分跌破 p1：score < 3.65（自动）（当前 6.51，未触发）",
+        "看跌持仓进入 p99：put_call_ratio > 1.9（自动）（当前 0.8，未触发）",
+        "IV 进入 p99：iv > 109.0（自动）（当前 38.39，未触发）"
+      ]
+    },
+    {
+      "rank": 6,
+      "ticker": "COST",
+      "direction": "中性",
+      "opp_score": 6.3,
+      "confidence": "79%",
+      "resonance": false,
+      "supporting_agents": 5,
+      "thesis_break": "信号分散 | 均分 5.5 | 一致性 67% | 风险调整 1.20 | 历史5条:多3/空1,均分6.3|历史T+7准确率53%(43次,均收益+2.91%",
+      "thesis_break_l1": [
+        "综合分跌破 p2（全历史 1191 obs）：score < 4.0（自动）（当前 6.3，未触发）",
+        "看跌持仓进入 p98：put_call_ratio > 1.59（自动）（当前值缺失，未核对）",
+        "IV 进入 p98：iv > 105.7（自动）（当前值缺失，未核对）",
+        "看空信号达 p98（中位仅 3）：bear_signals_count >= 7（自动）（当前 1，未触发）"
+      ],
+      "thesis_break_l2": [
+        "综合分跌破 p1：score < 3.65（自动）（当前 6.3，未触发）",
+        "看跌持仓进入 p99：put_call_ratio > 1.9（自动）（当前值缺失，未核对）",
+        "IV 进入 p99：iv > 109.0（自动）（当前值缺失，未核对）"
+      ]
+    },
+    {
+      "rank": 7,
+      "ticker": "VKTX",
+      "direction": "中性",
+      "opp_score": 6.0,
+      "confidence": "73%",
+      "resonance": false,
+      "supporting_agents": 5,
+      "thesis_break": "信号分散 | 均分 5.4 | 一致性 67% | 风险调整 1.20 | 历史5条:多5/空0,均分7.0|历史T+7准确率57%(49次,均收益+1.35%",
+      "thesis_break_l1": [
+        "临床试验患者脱落：关键患者脱落 > 15%（人工条件，未自动核对）",
+        "竞争对手试验数据：发布更优越的数据（人工条件，未自动核对）",
+        "综合分跌破 p2（全历史 1191 obs）：score < 4.0（自动）（当前 6.02，未触发）",
+        "看跌持仓进入 p98：put_call_ratio > 1.59（自动）（当前值缺失，未核对）",
+        "IV 进入 p98：iv > 105.7（自动）（当前值缺失，未核对）",
+        "看空信号达 p98（中位仅 3）：bear_signals_count >= 7（自动）（当前 2，未触发）"
+      ],
+      "thesis_break_l2": [
+        "FDA 临床试验暂停：IND Hold（试验中止令）（人工条件，未自动核对）",
+        "Phase 3 试验失败：关键终点未达到统计学意义（人工条件，未自动核对）",
+        "综合分跌破 p1：score < 3.65（自动）（当前 6.02，未触发）",
+        "看跌持仓进入 p99：put_call_ratio > 1.9（自动）（当前值缺失，未核对）",
+        "IV 进入 p99：iv > 109.0（自动）（当前值缺失，未核对）"
+      ]
+    },
+    {
+      "rank": 8,
+      "ticker": "TMO",
+      "direction": "中性",
+      "opp_score": 5.8,
+      "confidence": "74%",
+      "resonance": false,
+      "supporting_agents": 5,
+      "thesis_break": "信号分散 | 均分 5.3 | 一致性 33% | 风险调整 1.20 | 历史5条:多5/空0,均分5.7|历史T+7准确率46%(39次,均收益+1.52%",
+      "thesis_break_l1": [
+        "综合分跌破 p2（全历史 1191 obs）：score < 4.0（自动）（当前 5.83，未触发）",
+        "看跌持仓进入 p98：put_call_ratio > 1.59（自动）（当前值缺失，未核对）",
+        "IV 进入 p98：iv > 105.7（自动）（当前值缺失，未核对）",
+        "看空信号达 p98（中位仅 3）：bear_signals_count >= 7（自动）（当前 2，未触发）"
+      ],
+      "thesis_break_l2": [
+        "综合分跌破 p1：score < 3.65（自动）（当前 5.83，未触发）",
+        "看跌持仓进入 p99：put_call_ratio > 1.9（自动）（当前值缺失，未核对）",
+        "IV 进入 p99：iv > 109.0（自动）（当前值缺失，未核对）"
+      ]
+    },
+    {
+      "rank": 9,
+      "ticker": "AMZN",
+      "direction": "中性",
+      "opp_score": 5.8,
+      "confidence": "76%",
+      "resonance": false,
+      "supporting_agents": 6,
+      "thesis_break": "信号分散 | 均分 5.4 | 一致性 50% | 风险调整 1.20 | 历史5条:多4/空0,均分6.0|历史T+7准确率23%(44次,均收益-0.18%",
+      "thesis_break_l1": [
+        "AWS 收入增速：季度 YoY 增速低于 15%（人工条件，未自动核对）",
+        "北美零售利润率：营业利润率 QoQ 下降 > 150bps（人工条件，未自动核对）",
+        "FTC 反垄断：法院要求拆分零售或云业务（人工条件，未自动核对）",
+        "综合分跌破 p2（全历史 1191 obs）：score < 4.0（自动）（当前 5.8，未触发）",
+        "看跌持仓进入 p98：put_call_ratio > 1.59（自动）（当前 0.73，未触发）",
+        "IV 进入 p98：iv > 105.7（自动）（当前 37.53，未触发）",
+        "看空信号达 p98（中位仅 3）：bear_signals_count >= 7（自动）（当前 2，未触发）"
+      ],
+      "thesis_break_l2": [
+        "AWS 主要客户流失：前 10 大客户中超 3 家迁移至 Azure/GCP（人工条件，未自动核对）",
+        "综合 EPS 大幅低于预期：实际 EPS < 预期 20%+（人工条件，未自动核对）",
+        "综合分跌破 p1：score < 3.65（自动）（当前 5.8，未触发）",
+        "看跌持仓进入 p99：put_call_ratio > 1.9（自动）（当前 0.73，未触发）",
+        "IV 进入 p99：iv > 109.0（自动）（当前 37.53，未触发）"
+      ]
+    },
+    {
+      "rank": 10,
+      "ticker": "NVDA",
+      "direction": "看空",
+      "opp_score": 5.8,
+      "confidence": "82%",
+      "resonance": true,
+      "supporting_agents": 6,
+      "thesis_break": "共振✅ 3 Agent 同向 | 一致性 75% | 风险调整 0.95 | 历史5条:多1/空0,均分6.1|历史T+7准确率54%(46次,均收益-4.12",
+      "thesis_break_l1": [
+        "DataCenter Revenue Growth：季度环比下降 > 5%（人工条件，未自动核对）",
+        "竞争对手新产品：AMD 或 Intel 发布超越 NVIDIA 的产品（人工条件，未自动核对）",
+        "毛利率：季度环比下降 > 200bps（人工条件，未自动核对）",
+        "综合分跌破 p2（全历史 1191 obs）：score < 4.0（自动）（当前 5.78，未触发）",
+        "看跌持仓进入 p98：put_call_ratio > 1.59（自动）（当前 0.86，未触发）",
+        "IV 进入 p98：iv > 105.7（自动）（当前 70.33，未触发）",
+        "看空信号达 p98（中位仅 3）：bear_signals_count >= 7（自动）（当前 6，未触发）"
+      ],
+      "thesis_break_l2": [
+        "EPS 大幅低于预期：实际 < 预期 20%+（人工条件，未自动核对）",
+        "美国芯片出口禁令：美国商务部（BIS）新发布规则，禁止或收紧 NVIDIA 当前在售对华产品（H20 / H200 等）的销售；已生效的旧限制（如 H100 / H800）不算（人工条件，未自动核对）",
+        "CEO 离职：Jensen Huang 宣布离职（人工条件，未自动核对）",
+        "综合分跌破 p1：score < 3.65（自动）（当前 5.78，未触发）",
+        "看跌持仓进入 p99：put_call_ratio > 1.9（自动）（当前 0.86，未触发）",
+        "IV 进入 p99：iv > 109.0（自动）（当前 70.33，未触发）"
+      ]
+    },
+    {
+      "rank": 11,
+      "ticker": "TSLA",
+      "direction": "看空",
+      "opp_score": 5.6,
+      "confidence": "76%",
+      "resonance": true,
+      "supporting_agents": 6,
+      "thesis_break": "信号分散 | 均分 5.0 | 一致性 50% | 风险调整 0.95 | 历史5条:多5/空0,均分6.5|历史T+7准确率21%(47次,均收益-0.01%",
+      "thesis_break_l1": [
+        "季度交付量：同比下降 > 5%（人工条件，未自动核对）",
+        "Gross Margin：环比下降 > 200bps（人工条件，未自动核对）",
+        "综合分跌破 p2（全历史 1191 obs）：score < 4.0（自动）（当前 5.64，未触发）",
+        "看跌持仓进入 p98：put_call_ratio > 1.59（自动）（当前 1.06，未触发）",
+        "IV 进入 p98：iv > 105.7（自动）（当前 48.38，未触发）",
+        "看空信号达 p98（中位仅 3）：bear_signals_count >= 7（自动）（当前 6，未触发）"
+      ],
+      "thesis_break_l2": [
+        "Elon Musk 离职：CEO 卸任或重大丑闻（人工条件，未自动核对）",
+        "财报收入：实际 < 预期 15%+（人工条件，未自动核对）",
+        "综合分跌破 p1：score < 3.65（自动）（当前 5.64，未触发）",
+        "看跌持仓进入 p99：put_call_ratio > 1.9（自动）（当前 1.06，未触发）",
+        "IV 进入 p99：iv > 109.0（自动）（当前 48.38，未触发）"
+      ]
+    },
+    {
+      "rank": 12,
+      "ticker": "SNOW",
+      "direction": "中性",
+      "opp_score": 5.6,
+      "confidence": "76%",
+      "resonance": false,
+      "supporting_agents": 6,
+      "thesis_break": "信号分散 | 均分 5.4 | 一致性 50% | 风险调整 1.20 | 历史5条:多1/空4,均分6.5|历史T+7准确率13%(47次,均收益-0.30%",
+      "thesis_break_l1": [
+        "综合分跌破 p2（全历史 1191 obs）：score < 4.0（自动）（当前 5.62，未触发）",
+        "看跌持仓进入 p98：put_call_ratio > 1.59（自动）（当前 0.94，未触发）",
+        "IV 进入 p98：iv > 105.7（自动）（当前 56.27，未触发）",
+        "看空信号达 p98（中位仅 3）：bear_signals_count >= 7（自动）（当前 2，未触发）"
+      ],
+      "thesis_break_l2": [
+        "综合分跌破 p1：score < 3.65（自动）（当前 5.62，未触发）",
+        "看跌持仓进入 p99：put_call_ratio > 1.9（自动）（当前 0.94，未触发）",
+        "IV 进入 p99：iv > 109.0（自动）（当前 56.27，未触发）"
+      ]
+    },
+    {
+      "rank": 13,
+      "ticker": "DELL",
+      "direction": "中性",
+      "opp_score": 5.6,
+      "confidence": "73%",
+      "resonance": false,
+      "supporting_agents": 6,
+      "thesis_break": "信号分散 | 均分 5.3 | 一致性 25% | 风险调整 1.20 | 历史5条:多1/空0,均分6.4|历史T+7准确率33%(51次,均收益-2.47%",
+      "thesis_break_l1": [
+        "综合分跌破 p2（全历史 1191 obs）：score < 4.0（自动）（当前 5.6，未触发）",
+        "看跌持仓进入 p98：put_call_ratio > 1.59（自动）（当前 1.19，未触发）",
+        "IV 进入 p98：iv > 105.7（自动）（当前 76.7，未触发）",
+        "看空信号达 p98（中位仅 3）：bear_signals_count >= 7（自动）（当前 5，未触发）"
+      ],
+      "thesis_break_l2": [
+        "综合分跌破 p1：score < 3.65（自动）（当前 5.6，未触发）",
+        "看跌持仓进入 p99：put_call_ratio > 1.9（自动）（当前 1.19，未触发）",
+        "IV 进入 p99：iv > 109.0（自动）（当前 76.7，未触发）"
+      ]
+    },
+    {
+      "rank": 14,
+      "ticker": "CRM",
+      "direction": "看空",
+      "opp_score": 5.5,
+      "confidence": "76%",
+      "resonance": true,
+      "supporting_agents": 6,
+      "thesis_break": "信号分散 | 均分 5.2 | 一致性 50% | 风险调整 1.20 | 历史5条:多4/空0,均分6.6|历史T+7准确率30%(47次,均收益-1.89%",
+      "thesis_break_l1": [
+        "综合分跌破 p2（全历史 1191 obs）：score < 4.0（自动）（当前 5.5，未触发）",
+        "看跌持仓进入 p98：put_call_ratio > 1.59（自动）（当前 0.93，未触发）",
+        "IV 进入 p98：iv > 105.7（自动）（当前 44.18，未触发）",
+        "看空信号达 p98（中位仅 3）：bear_signals_count >= 7（自动）（当前 3，未触发）"
+      ],
+      "thesis_break_l2": [
+        "综合分跌破 p1：score < 3.65（自动）（当前 5.5，未触发）",
+        "看跌持仓进入 p99：put_call_ratio > 1.9（自动）（当前 0.93，未触发）",
+        "IV 进入 p99：iv > 109.0（自动）（当前 44.18，未触发）"
+      ]
+    },
+    {
+      "rank": 15,
+      "ticker": "NEE",
+      "direction": "中性",
+      "opp_score": 5.5,
+      "confidence": "73%",
+      "resonance": false,
+      "supporting_agents": 5,
+      "thesis_break": "信号分散 | 均分 5.2 | 一致性 33% | 风险调整 1.20 | 历史5条:多0/空0,均分5.6|历史T+7准确率72%(46次,均收益+0.94%",
+      "thesis_break_l1": [
+        "利率风险：10 年期国债收益率 > 5.0%（公用事业估值压制）（人工条件，未自动核对）",
+        "可再生能源审批：联邦层面大型项目审批暂停超 6 个月（人工条件，未自动核对）",
+        "股息增长承诺：宣布低于承诺 10% 年股息增速（人工条件，未自动核对）",
+        "综合分跌破 p2（全历史 1191 obs）：score < 4.0（自动）（当前 5.49，未触发）",
+        "看跌持仓进入 p98：put_call_ratio > 1.59（自动）（当前值缺失，未核对）",
+        "IV 进入 p98：iv > 105.7（自动）（当前值缺失，未核对）",
+        "看空信号达 p98（中位仅 3）：bear_signals_count >= 7（自动）（当前 2，未触发）"
+      ],
+      "thesis_break_l2": [
+        "资本支出超支：年度 CapEx 超预算 > 20%（人工条件，未自动核对）",
+        "信用评级下调：穆迪/S&P 将 NEE 降至 BBB- 以下（人工条件，未自动核对）",
+        "综合分跌破 p1：score < 3.65（自动）（当前 5.49，未触发）",
+        "看跌持仓进入 p99：put_call_ratio > 1.9（自动）（当前值缺失，未核对）",
+        "IV 进入 p99：iv > 109.0（自动）（当前值缺失，未核对）"
+      ]
+    },
+    {
+      "rank": 16,
+      "ticker": "MU",
+      "direction": "中性",
+      "opp_score": 5.4,
+      "confidence": "76%",
+      "resonance": false,
+      "supporting_agents": 6,
+      "thesis_break": "信号分散 | 均分 5.2 | 一致性 50% | 风险调整 0.95 | 历史5条:多5/空0,均分7.5|历史T+7准确率37%(51次,均收益-1.75%",
+      "thesis_break_l1": [
+        "综合分跌破 p2（全历史 1191 obs）：score < 4.0（自动）（当前 5.42，未触发）",
+        "看跌持仓进入 p98：put_call_ratio > 1.59（自动）（当前 1.22，未触发）",
+        "IV 进入 p98：iv > 105.7（自动）（当前 81.72，未触发）",
+        "看空信号达 p98（中位仅 3）：bear_signals_count >= 7（自动）（当前 4，未触发）"
+      ],
+      "thesis_break_l2": [
+        "综合分跌破 p1：score < 3.65（自动）（当前 5.42，未触发）",
+        "看跌持仓进入 p99：put_call_ratio > 1.9（自动）（当前 1.22，未触发）",
+        "IV 进入 p99：iv > 109.0（自动）（当前 81.72，未触发）"
+      ]
+    },
+    {
+      "rank": 17,
+      "ticker": "TMUS",
+      "direction": "中性",
+      "opp_score": 5.4,
+      "confidence": "74%",
+      "resonance": false,
+      "supporting_agents": 5,
+      "thesis_break": "信号分散 | 均分 5.2 | 一致性 33% | 风险调整 1.20 | 历史5条:多3/空0,均分5.7|历史T+7准确率34%(47次,均收益-0.21%",
+      "thesis_break_l1": [
+        "综合分跌破 p2（全历史 1191 obs）：score < 4.0（自动）（当前 5.4，未触发）",
+        "看跌持仓进入 p98：put_call_ratio > 1.59（自动）（当前值缺失，未核对）",
+        "IV 进入 p98：iv > 105.7（自动）（当前值缺失，未核对）",
+        "看空信号达 p98（中位仅 3）：bear_signals_count >= 7（自动）（当前 2，未触发）"
+      ],
+      "thesis_break_l2": [
+        "综合分跌破 p1：score < 3.65（自动）（当前 5.4，未触发）",
+        "看跌持仓进入 p99：put_call_ratio > 1.9（自动）（当前值缺失，未核对）",
+        "IV 进入 p99：iv > 109.0（自动）（当前值缺失，未核对）"
+      ]
+    },
+    {
+      "rank": 18,
+      "ticker": "DE",
+      "direction": "中性",
+      "opp_score": 5.3,
+      "confidence": "74%",
+      "resonance": false,
+      "supporting_agents": 5,
+      "thesis_break": "信号分散 | 均分 5.5 | 一致性 33% | 风险调整 1.20 | 历史5条:多1/空4,均分6.2|历史T+7准确率49%(43次,均收益-0.72%",
+      "thesis_break_l1": [
+        "综合分跌破 p2（全历史 1191 obs）：score < 4.0（自动）（当前 5.29，未触发）",
+        "看跌持仓进入 p98：put_call_ratio > 1.59（自动）（当前值缺失，未核对）",
+        "IV 进入 p98：iv > 105.7（自动）（当前值缺失，未核对）",
+        "看空信号达 p98（中位仅 3）：bear_signals_count >= 7（自动）（当前 1，未触发）"
+      ],
+      "thesis_break_l2": [
+        "综合分跌破 p1：score < 3.65（自动）（当前 5.29，未触发）",
+        "看跌持仓进入 p99：put_call_ratio > 1.9（自动）（当前值缺失，未核对）",
+        "IV 进入 p99：iv > 109.0（自动）（当前值缺失，未核对）"
+      ]
+    },
+    {
+      "rank": 19,
+      "ticker": "ENPH",
+      "direction": "中性",
+      "opp_score": 5.2,
+      "confidence": "74%",
+      "resonance": false,
+      "supporting_agents": 5,
+      "thesis_break": "信号分散 | 均分 5.1 | 一致性 33% | 风险调整 1.20 | 历史5条:多1/空4,均分5.9|历史T+7准确率40%(50次,均收益-5.80%",
+      "thesis_break_l1": [
+        "欧洲业务：欧洲季度收入 QoQ 下滑 > 20%（人工条件，未自动核对）",
+        "渠道库存：分销商库存去化周期超 16 周（人工条件，未自动核对）",
+        "微型逆变器竞争：SolarEdge 或新进入者以低 20%+ 价格抢占市场（人工条件，未自动核对）",
+        "综合分跌破 p2（全历史 1191 obs）：score < 4.0（自动）（当前 5.25，未触发）",
+        "看跌持仓进入 p98：put_call_ratio > 1.59（自动）（当前值缺失，未核对）",
+        "IV 进入 p98：iv > 105.7（自动）（当前值缺失，未核对）",
+        "看空信号达 p98（中位仅 3）：bear_signals_count >= 7（自动）（当前 3，未触发）"
+      ],
+      "thesis_break_l2": [
+        "指引大幅下调：下季度收入指引中点低于市场预期 20%+（人工条件，未自动核对）",
+        "关税影响：新增关税导致产品成本上升 > 15%（人工条件，未自动核对）",
+        "综合分跌破 p1：score < 3.65（自动）（当前 5.25，未触发）",
+        "看跌持仓进入 p99：put_call_ratio > 1.9（自动）（当前值缺失，未核对）",
+        "IV 进入 p99：iv > 109.0（自动）（当前值缺失，未核对）"
+      ]
+    },
+    {
+      "rank": 20,
+      "ticker": "BILI",
+      "direction": "中性",
+      "opp_score": 5.1,
+      "confidence": "73%",
+      "resonance": false,
+      "supporting_agents": 5,
+      "thesis_break": "信号分散 | 均分 5.4 | 一致性 33% | 风险调整 1.20 | 历史5条:多5/空0,均分7.0|历史T+7准确率55%(47次,均收益-2.96%",
+      "thesis_break_l1": [
+        "月活跃用户：季度 MAU 同比下滑 > 3%（人工条件，未自动核对）",
+        "商业化能力：ARPU 季度同比下降 > 10%（人工条件，未自动核对）",
+        "内容监管：监管要求下架核心内容分类或限制直播（人工条件，未自动核对）",
+        "综合分跌破 p2（全历史 1191 obs）：score < 4.0（自动）（当前 5.12，未触发）",
+        "看跌持仓进入 p98：put_call_ratio > 1.59（自动）（当前值缺失，未核对）",
+        "IV 进入 p98：iv > 105.7（自动）（当前值缺失，未核对）",
+        "看空信号达 p98（中位仅 3）：bear_signals_count >= 7（自动）（当前 1，未触发）"
+      ],
+      "thesis_break_l2": [
+        "退市风险：SEC 或纳斯达克发出退市警告（人工条件，未自动核对）",
+        "现金消耗：自由现金流连续 3 季度为负且无明确改善路径（人工条件，未自动核对）",
+        "综合分跌破 p1：score < 3.65（自动）（当前 5.12，未触发）",
+        "看跌持仓进入 p99：put_call_ratio > 1.9（自动）（当前值缺失，未核对）",
+        "IV 进入 p99：iv > 109.0（自动）（当前值缺失，未核对）"
+      ]
+    },
+    {
+      "rank": 21,
+      "ticker": "XOM",
+      "direction": "中性",
+      "opp_score": 5.1,
+      "confidence": "74%",
+      "resonance": false,
+      "supporting_agents": 5,
+      "thesis_break": "信号分散 | 均分 5.4 | 一致性 33% | 风险调整 1.20 | 历史5条:多5/空0,均分6.9|历史T+7准确率44%(43次,均收益-0.33%",
+      "thesis_break_l1": [
+        "综合分跌破 p2（全历史 1191 obs）：score < 4.0（自动）（当前 5.11，未触发）",
+        "看跌持仓进入 p98：put_call_ratio > 1.59（自动）（当前值缺失，未核对）",
+        "IV 进入 p98：iv > 105.7（自动）（当前值缺失，未核对）",
+        "看空信号达 p98（中位仅 3）：bear_signals_count >= 7（自动）（当前 1，未触发）"
+      ],
+      "thesis_break_l2": [
+        "综合分跌破 p1：score < 3.65（自动）（当前 5.11，未触发）",
+        "看跌持仓进入 p99：put_call_ratio > 1.9（自动）（当前值缺失，未核对）",
+        "IV 进入 p99：iv > 109.0（自动）（当前值缺失，未核对）"
+      ]
+    },
+    {
+      "rank": 22,
+      "ticker": "CVX",
+      "direction": "中性",
+      "opp_score": 4.9,
+      "confidence": "73%",
+      "resonance": false,
+      "supporting_agents": 5,
+      "thesis_break": "信号分散 | 均分 5.0 | 一致性 33% | 风险调整 1.20 | 历史5条:多5/空0,均分6.8|历史T+7准确率42%(48次,均收益-0.07%",
+      "thesis_break_l1": [
+        "综合分跌破 p2（全历史 1191 obs）：score < 4.0（自动）（当前 4.94，未触发）",
+        "看跌持仓进入 p98：put_call_ratio > 1.59（自动）（当前值缺失，未核对）",
+        "IV 进入 p98：iv > 105.7（自动）（当前值缺失，未核对）",
+        "看空信号达 p98（中位仅 3）：bear_signals_count >= 7（自动）（当前 2，未触发）"
+      ],
+      "thesis_break_l2": [
+        "综合分跌破 p1：score < 3.65（自动）（当前 4.94，未触发）",
+        "看跌持仓进入 p99：put_call_ratio > 1.9（自动）（当前值缺失，未核对）",
+        "IV 进入 p99：iv > 109.0（自动）（当前值缺失，未核对）"
+      ]
+    },
+    {
+      "rank": 23,
+      "ticker": "BRK-B",
+      "direction": "中性",
+      "opp_score": 4.9,
+      "confidence": "74%",
+      "resonance": false,
+      "supporting_agents": 5,
+      "thesis_break": "信号分散 | 均分 5.6 | 一致性 33% | 风险调整 1.20 | 历史5条:多5/空0,均分6.3|历史T+7准确率60%(40次,均收益+2.08%",
+      "thesis_break_l1": [
+        "综合分跌破 p2（全历史 1191 obs）：score < 4.0（自动）（当前 4.94，未触发）",
+        "看跌持仓进入 p98：put_call_ratio > 1.59（自动）（当前值缺失，未核对）",
+        "IV 进入 p98：iv > 105.7（自动）（当前值缺失，未核对）",
+        "看空信号达 p98（中位仅 3）：bear_signals_count >= 7（自动）（当前 2，未触发）"
+      ],
+      "thesis_break_l2": [
+        "综合分跌破 p1：score < 3.65（自动）（当前 4.94，未触发）",
+        "看跌持仓进入 p99：put_call_ratio > 1.9（自动）（当前值缺失，未核对）",
+        "IV 进入 p99：iv > 109.0（自动）（当前值缺失，未核对）"
+      ]
+    },
+    {
+      "rank": 24,
+      "ticker": "VZ",
+      "direction": "中性",
+      "opp_score": 4.9,
+      "confidence": "74%",
+      "resonance": false,
+      "supporting_agents": 5,
+      "thesis_break": "信号分散 | 均分 5.3 | 一致性 33% | 风险调整 1.20 | 历史5条:多5/空0,均分7.0|历史T+7准确率38%(42次,均收益-1.14%",
+      "thesis_break_l1": [
+        "综合分跌破 p2（全历史 1191 obs）：score < 4.0（自动）（当前 4.93，未触发）",
+        "看跌持仓进入 p98：put_call_ratio > 1.59（自动）（当前值缺失，未核对）",
+        "IV 进入 p98：iv > 105.7（自动）（当前值缺失，未核对）",
+        "看空信号达 p98（中位仅 3）：bear_signals_count >= 7（自动）（当前 1，未触发）"
+      ],
+      "thesis_break_l2": [
+        "综合分跌破 p1：score < 3.65（自动）（当前 4.93，未触发）",
+        "看跌持仓进入 p99：put_call_ratio > 1.9（自动）（当前值缺失，未核对）",
+        "IV 进入 p99：iv > 109.0（自动）（当前值缺失，未核对）"
+      ]
+    },
+    {
+      "rank": 25,
+      "ticker": "WMT",
+      "direction": "中性",
+      "opp_score": 4.9,
+      "confidence": "76%",
+      "resonance": false,
+      "supporting_agents": 6,
+      "thesis_break": "信号分散 | 均分 5.0 | 一致性 25% | 风险调整 1.20 | 历史5条:多3/空0,均分6.0|历史T+7准确率62%(40次,均收益+3.38%",
+      "thesis_break_l1": [
+        "综合分跌破 p2（全历史 1191 obs）：score < 4.0（自动）（当前 4.86，未触发）",
+        "看跌持仓进入 p98：put_call_ratio > 1.59（自动）（当前 1.05，未触发）",
+        "IV 进入 p98：iv > 105.7（自动）（当前 25.14，未触发）",
+        "看空信号达 p98（中位仅 3）：bear_signals_count >= 7（自动）（当前 5，未触发）"
+      ],
+      "thesis_break_l2": [
+        "综合分跌破 p1：score < 3.65（自动）（当前 4.86，未触发）",
+        "看跌持仓进入 p99：put_call_ratio > 1.9（自动）（当前 1.05，未触发）",
+        "IV 进入 p99：iv > 109.0（自动）（当前 25.14，未触发）"
+      ]
+    },
+    {
+      "rank": 26,
+      "ticker": "ABBV",
+      "direction": "看空",
+      "opp_score": 4.5,
+      "confidence": "74%",
+      "resonance": false,
+      "supporting_agents": 5,
+      "thesis_break": "信号分散 | 均分 4.9 | 一致性 33% | 风险调整 1.20 | 历史5条:多4/空1,均分5.8|历史T+7准确率50%(36次,均收益+2.79%",
+      "thesis_break_l1": [
+        "综合分跌破 p2（全历史 1191 obs）：score < 4.0（自动）（当前 4.55，未触发）",
+        "看跌持仓进入 p98：put_call_ratio > 1.59（自动）（当前值缺失，未核对）",
+        "IV 进入 p98：iv > 105.7（自动）（当前值缺失，未核对）",
+        "看空信号达 p98（中位仅 3）：bear_signals_count >= 7（自动）（当前 3，未触发）"
+      ],
+      "thesis_break_l2": [
+        "综合分跌破 p1：score < 3.65（自动）（当前 4.55，未触发）",
+        "看跌持仓进入 p99：put_call_ratio > 1.9（自动）（当前值缺失，未核对）",
+        "IV 进入 p99：iv > 109.0（自动）（当前值缺失，未核对）"
+      ]
+    },
+    {
+      "rank": 27,
+      "ticker": "JNJ",
+      "direction": "看空",
+      "opp_score": 4.5,
+      "confidence": "73%",
+      "resonance": false,
+      "supporting_agents": 5,
+      "thesis_break": "信号分散 | 均分 4.9 | 一致性 33% | 风险调整 1.20 | 历史5条:多5/空0,均分6.8|历史T+7准确率41%(41次,均收益+0.80%",
+      "thesis_break_l1": [
+        "石棉诉讼赔偿：法院判决总赔偿金额超过 $10B（人工条件，未自动核对）",
+        "制药业务增速：制药板块收入 YoY 增速 < 3%（人工条件，未自动核对）",
+        "Darzalex 竞争：新型 BCMA 类药物明显蚕食份额（人工条件，未自动核对）",
+        "综合分跌破 p2（全历史 1191 obs）：score < 4.0（自动）（当前 4.49，未触发）",
+        "看跌持仓进入 p98：put_call_ratio > 1.59（自动）（当前值缺失，未核对）",
+        "IV 进入 p98：iv > 105.7（自动）（当前值缺失，未核对）",
+        "看空信号达 p98（中位仅 3）：bear_signals_count >= 7（自动）（当前 3，未触发）"
+      ],
+      "thesis_break_l2": [
+        "股息削减：JNJ 宣布削减季度股息（人工条件，未自动核对）",
+        "重大产品召回：FDA 强制召回 JNJ 核心药品或医疗器械（人工条件，未自动核对）",
+        "综合分跌破 p1：score < 3.65（自动）（当前 4.49，未触发）",
+        "看跌持仓进入 p99：put_call_ratio > 1.9（自动）（当前值缺失，未核对）",
+        "IV 进入 p99：iv > 109.0（自动）（当前值缺失，未核对）"
+      ]
+    },
+    {
+      "rank": 28,
+      "ticker": "QCOM",
+      "direction": "中性",
+      "opp_score": 4.2,
+      "confidence": "73%",
+      "resonance": false,
+      "supporting_agents": 5,
+      "thesis_break": "信号分散 | 均分 4.8 | 一致性 33% | 风险调整 1.20 | 历史5条:多5/空0,均分6.5|历史T+7准确率44%(45次,均收益-2.12%",
+      "thesis_break_l1": [
+        "Apple 自研基带：Apple 正式宣布将自研基带用于旗舰 iPhone（人工条件，未自动核对）",
+        "手机芯片出货量：全球智能手机出货量 YoY 下滑 > 8%（人工条件，未自动核对）",
+        "ARM 授权纠纷：ARM 终止或限制 QCOM 授权（人工条件，未自动核对）",
+        "综合分跌破 p2（全历史 1191 obs）：score < 4.0（自动）（当前 4.16，未触发）",
+        "看跌持仓进入 p98：put_call_ratio > 1.59（自动）（当前值缺失，未核对）",
+        "IV 进入 p98：iv > 105.7（自动）（当前值缺失，未核对）",
+        "看空信号达 p98（中位仅 3）：bear_signals_count >= 7（自动）（当前 4，未触发）"
+      ],
+      "thesis_break_l2": [
+        "Apple 完成基带替换：iPhone 正式搭载 Apple 自研基带（人工条件，未自动核对）",
+        "中国业务受限：中国监管禁止采购 QCOM 芯片（人工条件，未自动核对）",
+        "综合分跌破 p1：score < 3.65（自动）（当前 4.16，未触发）",
+        "看跌持仓进入 p99：put_call_ratio > 1.9（自动）（当前值缺失，未核对）",
+        "IV 进入 p99：iv > 109.0（自动）（当前值缺失，未核对）"
+      ]
+    },
+    {
+      "rank": 29,
+      "ticker": "CRCL",
+      "direction": "看空",
+      "opp_score": 4.1,
+      "confidence": "78%",
+      "resonance": true,
+      "supporting_agents": 6,
+      "thesis_break": "共振✅ 3 Agent 同向 | 一致性 75% | 风险调整 1.20 | 历史5条:多5/空0,均分6.6|历史T+7准确率62%(50次,均收益-5.54",
+      "thesis_break_l1": [
+        "USDC 市场份额：USDC 全球稳定币市场份额 < 20%（人工条件，未自动核对）",
+        "稳定币监管：美国国会通过限制商业稳定币运营的法案（人工条件，未自动核对）",
+        "收入集中度：利率收入占总收入比例 > 80% 且利率开始下行（人工条件，未自动核对）",
+        "综合分跌破 p2（全历史 1191 obs）：score < 4.0（自动）（当前 4.09，未触发）",
+        "看跌持仓进入 p98：put_call_ratio > 1.59（自动）（当前 1.78，✅ 已触发）",
+        "IV 进入 p98：iv > 105.7（自动）（当前 97.48，未触发）",
+        "看空信号达 p98（中位仅 3）：bear_signals_count >= 7（自动）（当前 7，✅ 已触发）"
+      ],
+      "thesis_break_l2": [
+        "USDC 脱钩事件：USDC 价格跌破 $0.97 超过 24 小时（人工条件，未自动核对）",
+        "央行数字货币竞争：美联储正式发行 CBDC（数字美元）（人工条件，未自动核对）",
+        "综合分跌破 p1：score < 3.65（自动）（当前 4.09，未触发）",
+        "看跌持仓进入 p99：put_call_ratio > 1.9（自动）（当前 1.78，未触发）",
+        "IV 进入 p99：iv > 109.0（自动）（当前 97.48，未触发）"
+      ]
+    },
+    {
+      "rank": 30,
+      "ticker": "T",
+      "direction": "看空",
+      "opp_score": 3.9,
+      "confidence": "74%",
+      "resonance": false,
+      "supporting_agents": 5,
+      "thesis_break": "信号分散 | 均分 5.3 | 一致性 67% | 风险调整 1.20 | 历史5条:多5/空0,均分6.7|历史T+7准确率45%(44次,均收益-1.09%",
+      "thesis_break_l1": [
+        "综合分跌破 p2（全历史 1191 obs）：score < 4.0（自动）（当前 3.89，✅ 已触发）",
+        "看跌持仓进入 p98：put_call_ratio > 1.59（自动）（当前值缺失，未核对）",
+        "IV 进入 p98：iv > 105.7（自动）（当前值缺失，未核对）",
+        "看空信号达 p98（中位仅 3）：bear_signals_count >= 7（自动）（当前 3，未触发）"
+      ],
+      "thesis_break_l2": [
+        "综合分跌破 p1：score < 3.65（自动）（当前 3.89，未触发）",
+        "看跌持仓进入 p99：put_call_ratio > 1.9（自动）（当前值缺失，未核对）",
+        "IV 进入 p99：iv > 109.0（自动）（当前值缺失，未核对）"
+      ]
+    }
+  ],
+  "volatility_tiers": {
+    "MSFT": {
+      "vol_score": 0.0,
+      "pct": 0.0,
+      "multiplier": 1.25,
+      "tier": "低波动·加仓"
+    },
+    "NFLX": {
+      "vol_score": 0.125,
+      "pct": 0.125,
+      "multiplier": 1.25,
+      "tier": "低波动·加仓"
+    },
+    "META": {
+      "vol_score": 0.25,
+      "pct": 0.25,
+      "multiplier": 1.25,
+      "tier": "低波动·加仓"
+    },
+    "SNOW": {
+      "vol_score": 0.4375,
+      "pct": 0.438,
+      "multiplier": 1.0,
+      "tier": "中位·基准"
+    },
+    "TSLA": {
+      "vol_score": 0.4375,
+      "pct": 0.438,
+      "multiplier": 1.0,
+      "tier": "中位·基准"
+    },
+    "AMC": {
+      "vol_score": 0.8125,
+      "pct": 0.812,
+      "multiplier": 0.7,
+      "tier": "高波动·降仓"
+    },
+    "CRCL": {
+      "vol_score": 0.8125,
+      "pct": 0.812,
+      "multiplier": 0.7,
+      "tier": "高波动·降仓"
+    },
+    "DELL": {
+      "vol_score": 0.8125,
+      "pct": 0.812,
+      "multiplier": 0.7,
+      "tier": "高波动·降仓"
+    },
+    "NVDA": {
+      "vol_score": 0.8125,
+      "pct": 0.812,
+      "multiplier": 0.7,
+      "tier": "高波动·降仓"
+    }
+  }
+}
