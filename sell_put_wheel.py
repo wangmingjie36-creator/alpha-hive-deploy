@@ -499,20 +499,25 @@ def _default_contracts(ticker: str, as_of: str) -> Tuple[Optional[dict], Optiona
     return fetch_cboe_raw_contracts(ticker, as_of=as_of)
 
 
-#: 收盘盯市的备用报价源（v0.45.854，用户 2026-12-03 定「把纳斯达克也接到账本盯市上」）：CBOE 整条链因为这几个原因取不到时，
-#: 才问备用源要**持仓那几张合约**的报价。只用于盯市——开仓、自动买回、结算仍只认 CBOE（预注册 §2.2 / §2.7 / §2.3）。
+#: 备用报价源（纳斯达克）。CBOE 整条链因为这几个原因取不到时，才问备用源要**持仓那几张合约**的报价，用在两处：
+#:   · 收盘盯市（v0.45.854，用户 2026-12-03 定「把纳斯达克也接到账本盯市上」）；
+#:   · 盘中那一轮的 put 自动买回（v0.45.855，用户同日定「把自动买回也接上纳斯达克」）：与 CBOE 同一判据——当天、盘中（`session_live`）、
+#:     有标的现价，否则照旧记进 `close_unjudged`。
+#: 开仓与到期结算仍只认 CBOE（预注册 §2.2 / §2.3）：备用报价**不进 `chains`**（开仓读的就是它）。
 #: Alpha Bot「此刻浮动」的兜底条件（`AlphaBotService.WHEEL_NASDAQ_FALLBACK_REASONS`）必须与这一份相等（测试对账）。
-MARK_FALLBACK_REASONS = frozenset({"stale_vintage", "payload_unavailable", "vintage_unverifiable"})
-MARK_FALLBACK_SOURCE = "nasdaq"
+FALLBACK_REASONS = frozenset({"stale_vintage", "payload_unavailable", "vintage_unverifiable"})
+FALLBACK_SOURCE = "nasdaq"
+FALLBACK_SOURCE_ZH = "纳斯达克"           # 写进 close_unjudged 明细（页面原样显示）
 #: 备用源没用上时本模块自己写的原因码 → 人话（备用源自己报的 `reason`、`exception:<类型>` 原样落盘，不在这张表里）
-MARK_FALLBACK_FAIL_TEXT = {
+FALLBACK_FAIL_TEXT = {
     "vintage_not_as_of": "备用源给的不是这一场的报价",
     "no_two_sided_quote": "备用源里这张合约没有合格的双边报价",
     "bad_result": "备用源返回的不是预期的格式",
+    "fallback_not_intraday": "备用源给的不是今天盘中的报价（自动买回只认此刻这一场）",
 }
 
 
-def _default_mark_quote(ticker: str, symbols: List[str]) -> dict:
+def _default_fallback_quote(ticker: str, symbols: List[str]) -> dict:
     """备用源的缺省实现：纳斯达克网站期权链（`alphabot.nasdaq_options.quote_held`，`cboe_options.quote_held` 同形）。
     非公开接口、合约报价不带各自的时刻——短处写在那个模块的 docstring 里。"""
     from alphabot import nasdaq_options  # noqa: PLC0415 - 只有真要兜底时才载入
@@ -595,13 +600,13 @@ def run_for_date(as_of: str,
                  closes_fn: Optional[Callable[..., Any]] = None,
                  rv_fn: Optional[Callable[[str, str], Tuple[Optional[float], Optional[str]]]] = None,
                  phase: str = "full",
-                 mark_quote_fn: Optional[Callable[[str, List[str]], dict]] = None) -> Dict:
+                 fallback_quote_fn: Optional[Callable[[str, List[str]], dict]] = None) -> Dict:
     """(a) 到期结算 → (a') 赚到权利金 90% 的 put 自动买回 → (b) 卖 call / 卖 put → (c) 盯市与净值。同日重跑幂等。`phase` 见上面 PHASES 的说明。
 
     整轮持账本目录锁：读 meta / 持仓 → 改 → 写回是一次读-改-写，手动补跑与定时扫描撞上时后写者会用旧快照覆盖先写者。
     `contracts_fn(ticker, as_of)` → (`fetch_cboe_raw_contracts` 形状 | None, 原因)；`closes_fn(ticker, settle_date, as_of=...)`
     → 自报场次的 dict（缺省 `options_paper_leg._default_close`）或裸数字（测试注入，视为「就是那一场的收盘」）；
-    `mark_quote_fn(ticker, [合约符号])` → `quote_held` 同形（盯市备用源，见 `MARK_FALLBACK_REASONS`）。缺省接线：没注入取链函数
+    `fallback_quote_fn(ticker, [合约符号])` → `quote_held` 同形（盯市备用源，见 `FALLBACK_REASONS`）。缺省接线：没注入取链函数
     （生产）⇒ 纳斯达克；注入了取链函数而没给它 ⇒ 不兜底（测试不出网）；
     `rv_fn(ticker, as_of)` → (实际波动率 % | None, 原因)（缺省 `_default_rv`，yfinance 复权日线）。"""
     if phase not in PHASES:
@@ -611,17 +616,17 @@ def run_for_date(as_of: str,
     _note(runs=1)
     try:
         with ledger_io.locked(d):
-            if mark_quote_fn is None and contracts_fn is None:
-                mark_quote_fn = _default_mark_quote
+            if fallback_quote_fn is None and contracts_fn is None:
+                fallback_quote_fn = _default_fallback_quote
             return _run_for_date(as_of, contracts_fn or _default_contracts, closes_fn or _default_close,
-                                 rv_fn or _default_rv, phase, mark_quote_fn)
+                                 rv_fn or _default_rv, phase, fallback_quote_fn)
     except Exception as exc:  # noqa: BLE001 - 登记后原样抛：调用方（日报钩子）会吞成 WARNING，计数才是红的那个
         _note(run_errors=1)
         _note_item("run_error", f"{type(exc).__name__}: {exc}")
         raise
 
 
-def _run_for_date(as_of: str, contracts_fn, closes_fn, rv_fn, phase: str = "full", mark_quote_fn=None) -> Dict:
+def _run_for_date(as_of: str, contracts_fn, closes_fn, rv_fn, phase: str = "full", fallback_quote_fn=None) -> Dict:
     p = _paths()
     meta = _load_meta()
     cash = _num(meta.get("cash"))
@@ -730,17 +735,34 @@ def _run_for_date(as_of: str, contracts_fn, closes_fn, rv_fn, phase: str = "full
             lots.pop(key, None)
 
     # ── (a') 自动买回（v5，v0.45.850）：在开新仓之前，释放的担保额度当天其他标的可用 ──
-    # 判不了的（链没取到 / 不是盘中报价 / 报价坏）进 close_unjudged——不沿用旧 mark、不问别的源；「没到门槛」是常态，不记
+    # 判不了的（链没取到 / 不是盘中报价 / 报价坏）进 close_unjudged——不沿用旧 mark；「没到门槛」是常态，不记。
+    # v0.45.855：CBOE 整条链因 FALLBACK_REASONS 取不到 ⇒ 问备用源（同一判据：当天、盘中、有现价），备用报价不进 chains
     close_unjudged: List[Dict] = []
     close_tks = set()
+    buy_fb: Dict[str, Tuple[Optional[Dict], Dict]] = {}
     for key, lot in (list(lots.items()) if phase != "mark" else ()):
         tk, leg = lot["ticker"], lot.get("put")
         if not leg or (_dte(as_of, leg["expiry"]) or 0) < 0:      # 已过到期日的等结算，不买回
             continue
         close_tks.add(tk)
         ch = chain(tk)
-        ask = spot = None
-        if not ch:
+        ask = spot = c = None
+        src, qtime = "cboe", (ch or {}).get("payload_last_trade_time")
+        if not ch and fallback_quote_fn is not None and why_no_chain.get(tk) in FALLBACK_REASONS:
+            if tk not in buy_fb:
+                buy_fb[tk] = _fallback_buyback(tk, lots, as_of, fallback_quote_fn, why_no_chain.get(tk))
+            q, rec = buy_fb[tk]
+            cboe = f"CBOE：{why_no_chain.get(tk)}"
+            if q is None:
+                row = {"reason": "quote_not_intraday" if rec["reason"] == "fallback_not_intraday" else "no_chain",
+                       "detail": f"{cboe}；{FALLBACK_SOURCE_ZH}：{FALLBACK_FAIL_TEXT.get(rec['reason'], rec['reason'])}"}
+            else:
+                src, qtime = FALLBACK_SOURCE, q.get("payload_last_trade_time")
+                spot = _pos(q.get("underlying_price"))
+                c = (q.get("quotes") or {}).get(leg["symbol"])
+                ask, why = put_buyback_ask(c, leg["strike"], spot)
+                row = {"reason": why, "detail": f"按{FALLBACK_SOURCE_ZH}报价判（{cboe}）"}
+        elif not ch:
             row = {"reason": "no_chain", "detail": why_no_chain.get(tk)}
         elif phase == "open" and not intraday_ok(ch, as_of):
             row = {"reason": "quote_not_intraday",
@@ -763,9 +785,11 @@ def _run_for_date(as_of: str, contracts_fn, closes_fn, rv_fn, phase: str = "full
                        "expiry": leg["expiry"], "symbol": leg["symbol"], "premium": leg["premium"], "close_price": ask,
                        "close_bid": _num(c.get("bid")), "close_limit": limit, "spot": spot, "contracts": n,
                        "cycle": lot["cycle"], "realized_usd": round((leg["premium"] - ask) * CONTRACT * n, 2),
-                       "dte": _dte(as_of, leg["expiry"]), "quote_time": ch.get("payload_last_trade_time"), "phase": phase,
+                       "dte": _dte(as_of, leg["expiry"]), "quote_time": qtime, "phase": phase,
                        # 两个版本分开记：触发平仓的规则 / 当初开这张的规则（缺 = v1）
-                       "rule_version": _VERSION, "open_rule_version": leg.get("rule_version")})
+                       "rule_version": _VERSION, "open_rule_version": leg.get("rule_version"),
+                       # v0.45.855：按备用源报价买回的另记来源（缺 = CBOE，存量事件都没有这个键）
+                       **({"quote_source": src} if src != "cboe" else {})})
     # 当天买回过的标的不再开：从**落盘的事件**判（平掉的那笔已不在持仓里，同日重跑只看持仓会漏掉）
     closed_today = {e["ticker"] for e in (events + ledger_io.load_jsonl(p["events"]) if phase != "mark" else ())
                     if e["event"] == "put_closed_auto" and e["date"] == as_of}
@@ -895,13 +919,13 @@ def _run_for_date(as_of: str, contracts_fn, closes_fn, rv_fn, phase: str = "full
         # 只为判买回而取的链不进「整批取不到」的计数：名单外持仓取得到会掩盖名单那只断了（反过来也会误报）
         close_only = close_tks - set(CONFIG["universe"]) - {l["ticker"] for l in lots.values() if l.get("shares")}
         return _finish_open(as_of, p, meta, cash, lots, events, skipped, deferred, chains, why_no_chain,
-                            close_unjudged, close_only)
+                            close_unjudged, close_only, {tk: rec for tk, (_q, rec) in buy_fb.items()})
 
     # ── (c) 盯市与净值 ──
     if phase == "mark":
         _check_open_ran(as_of, meta)
     mark_fb: Dict[str, Dict] = {}
-    nav_info = _nav_estimate(cash, lots, chains, chain, mark=True, as_of=as_of, mark_quote=mark_quote_fn,
+    nav_info = _nav_estimate(cash, lots, chains, chain, mark=True, as_of=as_of, mark_quote=fallback_quote_fn,
                              why_no_chain=why_no_chain, fallback_log=mark_fb)
     # 同日重跑：腿当天已由备用源盯过就不再问（见 `_fallback_quotes`），那次的报价时间只在上一轮的记录里——原样沿用，
     # 否则重跑会把它写成空，meta.json 不再逐字节幂等
@@ -956,7 +980,7 @@ def _write_events(p: Dict[str, Path], events: List[Dict]) -> None:
 
 
 def _finish_open(as_of, p, meta, cash, lots, events, skipped, deferred, chains, why_no_chain, close_unjudged,
-                 close_only) -> Dict:
+                 close_only, buyback_fallback=None) -> Dict:
     """盘中那一轮的收尾：事件 → 持仓 → meta（含 last_open_run）。不写净值行（净值曲线是收盘口径，由 mark 阶段写）。
     这一轮在另一个进程里跑，计数进不了当晚扫描的 scan_timing ⇒ 把本进程的计数快照存进 last_open_run，mark 阶段再转进计数。"""
     counted = {tk: v for tk, v in chains.items() if tk not in close_only}
@@ -970,6 +994,8 @@ def _finish_open(as_of, p, meta, cash, lots, events, skipped, deferred, chains, 
                                "close_unjudged": close_unjudged,
                                "chain_errors": {tk: w for tk, w in why_no_chain.items() if chains.get(tk) is None},
                                "quote_times": {tk: (c or {}).get("payload_last_trade_time") for tk, c in chains.items()},
+                               # v0.45.855：自动买回问备用源的结果（没问过就没有这个键）
+                               **({"buyback_fallback": buyback_fallback} if buyback_fallback else {}),
                                "stats": stats()})
     ledger_io.write_jsonl(p["lots"], [_scrub(l) for l in lots.values()])
     ledger_io.write_json(p["meta"], _scrub(meta))
@@ -1191,15 +1217,39 @@ def _reserved_and_shares(lots: Dict[str, Dict], nav_info: Dict) -> float:
     return tot
 
 
+def _fallback_buyback(tk: str, lots: Dict[str, Dict], as_of: str, quote_fn, cboe_reason: Optional[str]) -> Tuple[Optional[Dict], Dict]:
+    """自动买回用：向备用源要这只票所有未到期 put 的报价（一次请求）。→ (可用的那份 | None, 落盘的记录)。永不抛。
+
+    与 CBOE 盘中开仓 / 买回同一判据（`intraday_ok`）：`session_live` 为真且 `vintage_date` 恰是今天，否则整份不用
+    （`fallback_not_intraday`）。逐张合约的坏报价、缺现价由调用方用 `put_buyback_ask` 判，与 CBOE 一字不差。"""
+    need = sorted({l["put"]["symbol"] for l in lots.values()
+                   if l["ticker"] == tk and l.get("put") and (_dte(as_of, l["put"]["expiry"]) or 0) >= 0})
+    rec = {"source": FALLBACK_SOURCE, "cboe_reason": cboe_reason, "ok": False, "reason": None, "symbols": need,
+           "session_live": None, "vintage_date": None, "quote_time": None}
+    try:
+        q = quote_fn(tk, need)
+    except Exception as exc:  # noqa: BLE001 - 备用源抛了：这只判不了，原因落盘
+        return None, {**rec, "reason": f"exception:{type(exc).__name__}"}
+    if not isinstance(q, dict):
+        return None, {**rec, "reason": "bad_result"}
+    rec.update(session_live=q.get("session_live"), vintage_date=q.get("vintage_date"),
+               quote_time=q.get("payload_last_trade_time"))
+    if not q.get("available"):
+        return None, {**rec, "reason": q.get("reason") or "bad_result"}
+    if not intraday_ok(q, as_of):
+        return None, {**rec, "reason": "fallback_not_intraday"}
+    return q, {**rec, "ok": True}
+
+
 def _fallback_quotes(tk: str, lots: Dict[str, Dict], as_of: str, mark_quote, cboe_reason: Optional[str]) -> Tuple[Dict, Dict]:
     """CBOE 链取不到的那只票，向备用源要它持仓合约的报价。→ ({合约符号: 报价}, 落盘的记录)。永不抛。
 
     只收「这份报价就是 as_of 那一场的」（`vintage_date == as_of`）：备用源没有历史，补跑过去的日期必须拿不到。
     当天已经由备用源盯过的腿不再问（备用源的价会变，同日重跑要幂等）。"""
     legs = [l[k] for l in lots.values() if l["ticker"] == tk for k in ("put", "call") if l.get(k)]
-    done = [g["symbol"] for g in legs if g.get("mark_source") == MARK_FALLBACK_SOURCE and g.get("last_mark_date") == as_of]
+    done = [g["symbol"] for g in legs if g.get("mark_source") == FALLBACK_SOURCE and g.get("last_mark_date") == as_of]
     need = sorted({g["symbol"] for g in legs} - set(done))
-    rec = {"source": MARK_FALLBACK_SOURCE, "cboe_reason": cboe_reason, "ok": True, "reason": None,
+    rec = {"source": FALLBACK_SOURCE, "cboe_reason": cboe_reason, "ok": True, "reason": None,
            "marked": sorted(done), "missed": [], "vintage_date": None, "quote_time": None}
     if not need:
         return {}, {**rec, "asked": False}      # `asked` 只给调用方看（沿用上一轮记录），不落盘
@@ -1226,7 +1276,7 @@ def _nav_estimate(cash: float, lots: Dict[str, Dict], chains: Dict, chain_fn, *,
                   fallback_log: Optional[Dict] = None) -> Dict:
     """净值 = 现金 + 持股市值 − 未到期 put / call 的负债（按 mid）。
 
-    v0.45.854：`mark=True` 那一遍里，CBOE 整条链因 `MARK_FALLBACK_REASONS` 取不到的标的，持仓腿改按备用源（`mark_quote`）
+    v0.45.854：`mark=True` 那一遍里，CBOE 整条链因 `FALLBACK_REASONS` 取不到的标的，持仓腿改按备用源（`mark_quote`）
     同一场的报价盯市，腿上记 `mark_source`；备用源也拿不到 ⇒ 与以前一样沿用旧 mark、累计 `stale_days`。
     不往 `chains` 里放任何东西（开仓 / 买回 / 结算读的是它），估额度那一遍（`mark=False`）不问备用源。
 
@@ -1244,7 +1294,7 @@ def _nav_estimate(cash: float, lots: Dict[str, Dict], chains: Dict, chain_fn, *,
             prices[tk] = spot
         by_symbol = {c["symbol"]: c for c in (ch or {}).get("contracts", [])} if ch else {}
         if (ch is None and mark and as_of and mark_quote is not None and tk not in fb_quotes
-                and (why_no_chain or {}).get(tk) in MARK_FALLBACK_REASONS):
+                and (why_no_chain or {}).get(tk) in FALLBACK_REASONS):
             fb_quotes[tk], rec = _fallback_quotes(tk, lots, as_of, mark_quote, (why_no_chain or {}).get(tk))
             if fallback_log is not None and (rec["marked"] or rec["missed"]):
                 fallback_log[tk] = rec
@@ -1259,7 +1309,7 @@ def _nav_estimate(cash: float, lots: Dict[str, Dict], chains: Dict, chain_fn, *,
             elif mark and mark_of(fb_quotes.get(tk, {}).get(leg["symbol"])) is not None:
                 m = mark_of(fb_quotes[tk][leg["symbol"]])
                 leg["last_mark"], leg["last_mark_date"], leg["stale_days"] = m, as_of, 0
-                leg["mark_source"] = MARK_FALLBACK_SOURCE
+                leg["mark_source"] = FALLBACK_SOURCE
             elif mark and as_of and leg.get("last_mark_date"):
                 leg["stale_days"] = _dte(leg["last_mark_date"], as_of) or 0
             if m is None:            # 估额度那一遍有当天报价也用（只是不写回 mark）；都没有才用已记的 mark / 权利金

@@ -71,7 +71,7 @@ export function chainErrorText(tk, why, fb) {
   if (!fb) return head;
   const src = fb.source === "nasdaq" ? "纳斯达克" : (fb.source || "备用源");
   const when = fb.date ? `${fb.date} 收盘` : "最近一次收盘";
-  if (fb.ok) return `${head}。${when}盯市时持仓已改用${src}的报价（只用于盯市；自动买回、开仓、结算仍只认 CBOE）。`;
+  if (fb.ok) return `${head}。${when}盯市时持仓已改用${src}的报价（开仓、到期结算仍只认 CBOE）。`;
   const marked = (fb.marked || []).length ? `；${fb.marked.join("、")} 已按${src}盯市` : "";
   const missed = (fb.missed || []).length ? `（${fb.missed.join("、")}）` : "";
   return `${head}。${when}盯市时改问${src}也没取全：${fb.reason_text || fb.reason || "—"}${missed}，这些腿沿用上次的盯市价${marked}。`;

@@ -121,7 +121,7 @@ class TestOverview:
             "GGG": {"source": "nasdaq", "cboe_reason": "stale_vintage", "ok": True, "reason": None,
                     "marked": ["S2"], "missed": [], "vintage_date": "2026-12-02", "quote_time": "2026-12-02T16:00:00"}})
         fb = WH.build_overview(st)["mark_fallback"]
-        assert fb["EEE"]["reason_text"] == W.MARK_FALLBACK_FAIL_TEXT["vintage_not_as_of"] and fb["EEE"]["date"] == "2026-12-02"
+        assert fb["EEE"]["reason_text"] == W.FALLBACK_FAIL_TEXT["vintage_not_as_of"] and fb["EEE"]["date"] == "2026-12-02"
         assert fb["GGG"]["ok"] is True and fb["GGG"]["reason_text"] is None and fb["GGG"]["marked"] == ["S2"]
 
     def test_banner_says_what_the_fallback_did(self):
@@ -150,7 +150,7 @@ class TestOverview:
         assert r.returncode == 0, r.stderr[:600]
         out = json.loads(r.stdout.strip().splitlines()[-1])
         assert out["none"] == "XOM 今天没取到 CBOE 期权链：stale_vintage"
-        assert "2026-12-03 收盘盯市时持仓已改用纳斯达克的报价" in out["ok"] and "仍只认 CBOE" in out["ok"]
+        assert "2026-12-03 收盘盯市时持仓已改用纳斯达克的报价" in out["ok"] and "开仓、到期结算仍只认 CBOE" in out["ok"]
         assert "备用源给的不是这一场的报价（B）" in out["fail"] and "沿用上次的盯市价；A 已按纳斯达克盯市" in out["fail"]
         assert "vintage_not_as_of" not in out["fail"]
         assert "最近一次收盘盯市时改问纳斯达克也没取全：nasdaq_fetch_error:URLError（B）" in out["raw"]

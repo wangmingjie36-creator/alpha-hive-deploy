@@ -20,6 +20,13 @@ function quoteReason(r, code) {
   return map[code] || (map[head] ? `${map[head]}（${String(code).slice(head.length + 1)}）` : code);
 }
 
+// 纳斯达克页头那一个时刻（合约报价各自不带时刻）。v0.45.855：收盘后一阵起页头只剩日期，这时写日期、不截出一个空的时刻
+export function nasdaqStampText(stamp) {
+  if (!stamp) return "";
+  const s = String(stamp);
+  return s.length > 10 ? `，页头时刻 ${s.slice(11, 16)}（合约报价不带时刻）` : `，页头只有日期 ${s.slice(0, 10)}（没有时刻；合约报价不带时刻）`;
+}
+
 function readAuto() { try { return localStorage.getItem(AUTO_KEY) !== "0"; } catch { return true; } }
 function saveAuto(v) { try { localStorage.setItem(AUTO_KEY, v ? "1" : "0"); } catch { /* 无痕窗口等：只是不记 */ } }
 
@@ -65,7 +72,7 @@ export function renderWheelLive(host, routeAlive) {
       if (f.source === "nasdaq") {
         // v0.45.841：CBOE 取不到时的兜底。纳斯达克的合约报价各自不带时刻，只有页头一个 AS OF 时刻
         bits.push(`${tk}：纳斯达克网站期权链（CBOE 取不到：${q.cboe_reason === "stale_vintage" && q.cboe_vintage_date ? `文件停在 ${q.cboe_vintage_date}` : quoteReason(r, q.cboe_reason)}，改用它），取于 ${etTime(f.fetched_at)} ET`
-          + `${q.payload_last_trade_time ? `，页头时刻 ${String(q.payload_last_trade_time).slice(11, 16)}（合约报价不带时刻）` : ""}`);
+          + nasdaqStampText(q.payload_last_trade_time));
         continue;
       }
       const src = f.source === "yahoo_quote" ? "Yahoo 报价（只有标的价）" : "CBOE 延迟报价";
