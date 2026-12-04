@@ -227,6 +227,8 @@ SITE_ARTIFACTS: dict = {
     'llm_shadow_scan.py::run_child': ('shadow_status/swarm_results-<date>.json', 'shadow_status/swarm_results-<date>.control.json'),
     'llm_shadow_scan.py::seed_shadow_root': ('LLM 影子根的 pheromone.db + cache/（每次扫描前重拷）',),
     'llm_shadow_scan.py::write_status': ('shadow_status/<date>.json', 'shadow_status/<date>.control.json'),
+    # v0.45.853 盘中开仓改成每分钟 `--tick`：`--install` 写 launchd plist（旧的另存 .bak）
+    'sell_put_open.py::install': ('接货账本盘中开仓 launchd plist',),
     'sell_put_wheel.py::_run_for_date': ('sell_put_state/lots.jsonl', 'sell_put_state/events.jsonl',
                                          'sell_put_state/equity_curve.jsonl', 'sell_put_state/meta.json'),
     # v0.45.807 用户指示的人工平仓 / 开仓：写同一本账（不写净值行，净值仍只由每日运行写）
@@ -238,6 +240,8 @@ SITE_ARTIFACTS: dict = {
     'sell_put_wheel.py::_write_events': ('sell_put_state/events.jsonl',),
     'sell_put_wheel.py::_finish_open': ('sell_put_state/lots.jsonl', 'sell_put_state/meta.json'),
     'sell_put_wheel.py::record_open_outcome': ('sell_put_state/meta.json',),
+    # v0.45.853 先占后跑：开跑前持锁落一笔 error 占位（last_open_run），跑成了由 _finish_open 盖成 ran
+    'sell_put_wheel.py::claim_open_run': ('sell_put_state/meta.json',),
     'sell_strike_ledger.py::_write_shard': ('sell_strike_state/<tenor>/*.jsonl',),
     'sell_strike_report.py::write_local_report': ('sell_strike_state/reports/sell-strike-*.md',),
     'step_contract.py::write_out': ('orchestrator step --out JSON envelopes',),
@@ -387,7 +391,8 @@ ARTIFACTS: dict = {
     'sell_put_state/equity_curve.jsonl': (READ, [('sell_put_wheel.py::_paths', 'equity_curve.jsonl')],
         '每日净值：每轮读回按日期去重；kpis / Alpha Bot 页读'),
     'sell_put_state/meta.json': (READ, [('sell_put_wheel.py::_paths', 'meta.json')],
-        '现金与最近一次运行的跳过原因：每轮读回（坏了抛 LedgerCorrupt，不当新账本）；Alpha Bot 页读'),
+        '现金与最近一次运行的跳过原因：每轮读回（坏了抛 LedgerCorrupt，不当新账本）；Alpha Bot 页读；'
+        '盘中入口 sell_put_open --tick 每分钟经 open_outcome_on / claim_open_run 读 last_open_run（v0.45.853）'),
     'sell_strike_state/<tenor>/*.jsonl': (READ, [('sell_strike_ledger.py::_state_dir', 'PATHS.sell_strike_state'), ('sell_strike_ledger.py::_shard', '{date_str[:7]}.jsonl')],
         '卖权月度分片账本；_load_shard/load_rows → sell_strike_report、MCP、Alpha Bot'),
     'vrp_state/vrp_signals.jsonl': (READ, [('vrp_signal.py::load_rows', 'vrp_signals.jsonl'), ('vrp_signal.py::_record_day_with_info', 'vrp_signals.jsonl')],
@@ -532,6 +537,9 @@ ARTIFACTS: dict = {
         '部署编排器脚本副本'),
     'Alpha Bot 自动启动 launchd plist': (CODE, [],
         '由代码生成的 launchd 任务定义（~/Library/LaunchAgents），launchd 读；随时可重新生成'),
+    '接货账本盘中开仓 launchd plist': (CODE, [],
+        '由代码生成的 launchd 任务定义（~/Library/LaunchAgents/com.alpha.hive.sellput.plist，原内容不同时另存 .bak 供人工回滚），'
+        'launchd 读；随时可重新生成（v0.45.853）'),
     'Alpha Bot.app 包（用户 Applications 目录）': (CODE, [],
         '生成/替换 macOS app 包（壳脚本 + Info.plist）'),
 }

@@ -65,6 +65,18 @@ function benchmarkPanel(d) {
     h("p", { class: "note small muted" }, `提前买回的 put 不在这张表里（自动 ${num(d.kpis?.n_put_closed_auto ?? 0, 0)} 笔、手动 ${num(d.kpis?.n_put_closed_manual ?? 0, 0)} 笔）。自动买回的都是赚到权利金的那些，所以剩下的会偏向被行权的，别拿这张表当整体表现。`));
 }
 
+// 「今天没取到期权链」那一条：说的是 CBOE 的状态；收盘盯市有没有改用备用源（v0.45.854）接在后面说
+export function chainErrorText(tk, why, fb) {
+  const head = `${tk} 今天没取到 CBOE 期权链：${why}`;
+  if (!fb) return head;
+  const src = fb.source === "nasdaq" ? "纳斯达克" : (fb.source || "备用源");
+  const when = fb.date ? `${fb.date} 收盘` : "最近一次收盘";
+  if (fb.ok) return `${head}。${when}盯市时持仓已改用${src}的报价（开仓、到期结算仍只认 CBOE）。`;
+  const marked = (fb.marked || []).length ? `；${fb.marked.join("、")} 已按${src}盯市` : "";
+  const missed = (fb.missed || []).length ? `（${fb.missed.join("、")}）` : "";
+  return `${head}。${when}盯市时改问${src}也没取全：${fb.reason_text || fb.reason || "—"}${missed}，这些腿沿用上次的盯市价${marked}。`;
+}
+
 function eventsPanel(d) {
   const cols = [
     { label: "日期", render: (r) => r.date }, { label: "标的", render: (r) => h("b", {}, r.ticker) },
@@ -104,7 +116,7 @@ export async function renderWheel(root, alive) {
     warns.push("接货价现在是占位（开仓当天现价打折，见规则），不是估值判断：用户还没给每只的具体接货价。");
   }
   for (const x of d.deferred || []) warns.push(`${x.ticker} 的 ${x.leg === "put" ? "put" : "call"}（到期 ${x.expiry}）还没结算：${x.reason_zh || x.reason}——拿不到到期那一场的收盘，不会拿前一天的价顶替。`);
-  for (const [tk, why] of Object.entries(d.chain_errors || {})) warns.push(`${tk} 今天没取到期权链：${why}`);
+  for (const [tk, why] of Object.entries(d.chain_errors || {})) warns.push(chainErrorText(tk, why, (d.mark_fallback || {})[tk]));
   for (const x of d.close_unjudged || []) warns.push(`${x.ticker} put ${num(x.strike, 2)} · ${x.expiry}：盘中那一轮判不了要不要自动买回——${x.reason_zh || x.reason}${x.detail ? `（${x.detail}）` : ""}；没有平，${d.open_run?.date >= x.expiry ? "今天到期，等到期结算" : "下一个交易日再判"}。`);
   const o = d.open_run;
   if (o && o.outcome && o.outcome !== "ran") warns.push(`盘中开仓 ${o.date}：${o.outcome_zh}${o.detail ? `（${o.detail}）` : ""}`);

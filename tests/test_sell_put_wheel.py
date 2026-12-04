@@ -9,14 +9,20 @@
   · 额度（v3）：总担保额度按综合分从高到低装满、每只开到容得下的最多张数，现金担保另限（`TestCaps`）；
   · covered call（v3）：收盘较接货价涨 ≥5% 才卖、与 put 同一套综合分、只卖不低于现价的（`TestPickCall` / `TestCallRiseGate`）；
   · 同日重跑逐字节幂等、坏 meta 抛、非有限数进不了账本（`TestLedgerSafety`）；
-  · 原因码唯一一张表：写出的每个码都登记、表里无死键（`TestReasonTable`）。
+  · 原因码唯一一张表：写出的每个码都登记、表里无死键（`TestReasonTable`）；
+  · 盘中开仓的触发（v0.45.853）：每分钟一次的核对只按美东判——冬夏两种时差都恰在 15:30 ET 跑一次、同日不重跑、
+    ran 不被盖、抛了 / 没跑完不自动重跑、睡过窗口照样报 P2（`TestOpenTick`）；plist 里没有本机钟点（`TestOpenEntry`）。
 """
 from __future__ import annotations
 
 import ast
 import json
 import math
+import plistlib
+import subprocess
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -1003,7 +1009,8 @@ class TestAutoClose:
 
 
 class TestOpenEntry:
-    """`sell_put_open.py`：休市不跑不记；窗口外 / 抛了各记一笔；窗口内调 phase="open"；plist 与代理。"""
+    """`sell_put_open.py --now`（手动入口，也是 v0.45.810 那份 plist 调的）：休市不跑不记；窗口外 / 抛了各记一笔；
+    窗口内调 phase="open"。plist（v0.45.853 起按间隔跑 `--tick`）与代理。"""
 
     @staticmethod
     def _et(hh, mm, day=D_LIVE):
@@ -1044,22 +1051,468 @@ class TestOpenEntry:
     def test_window_edges(self, hh, mm, ok):
         assert W.open_window_ok(self._et(hh, mm)) is ok
 
-    def test_plist_fires_on_weekdays_at_local_1530_et_with_the_shared_proxy_env(self):
-        import plistlib
-        from datetime import date
-        from zoneinfo import ZoneInfo
+    def test_run_that_returned_without_touching_the_ledger_is_recorded_as_error(self):
+        """`_run_for_date` 提前返回（meta.cash 非有限）时没有 ran：v0.45.853 前 `--now` 只打一行「成交 无」、退出码 0。"""
+        import sell_put_open as O
+        rc = O.run_now(self._et(15, 31), runner=lambda as_of, phase: {"as_of": as_of, "error": "cash not finite"},
+                       trading_day=lambda d: True)
+        assert rc == O.EXIT_ERROR
+        rec = W._load_meta()["last_open_run"]
+        assert rec["outcome"] == "error" and "cash not finite" in rec["detail"]
+
+    def test_plist_runs_by_interval_with_no_local_clock_and_the_shared_proxy_env(self):
+        """v0.45.810 的 plist 按生成那天的本机时差写死本机 13:30（= 冬天的 15:30 ET）；本机常年 UTC-7、美东要换钟 ⇒
+        2027-03-15 起 13:30 触发时已是 16:30 ET。现在 plist 里不许有任何本机钟点，时段由 `tick` 按美东判。"""
         import llm_shadow_daily
         import sell_put_open as O
-        h, m = O.local_fire_time(date(2026, 12, 1), ZoneInfo("America/Denver"))
-        assert (h, m) == (13, 30)
-        assert O.local_fire_time(date(2026, 7, 1), ZoneInfo("America/Denver")) == (13, 30)   # 两边同一套夏令时
-        doc = plistlib.loads(O.render_plist(python="/py/python3", script="/x/sell_put_open.py",
-                                            log_dir="/l", hour=h, minute=m))
-        assert doc["Label"] == O.LABEL and doc["ProgramArguments"][-1] == "--now" and doc["RunAtLoad"] is False
-        assert [(e["Weekday"], e["Hour"], e["Minute"]) for e in doc["StartCalendarInterval"]] == [(wd, 13, 30) for wd in range(1, 6)]
+        doc = plistlib.loads(O.render_plist(python="/py/python3", script="/x/sell_put_open.py", log_dir="/l"))
+        assert doc["Label"] == O.LABEL and doc["ProgramArguments"] == ["/py/python3", "/x/sell_put_open.py", "--tick"]
+        assert doc["StartInterval"] == O.TICK_SEC == 60 and doc["RunAtLoad"] is True
+        flat = json.dumps(doc)
+        assert "StartCalendarInterval" not in doc and not [k for k in ("Hour", "Minute", "Weekday") if f'"{k}"' in flat]
         env = doc["EnvironmentVariables"]
         assert {k: env[k] for k in O.PROXY_ENV} == O.PROXY_ENV == llm_shadow_daily.PROXY_ENV
         assert "ALPHA_HIVE_HOME" not in env
+        assert (doc["StandardOutPath"], doc["StandardErrorPath"]) == ("/l/sell_put_open.out.log", "/l/sell_put_open.err.log")
+
+    def test_the_old_fixed_local_1330_misses_the_window_from_2027_03_15(self):
+        """回归背景：同一个本机 13:30（UTC-7），美东换钟前最后一个交易日恰是 15:30 ET，换钟后第一个交易日已是 16:30 ET。"""
+        before = datetime(2027, 3, 12, 13, 30, tzinfo=LOCAL).astimezone(ET_ZONE)
+        after = datetime(2027, 3, 15, 13, 30, tzinfo=LOCAL).astimezone(ET_ZONE)
+        assert (before.hour, before.minute) == (15, 30) and W.open_window_ok(before) is True
+        assert (after.hour, after.minute) == (16, 30) and W.open_window_ok(after) is False
+
+    def test_print_plist_points_at_this_file_and_ticks(self, capsys):
+        import sell_put_open as O
+        assert O.main(["--print-plist"]) == O.EXIT_OK
+        doc = plistlib.loads(capsys.readouterr().out.encode())
+        assert doc["ProgramArguments"][1:] == [str(Path(O.__file__).resolve()), "--tick"]
+
+    def test_a_tick_that_raises_logs_one_line_and_exits_nonzero(self, monkeypatch, capsys):
+        """`--tick` 没有终端：自己抛了（账本读不了 / 日历判不了）⇒ err 日志一行、退出码 1，下一分钟再核对。"""
+        import sell_put_open as O
+
+        def boom():
+            raise RuntimeError("meta 坏了")
+        monkeypatch.setattr(O, "tick", boom)
+        assert O.main(["--tick"]) == O.EXIT_ERROR
+        err = capsys.readouterr().err
+        assert err.count("\n") == 1 and "--tick 抛了 RuntimeError: meta 坏了" in err
+
+
+# ───────────────────────────── 盘中开仓的触发：每分钟核对、只按美东判（v0.45.853） ─────────────────────────────
+
+ET_ZONE = ZoneInfo("America/New_York")
+#: 本机（温哥华）常年 UTC-7——用固定偏移，不依赖跑测试那台机器的时区库（2026 年的 tzdata 才是常年 UTC-7）
+LOCAL = timezone(timedelta(hours=-7))
+
+
+def _trading(_d):
+    return True
+
+
+class TestOpenTick:
+    """`sell_put_open.py --tick`：launchd 每分钟一次，时段只按美东判——15:30 前不动、休市不记、当天 ran / error 不再跑、
+    15:30~15:59 先占后跑、过了窗口没记录 ⇒ outside_window 只记一次。下游：当晚 mark 阶段的 `open_missing`。"""
+
+    @staticmethod
+    def _et(hh, mm, day=D_LIVE):
+        y, m, d = map(int, day.split("-"))
+        return datetime(y, m, d, hh, mm, tzinfo=ET_ZONE)
+
+    @staticmethod
+    def _meta_bytes():
+        return W._paths()["meta"].read_bytes()
+
+    @staticmethod
+    def _recording(calls, result=None):
+        """只记调用、不写账本的 runner（= 跑完却没走到 `_finish_open` 的一轮）。"""
+        def run(as_of, phase):
+            calls.append((as_of, phase))
+            return {"events": []} if result is None else result
+        return run
+
+    @staticmethod
+    def _real(calls, expiry):
+        """真跑账本 phase="open"（注入今天盘中的链）：跑成了由 `_finish_open` 把「先占」那笔盖成 ran。"""
+        def run(as_of, phase):
+            calls.append((as_of, phase))
+            ch = live(100.0, [put(90, 2.0, exp=expiry)], day=as_of)
+            return W.run_for_date(as_of, contracts_fn=contracts_for({as_of: {"AAA": ch}}),
+                                  closes_fn=closes_for({}), phase=phase)
+        return run
+
+    @staticmethod
+    def _mark(day):
+        W.reset_stats()                                  # 晚上的扫描是另一个进程：计数从零开始
+        W.run_for_date(day, contracts_fn=contracts_for({}), closes_fn=closes_for({}), phase="mark")
+        return W.stats()
+
+    @staticmethod
+    def _minutes(start, end):
+        """[start, end) 每 60 秒一个时刻；相位取 17 秒（StartInterval 从装上那一刻起算，不对齐整分）。"""
+        t = start + timedelta(seconds=17)
+        while t < end:
+            yield t
+            t += timedelta(minutes=1)
+
+    @pytest.mark.parametrize("day, expiry, local_hm", [
+        ("2026-12-01", "2027-02-05", "13:30"),      # 美东冬令时（UTC-5）：15:30 ET = 本机 13:30
+        ("2027-03-15", "2027-05-21", "12:30"),      # 美东换钟后第一个交易日（UTC-4）：15:30 ET = 本机 12:30
+    ])
+    def test_a_whole_day_of_minute_ticks_opens_once_at_1530_et_in_both_offsets(self, day, expiry, local_hm):
+        import sell_put_open as O
+        calls, ran_at, codes, snap = [], [], set(), None
+        y, m, d = map(int, day.split("-"))
+        start = datetime(y, m, d, tzinfo=LOCAL)                     # 本机这一天 00:00 起，整整 24 小时
+        runner = self._real(calls, expiry)
+        for t in self._minutes(start, start + timedelta(days=1)):
+            n = len(calls)
+            codes.add(O.tick(t, runner=runner))                    # 真日历：两天都是交易日
+            if len(calls) > n:
+                ran_at.append(t)
+                snap = self._meta_bytes()
+        assert calls == [(day, "open")] and codes == {O.EXIT_OK}
+        (t,) = ran_at
+        assert t.astimezone(ET_ZONE).strftime("%H:%M") == "15:30" and t.strftime("%H:%M") == local_hm
+        assert self._meta_bytes() == snap                           # 之后几百次核对一个字节都没写
+        rec = W._load_meta()["last_open_run"]
+        assert rec["date"] == day and rec["outcome"] == "ran"
+        assert [e["event"] for e in _state()["events"]] == ["put_sold"]
+        assert self._mark(day)["open_missing"] == 0
+
+    def test_the_same_schedule_keeps_1530_et_across_the_march_switch_without_reinstalling(self):
+        """装一次、不重装：周五（换钟前）本机 13:30 跑、周末不动、周一（换钟后）本机 12:30 跑——都是 15:30 ET。"""
+        import sell_put_open as O
+        calls, ran_at = [], []
+        start = datetime(2027, 3, 12, tzinfo=LOCAL)
+        runner = self._real(calls, "2027-05-21")
+        for t in self._minutes(start, start + timedelta(days=4)):
+            n = len(calls)
+            O.tick(t, runner=runner)
+            if len(calls) > n:
+                ran_at.append(t)
+        assert [c[0] for c in calls] == ["2027-03-12", "2027-03-15"]
+        assert [t.strftime("%Y-%m-%d %H:%M") for t in ran_at] == ["2027-03-12 13:30", "2027-03-15 12:30"]
+        assert {t.astimezone(ET_ZONE).strftime("%H:%M") for t in ran_at} == {"15:30"}
+
+    @pytest.mark.parametrize("hh, mm", [(0, 0), (9, 30), (15, 15), (15, 20), (15, 29)])
+    def test_nothing_happens_before_1530_et_even_inside_the_window(self, hh, mm, capsys):
+        """窗口从 15:15 起，但自动触发越早于 15:30 越不该提前开；15:30 前连日历都不查、账本不碰、不打印。"""
+        import sell_put_open as O
+        calls = []
+
+        def no_calendar(_d):
+            raise AssertionError("15:30 之前不该查日历")
+        assert O.tick(self._et(hh, mm), runner=self._recording(calls), trading_day=no_calendar) == O.EXIT_OK
+        assert calls == [] and not W._paths()["meta"].exists() and capsys.readouterr() == ("", "")
+
+    @pytest.mark.parametrize("hh, mm, runs", [(15, 30, True), (15, 59, True), (16, 0, False)])
+    def test_the_first_check_of_the_day_at_the_edges(self, hh, mm, runs):
+        import sell_put_open as O
+        calls = []
+        rc = O.tick(self._et(hh, mm), runner=self._recording(calls), trading_day=_trading)
+        assert (calls == [(D_LIVE, "open")]) is runs and rc == (O.EXIT_OK if runs else O.EXIT_OUTSIDE)
+
+    def test_later_triggers_the_same_day_neither_reopen_nor_overwrite_ran(self):
+        import sell_put_open as O
+        calls = []
+        runner = self._real(calls, "2027-02-05")
+        assert O.tick(self._et(15, 30), runner=runner, trading_day=_trading) == O.EXIT_OK
+        snap = self._meta_bytes()
+        for hh, mm in [(15, 30), (15, 31), (15, 59), (16, 0), (17, 30), (23, 59)]:
+            assert O.tick(self._et(hh, mm), runner=runner, trading_day=_trading) == O.EXIT_OK
+        assert calls == [(D_LIVE, "open")] and self._meta_bytes() == snap
+        assert W._load_meta()["last_open_run"]["outcome"] == "ran"
+        assert [e["event"] for e in _state()["events"]] == ["put_sold"]
+
+    def test_sleeping_through_the_window_is_recorded_once_and_reported_that_night(self, capsys):
+        import sell_put_open as O
+        calls = []
+        run = self._recording(calls)
+        assert O.tick(self._et(15, 20), runner=run, trading_day=_trading) == O.EXIT_OK       # 还醒着，没到点
+        assert O.tick(self._et(16, 10), runner=run, trading_day=_trading) == O.EXIT_OUTSIDE  # 一觉醒来已过窗口
+        rec = W._load_meta()["last_open_run"]
+        assert rec["outcome"] == "outside_window" and rec["date"] == D_LIVE and "16:10" in rec["detail"]
+        snap = self._meta_bytes()
+        for hh, mm in [(16, 11), (18, 0), (23, 59)]:
+            assert O.tick(self._et(hh, mm), runner=run, trading_day=_trading) == O.EXIT_OK
+        assert calls == [] and self._meta_bytes() == snap
+        assert capsys.readouterr().out.count("outside_window") == 1
+        s = self._mark(D_LIVE)
+        assert s["open_missing"] == 1 and any("outside_window" in (i["detail"] or "") for i in s["items"])
+        # 任务没装 / 机器整天没开（一次核对都没有）⇒ 没有记录 ⇒ 同样 P2：见 TestIntradayOpen 的 left_no_record
+
+    def test_a_run_that_raised_is_recorded_and_not_retried(self):
+        import sell_put_open as O
+        calls = []
+
+        def boom(as_of, phase):
+            calls.append(as_of)
+            raise RuntimeError("cboe down")
+        assert O.tick(self._et(15, 30), runner=boom, trading_day=_trading) == O.EXIT_ERROR
+        for hh, mm in [(15, 31), (15, 45), (15, 59), (16, 0), (20, 0)]:
+            assert O.tick(self._et(hh, mm), runner=boom, trading_day=_trading) == O.EXIT_OK
+        assert calls == [D_LIVE]
+        rec = W._load_meta()["last_open_run"]
+        assert rec["outcome"] == "error" and "cboe down" in rec["detail"]          # 16:00 后没被 outside_window 盖掉
+        s = self._mark(D_LIVE)
+        assert s["open_missing"] == 1 and any("cboe down" in (i["detail"] or "") for i in s["items"])
+
+    def test_a_run_that_left_no_outcome_is_not_rerun_a_minute_later(self):
+        """runner 正常返回却没写 ran（没走到 `_finish_open`）：先占的那笔留着，下一分钟不重跑，当晚照样 P2。
+        先跑后记的话，这一轮会在 15:31、15:32……一直被重跑到 15:59。"""
+        import sell_put_open as O
+        calls = []
+        run = self._recording(calls)
+        assert O.tick(self._et(15, 30), runner=run, trading_day=_trading) == O.EXIT_OK
+        assert O.tick(self._et(15, 31), runner=run, trading_day=_trading) == O.EXIT_OK
+        assert calls == [(D_LIVE, "open")]
+        rec = W._load_meta()["last_open_run"]
+        assert rec["outcome"] == "error" and "15:30" in rec["detail"] and "没跑完" in rec["detail"]
+        assert self._mark(D_LIVE)["open_missing"] == 1
+
+    def test_a_process_that_died_mid_run_is_not_rerun(self):
+        """被杀 / 断电在 Python 里看不见；SystemExit 同样不经过 `except Exception`——只剩落了盘的那笔占位能挡住重跑。"""
+        import sell_put_open as O
+
+        def die(as_of, phase):
+            raise SystemExit(9)
+        with pytest.raises(SystemExit):
+            O.tick(self._et(15, 30), runner=die, trading_day=_trading)
+        calls = []
+        assert O.tick(self._et(15, 31), runner=self._recording(calls), trading_day=_trading) == O.EXIT_OK
+        assert calls == [] and W._load_meta()["last_open_run"]["outcome"] == "error"
+
+    def test_a_run_that_returned_without_touching_the_ledger_is_recorded(self):
+        import sell_put_open as O
+        run = self._recording([], {"as_of": D_LIVE, "error": "cash not finite"})
+        assert O.tick(self._et(15, 30), runner=run, trading_day=_trading) == O.EXIT_ERROR
+        assert "cash not finite" in W._load_meta()["last_open_run"]["detail"]
+
+    def test_an_early_manual_outside_window_record_does_not_block_1530(self):
+        """上午手动 `--now` 记了一笔 outside_window：15:30 那次照跑（只有 ran / error 才算当天跑过）。"""
+        import sell_put_open as O
+        assert O.run_now(self._et(10, 0), runner=self._recording([]), trading_day=_trading) == O.EXIT_OUTSIDE
+        calls = []
+        assert O.tick(self._et(15, 30), runner=self._recording(calls), trading_day=_trading) == O.EXIT_OK
+        assert calls == [(D_LIVE, "open")]
+
+    def test_the_locked_recheck_wins_when_the_quick_look_was_stale(self, monkeypatch):
+        """不持锁的那一眼读到旧版（另一个进程刚占了）：持锁再核对时看见了，不跑。"""
+        import sell_put_open as O
+        assert W.claim_open_run(D_LIVE, "15:30 ET 另一个进程") is None
+        monkeypatch.setattr(W, "open_outcome_on", lambda as_of: None)
+        calls = []
+        assert O.tick(self._et(15, 31), runner=self._recording(calls), trading_day=_trading) == O.EXIT_OK
+        assert calls == [] and W._load_meta()["last_open_run"]["detail"] == "15:30 ET 另一个进程"
+
+    def test_claim_is_taken_once_per_day(self):
+        assert W.claim_open_run(D_LIVE, "a") is None
+        assert W.claim_open_run(D_LIVE, "b") == {"date": D_LIVE, "outcome": "error", "detail": "a"}
+        assert W.claim_open_run("2026-12-02", "c") is None                      # 换一天重新可占
+
+    def test_claim_leaves_a_ran_record_untouched(self):
+        W.run_for_date(D_LIVE, contracts_fn=contracts_for({D_LIVE: {"AAA": live(100.0, LIVE_PUTS)}}),
+                       closes_fn=closes_for({}), phase="open")
+        before = self._meta_bytes()
+        assert W.claim_open_run(D_LIVE, "x")["outcome"] == "ran" and self._meta_bytes() == before
+
+    @pytest.mark.parametrize("day", ["2026-12-25", "2026-12-05", "2027-03-14"])     # 圣诞 / 周六 / 换钟那个周日
+    def test_closed_days_leave_no_record_and_print_nothing(self, day, capsys):
+        import sell_put_open as O
+        calls = []
+        for hh, mm in [(15, 30), (15, 45), (16, 30), (23, 0)]:
+            assert O.tick(self._et(hh, mm, day), runner=self._recording(calls)) == O.EXIT_OK      # 真日历
+        assert calls == [] and not W._paths()["meta"].exists() and capsys.readouterr() == ("", "")
+
+    def test_an_early_close_day_still_runs_at_1530_and_skips_on_the_closed_quote(self):
+        """提前收盘（11-27，13:00 收）：照样在 15:30 跑，报价已不是盘中的 ⇒ 每只记 quote_not_intraday、不开（规则），
+        结局 ran ⇒ 当晚不报 open_missing。与 v0.45.810 行为相同。"""
+        import sell_put_open as O
+        day, calls = "2026-11-27", []
+
+        def runner(as_of, phase):
+            calls.append(as_of)
+            ch = live(100.0, [put(90, 2.0, exp="2027-01-29")], day=as_of, live_=False)
+            return W.run_for_date(as_of, contracts_fn=contracts_for({as_of: {"AAA": ch}}),
+                                  closes_fn=closes_for({}), phase=phase)
+        assert O.tick(self._et(15, 30, day), runner=runner) == O.EXIT_OK and calls == [day]         # 真日历
+        rec = W._load_meta()["last_open_run"]
+        assert rec["outcome"] == "ran" and [s["reason"] for s in rec["skipped"]] == ["quote_not_intraday"]
+        assert self._mark(day)["open_missing"] == 0
+
+    def test_any_aware_instant_is_judged_and_dated_in_et(self):
+        """19:30Z（美东夏令时）= 15:30 ET；03-17 03:00Z = 03-16 23:00 ET ⇒ 记在美东那一天，不是 UTC 那一天。"""
+        import sell_put_open as O
+        calls = []
+        assert O.tick(datetime(2027, 3, 15, 19, 30, tzinfo=timezone.utc), runner=self._recording(calls),
+                      trading_day=_trading) == O.EXIT_OK
+        assert calls == [("2027-03-15", "open")]
+        assert O.tick(datetime(2027, 3, 17, 3, 0, tzinfo=timezone.utc), runner=self._recording(calls),
+                      trading_day=_trading) == O.EXIT_OUTSIDE
+        assert W._load_meta()["last_open_run"]["date"] == "2027-03-16" and len(calls) == 1
+
+    def test_a_naive_time_is_refused(self):
+        import sell_put_open as O
+        with pytest.raises(ValueError):
+            O.tick(datetime(2027, 3, 15, 15, 30), runner=self._recording([]), trading_day=_trading)
+        with pytest.raises(ValueError):
+            O.run_now(datetime(2027, 3, 15, 15, 30), runner=self._recording([]), trading_day=_trading)
+
+    def test_manual_now_is_judged_in_et_too(self):
+        """`--now` 与 `--tick` 同一口径：本机 12:30（UTC-7，2027-03-15）= 15:30 ET ⇒ 在窗口内照跑，不按本机钟点判成窗口外。"""
+        import sell_put_open as O
+        calls = []
+        assert O.run_now(datetime(2027, 3, 15, 12, 30, tzinfo=LOCAL), runner=self._recording(calls),
+                         trading_day=_trading) == O.EXIT_OK
+        assert calls == [("2027-03-15", "open")]
+
+    def test_a_late_tick_that_lost_the_race_neither_logs_nor_claims_outside_window(self, monkeypatch, capsys):
+        """不持锁那一眼没看到记录、持锁写时别的进程已写了：不另记，也不打印「只记 outside_window」、不返回 EXIT_OUTSIDE。"""
+        import sell_put_open as O
+        assert W.record_open_outcome(D_LIVE, "error", "别的进程刚写的") is True
+        monkeypatch.setattr(W, "open_outcome_on", lambda as_of: None)
+        assert O.tick(self._et(16, 10), runner=self._recording([]), trading_day=_trading) == O.EXIT_OK
+        assert capsys.readouterr() == ("", "") and W._load_meta()["last_open_run"]["detail"] == "别的进程刚写的"
+
+    def test_record_open_outcome_says_whether_it_wrote(self):
+        assert W.record_open_outcome(D_LIVE, "outside_window", "a", only_if_absent=True) is True
+        assert W.record_open_outcome(D_LIVE, "outside_window", "b", only_if_absent=True) is False
+        assert W._load_meta()["last_open_run"]["detail"] == "a"
+
+
+class FakeLaunchctl:
+    """假 launchctl：记下动词。`lingering` = bootout 之后 print 还报「在」几次（任务还在收尾）；`never_unloads` = 一直卸不掉。"""
+
+    def __init__(self, loaded=True, bootstrap_rc=0, lingering=0, never_unloads=False, running=False):
+        self.calls, self.is_loaded, self.bootstrap_rc = [], loaded, bootstrap_rc
+        self.lingering, self.never_unloads, self.pending, self.running = lingering, never_unloads, 0, running
+
+    def __call__(self, cmd, **kw):
+        assert cmd[0] == "/bin/launchctl" and kw.get("check") is False
+        verb, out = cmd[1], ""
+        self.calls.append(verb)
+        if verb == "bootout":
+            rc, self.pending = (0 if self.is_loaded else 3), self.lingering
+            if not self.pending and not self.never_unloads:
+                self.is_loaded = False
+        elif verb == "print":
+            rc = 0 if self.is_loaded else 113
+            if rc == 0:      # 与真 launchctl 同形：顶层一行 state，嵌套的事件源写 active
+                out = f"gui/501/x = {{\n\tstate = {'running' if self.running else 'not running'}\n\t\tstate = active\n}}\n"
+            if self.pending:
+                self.pending -= 1
+                if not self.pending and not self.never_unloads:
+                    self.is_loaded = False
+        elif verb == "bootstrap":
+            rc = self.bootstrap_rc
+            self.is_loaded = rc == 0
+        else:
+            raise AssertionError(f"没想到会调 launchctl {verb}")
+        return subprocess.CompletedProcess(cmd, rc, out, "fake: failed" if rc else "")
+
+
+@pytest.fixture
+def fake_home(tmp_path, monkeypatch):
+    """装 plist 的测试把 HOME 指到 tmp：`~/Library/LaunchAgents` 与 `~/.claude/logs` 都落在这里，不碰本机已装的任务。"""
+    h = tmp_path / "home"
+    h.mkdir()
+    monkeypatch.setenv("HOME", str(h))
+    return h
+
+
+class TestOpenInstall:
+    """`sell_put_open.py --install`：写 plist（旧的不同就留 `.bak`）→ 卸旧任务并等它消失 → 登记 → 核对。launchctl 一律假的。"""
+
+    PROD = Path("/x/alpha-hive-prod/sell_put_open.py")
+    nap = staticmethod(lambda s: None)
+
+    def test_install_replaces_the_old_job_and_keeps_a_backup_for_rollback(self, fake_home, capsys):
+        import sell_put_open as O
+        dest = O.plist_path()
+        dest.parent.mkdir(parents=True)
+        dest.write_bytes(plistlib.dumps({"Label": O.LABEL, "ProgramArguments": ["/py/python3", str(self.PROD), "--now"],
+                                         "StartCalendarInterval": [{"Weekday": 1, "Hour": 13, "Minute": 30}]}))
+        old = dest.read_bytes()
+        lc = FakeLaunchctl(loaded=True)
+        assert O.install(python="/py/python3", script=self.PROD, run=lc, sleep=self.nap) == 0
+        assert lc.calls == ["print", "bootout", "print", "bootstrap", "print"]
+        doc = plistlib.loads(dest.read_bytes())
+        assert doc["ProgramArguments"] == ["/py/python3", str(self.PROD), "--tick"] and doc["StartInterval"] == O.TICK_SEC
+        assert doc["StandardOutPath"] == str(fake_home / ".claude" / "logs" / "sell_put_open.out.log")
+        assert (fake_home / ".claude" / "logs").is_dir()
+        assert dest.with_name(dest.name + ".bak").read_bytes() == old           # 回滚：拷回去再 bootout / bootstrap
+        assert not dest.with_name(dest.name + ".tmp").exists() and "已装" in capsys.readouterr().out
+
+    def test_reinstalling_the_same_plist_writes_no_backup(self, fake_home):
+        import sell_put_open as O
+        lc = FakeLaunchctl(loaded=False)
+        assert O.install(python="/py/python3", script=self.PROD, run=lc, sleep=self.nap) == 0
+        assert O.install(python="/py/python3", script=self.PROD, run=lc, sleep=self.nap) == 0
+        assert not O.plist_path().with_name(O.plist_path().name + ".bak").exists()
+
+    def test_waits_for_the_old_job_to_finish_unloading_before_bootstrap(self, fake_home):
+        """bootout 返回时任务可能还在收尾，紧跟着 bootstrap 会报 Input/output error。"""
+        import sell_put_open as O
+        lc, naps = FakeLaunchctl(loaded=True, lingering=2), []
+        assert O.install(python="/py/python3", script=self.PROD, run=lc, sleep=naps.append) == 0
+        assert lc.calls == ["print", "bootout", "print", "print", "print", "bootstrap", "print"] and naps == [0.25, 0.25]
+
+    def test_a_job_that_is_running_right_now_is_not_touched(self, fake_home, capsys):
+        """bootout 会 SIGTERM 正在跑的那一轮（`_finish_open` 依次写 events / lots / meta，杀在中间就是半截账）⇒ 拒装、什么都不写。"""
+        import sell_put_open as O
+        lc = FakeLaunchctl(loaded=True, running=True)
+        assert O.install(python="/py/python3", script=self.PROD, run=lc, sleep=self.nap) == 1
+        assert lc.calls == ["print"] and not O.plist_path().exists() and "正在跑" in capsys.readouterr().err
+
+    def test_a_job_that_is_loaded_but_idle_is_replaced(self, fake_home):
+        """嵌套事件源的 `state = active` 不算「正在跑」。"""
+        import sell_put_open as O
+        assert O.install(python="/py/python3", script=self.PROD, run=FakeLaunchctl(loaded=True), sleep=self.nap) == 0
+
+    def test_the_first_backup_survives_later_reinstalls(self, fake_home):
+        """`.bak` 只留第一份（装 --tick 之前那份）：之后内容不同的重装不盖掉它，回滚目标不丢。"""
+        import sell_put_open as O
+        dest = O.plist_path()
+        dest.parent.mkdir(parents=True)
+        dest.write_bytes(b"810")
+        assert O.install(python="/py/python3", script=self.PROD, run=FakeLaunchctl(), sleep=self.nap) == 0
+        dest.write_bytes(b"something later")
+        assert O.install(python="/py/python3", script=self.PROD, run=FakeLaunchctl(), sleep=self.nap) == 0
+        assert dest.with_name(dest.name + ".bak").read_bytes() == b"810"
+
+    def test_an_old_job_that_never_unloads_is_reported_and_nothing_is_bootstrapped(self, fake_home, capsys):
+        import sell_put_open as O
+        lc = FakeLaunchctl(loaded=True, never_unloads=True)
+        assert O.install(python="/py/python3", script=self.PROD, run=lc, sleep=self.nap) == 1
+        assert "bootstrap" not in lc.calls and "卸不掉" in capsys.readouterr().err
+        assert not O.plist_path().exists()          # 先卸再写：卸不掉就不写，磁盘与 launchd 不会各是一份
+
+    def test_bootstrap_failure_is_reported(self, fake_home, capsys):
+        import sell_put_open as O
+        assert O.install(python="/py/python3", script=self.PROD, run=FakeLaunchctl(bootstrap_rc=5), sleep=self.nap) == 1
+        assert "没成功" in capsys.readouterr().err
+
+    @pytest.mark.parametrize("sub", ["Desktop", "Documents", "Downloads"])
+    def test_code_launchd_cannot_read_is_refused_before_anything_is_written(self, fake_home, sub, capsys):
+        """开发检出与 worktree 都在 ~/Desktop 下：launchd 读不了（TCC）⇒ 只许从生产克隆装。"""
+        import sell_put_open as O
+        lc = FakeLaunchctl()
+        script = fake_home / sub / "Alpha Hive" / "sell_put_open.py"
+        assert O.install(python="/py/python3", script=script, run=lc, sleep=self.nap) == 2
+        assert lc.calls == [] and not O.plist_path().exists() and "alpha-hive-prod" in capsys.readouterr().err
+
+    def test_relative_python_is_refused(self, fake_home):
+        import sell_put_open as O
+        lc = FakeLaunchctl()
+        assert O.install(python="python3", script=self.PROD, run=lc, sleep=self.nap) == 2 and lc.calls == []
+
+    def test_the_real_launchctl_is_off_limits_inside_pytest(self, fake_home):
+        import sell_put_open as O
+        with pytest.raises(RuntimeError):
+            O.install(python="/py/python3", script=self.PROD)
+        assert not O.plist_path().exists()
 
 
 # ───────────────────────────── 开仓同时记 mid（v0.45.809） ─────────────────────────────
@@ -1202,7 +1655,10 @@ class TestReasonTable:
     def test_every_written_code_is_registered_and_none_are_dead(self):
         written = self._written_codes()
         assert written, "扫描空转了"
-        assert written <= set(W.SKIP_REASONS), written - set(W.SKIP_REASONS)
+        # v0.45.854：盯市备用源的原因码是另一张表（不是「没开仓」的原因），同样要登记才许写
+        known = set(W.SKIP_REASONS) | set(W.FALLBACK_FAIL_TEXT)
+        assert written <= known, written - known
+        assert not set(W.SKIP_REASONS) & set(W.FALLBACK_FAIL_TEXT), "两张表不许撞码"
         dead = set(W.SKIP_REASONS) - written
         assert not dead, f"登记了却没人写的原因码：{dead}"
 
@@ -1374,3 +1830,300 @@ class TestHookIsWired:
         block = src[i - 200:i + 1300]
         # v0.45.810：收盘后的扫描只结算 + 盯市（开仓在盘中 launchd 任务里）
         assert '_spw.run_for_date(self.date_str, phase="mark")' in block and "接货型卖 put 账本更新失败(非致命)" in block
+
+
+# ───────────────────────────── 盯市备用源（v0.45.854） ─────────────────────────────
+
+class TestMarkFallback:
+    """CBOE 链陈旧时，收盘盯市改问备用源（纳斯达克）。只用于盯市：开仓 / 买回 / 结算读的 `chains` 一个字不动。"""
+
+    D1 = "2026-11-05"
+
+    def _opened(self):
+        W.run_for_date(D0, contracts_fn=contracts_for({D0: {"AAA": chain(100.0, STD_PUTS)}}), closes_fn=closes_for({}))
+        W.reset_stats()
+        return _lot()["AAA"]["put"]["symbol"]
+
+    @staticmethod
+    def _broken(reason="stale_vintage"):
+        return lambda tk, as_of: (None, reason)
+
+    def _quote(self, sym, bid=0.5, ask=0.7, vintage=None, **over):
+        calls = []
+
+        def fn(tk, symbols):
+            calls.append((tk, list(symbols)))
+            return {"available": True, "reason": "price_unavailable", "vintage_date": vintage or self.D1,
+                    "payload_last_trade_time": f"{vintage or self.D1}T16:00:00", "source": "nasdaq",
+                    "quotes": {sym: {"bid": bid, "ask": ask}}, **over}
+        return fn, calls
+
+    def _run(self, fn, reason="stale_vintage", day=None, phase="mark"):
+        return W.run_for_date(day or self.D1, contracts_fn=self._broken(reason), closes_fn=closes_for({}),
+                              fallback_quote_fn=fn, phase=phase)
+
+    def test_stale_cboe_chain_is_marked_from_the_fallback_and_says_so(self):
+        sym = self._opened()
+        cash = _state()["meta"]["cash"]
+        fn, calls = self._quote(sym)                       # 收盘后备用源不给现价（reason=price_unavailable）也照用
+        r = self._run(fn)
+        leg = _lot()["AAA"]["put"]
+        assert calls == [("AAA", [sym])]
+        assert leg["last_mark"] == pytest.approx(0.6) and leg["last_mark_date"] == self.D1 and leg["stale_days"] == 0
+        assert leg["mark_source"] == "nasdaq"
+        run = _state()["meta"]["last_run"]
+        assert run["chain_errors"] == {"AAA": "stale_vintage"}, "CBOE 的状态照实记，不因为备用源用上了就抹掉"
+        fb = run["mark_fallback"]["AAA"]
+        assert fb["ok"] is True and fb["marked"] == [sym] and fb["missed"] == [] and fb["cboe_reason"] == "stale_vintage"
+        assert fb["vintage_date"] == self.D1 and fb["quote_time"] == f"{self.D1}T16:00:00"
+        assert r["nav"] == pytest.approx(cash - 0.6 * 100 * _lot()["AAA"]["contracts"])
+        st = W.stats()
+        assert st["mark_fallback_used"] == 1 and st["mark_fallback_failed"] == 0
+
+    @pytest.mark.parametrize("reason", sorted(W.FALLBACK_REASONS))
+    def test_every_listed_reason_asks(self, reason):
+        sym = self._opened()
+        fn, calls = self._quote(sym)
+        self._run(fn, reason)
+        assert len(calls) == 1 and _lot()["AAA"]["put"]["mark_source"] == "nasdaq"
+
+    def test_other_cboe_failures_do_not_ask(self):
+        sym = self._opened()
+        fn, calls = self._quote(sym)
+        self._run(fn, "unavailable")
+        leg = _lot()["AAA"]["put"]
+        assert calls == [] and "mark_source" not in leg and leg["stale_days"] == 1
+        assert "mark_fallback" not in _state()["meta"]["last_run"]
+
+    def test_a_good_cboe_chain_never_asks_and_clears_the_source_tag(self):
+        sym = self._opened()
+        fn, calls = self._quote(sym)
+        self._run(fn)
+        assert _lot()["AAA"]["put"]["mark_source"] == "nasdaq"
+        d2 = "2026-11-06"
+        W.run_for_date(d2, contracts_fn=contracts_for({d2: {"AAA": chain(100.0, STD_PUTS)}}), closes_fn=closes_for({}),
+                       fallback_quote_fn=fn)
+        leg = _lot()["AAA"]["put"]
+        assert len(calls) == 1 and "mark_source" not in leg and leg["last_mark_date"] == d2
+
+    def test_a_cboe_chain_that_only_lacks_this_contract_does_not_ask(self):
+        """CBOE 取到了链、只是这张合约不在里面：不是「整条链陈旧」，不换源——沿用旧 mark。"""
+        sym = self._opened()
+        fn, calls = self._quote(sym)
+        W.run_for_date(self.D1, contracts_fn=contracts_for({self.D1: {"AAA": chain(100.0, [put(40, 0.5)])}}),
+                       closes_fn=closes_for({}), fallback_quote_fn=fn, phase="mark")
+        leg = _lot()["AAA"]["put"]
+        assert calls == [] and "mark_source" not in leg and leg["last_mark_date"] == D0 and leg["stale_days"] == 1
+
+    def test_a_quote_from_another_session_is_refused(self):
+        """备用源没有历史：补跑过去的日期（或它自己停在上一场）必须拿不到，不把别的日子的价记成这一天的。"""
+        sym = self._opened()
+        fn, _calls = self._quote(sym, vintage="2026-11-04")
+        self._run(fn)
+        leg = _lot()["AAA"]["put"]
+        assert leg["last_mark_date"] == D0 and leg["stale_days"] == 1 and "mark_source" not in leg
+        fb = _state()["meta"]["last_run"]["mark_fallback"]["AAA"]
+        assert fb["ok"] is False and fb["reason"] == "vintage_not_as_of" and fb["missed"] == [sym]
+        assert W.stats()["mark_fallback_failed"] == 1 and W.stats()["mark_fallback_used"] == 0
+
+    @pytest.mark.parametrize("make, why", [
+        (lambda sym: (lambda tk, s: {"available": False, "reason": "nasdaq_fetch_error:URLError", "quotes": {}}),
+         "nasdaq_fetch_error:URLError"),
+        (lambda sym: (lambda tk, s: (_ for _ in ()).throw(RuntimeError("boom"))), "exception:RuntimeError"),
+        (lambda sym: (lambda tk, s: None), "bad_result"),
+        (lambda sym: (lambda tk, s: {"available": True, "vintage_date": "2026-11-05", "quotes": {sym: {"bid": 0.0, "ask": 0.7}}}),
+         "no_two_sided_quote"),
+        (lambda sym: (lambda tk, s: {"available": True, "vintage_date": "2026-11-05", "quotes": {sym: None}}),
+         "no_two_sided_quote"),
+    ])
+    def test_fallback_failing_keeps_the_old_mark_and_names_the_reason(self, make, why):
+        sym = self._opened()
+        before = dict(_lot()["AAA"]["put"])
+        self._run(make(sym))
+        leg = _lot()["AAA"]["put"]
+        assert leg["last_mark"] == before["last_mark"] and leg["last_mark_date"] == D0 and leg["stale_days"] == 1
+        assert "mark_source" not in leg
+        fb = _state()["meta"]["last_run"]["mark_fallback"]["AAA"]
+        assert fb["ok"] is False and fb["reason"] == why and fb["missed"] == [sym]
+
+    def test_open_phase_does_not_mark_from_the_fallback(self):
+        """盘中那一轮不盯市（盯市是收盘口径）：备用源在盘中只拿来判自动买回，不改腿上的 mark。"""
+        sym = self._opened()
+        fn, _calls = self._quote(sym, bid=1.0, ask=1.2, session_live=True, underlying_price=100.0)
+        self._run(fn, phase="open")
+        leg = _lot()["AAA"]["put"]
+        assert "mark_source" not in leg and leg["last_mark_date"] == D0
+
+    def test_same_day_rerun_does_not_ask_again_and_is_byte_identical(self):
+        sym = self._opened()
+        fn, _calls = self._quote(sym)
+        self._run(fn)
+        d = W._state_dir()
+        first = {p.name: p.read_bytes() for p in sorted(d.glob("*")) if p.is_file()}
+        fn2, calls2 = self._quote(sym, bid=0.9, ask=1.1)      # 备用源的价变了
+        self._run(fn2)
+        assert calls2 == [] and {p.name: p.read_bytes() for p in sorted(d.glob("*")) if p.is_file()} == first
+
+    def test_injected_chain_without_a_fallback_never_reaches_the_default(self, monkeypatch):
+        self._opened()
+        monkeypatch.setattr(W, "_default_fallback_quote", lambda *a: pytest.fail("注入了取链函数的用例不许走到真备用源"))
+        W.run_for_date(self.D1, contracts_fn=self._broken(), closes_fn=closes_for({}))
+        assert _lot()["AAA"]["put"]["stale_days"] == 1
+
+    def test_production_default_is_wired(self, monkeypatch):
+        """没注入取链函数（生产）⇒ 缺省备用源真的接上了——上一条证明的是「测试不出网」，这一条证明「生产有它」。"""
+        sym = self._opened()
+        fn, calls = self._quote(sym)
+        monkeypatch.setattr(W, "_default_contracts", self._broken())
+        monkeypatch.setattr(W, "_default_fallback_quote", fn)
+        W.run_for_date(self.D1, closes_fn=closes_for({}), phase="mark")
+        assert calls == [("AAA", [sym])] and _lot()["AAA"]["put"]["mark_source"] == "nasdaq"
+
+    def test_default_points_at_the_nasdaq_module(self, monkeypatch):
+        from alphabot import nasdaq_options
+        monkeypatch.setattr(nasdaq_options, "quote_held", lambda tk, syms: {"seen": (tk, syms)})
+        assert W._default_fallback_quote("AAA", ["S"]) == {"seen": ("AAA", ["S"])}
+
+    def test_alphabot_live_panel_uses_the_same_reason_set(self):
+        from alphabot.service import AlphaBotService
+        assert AlphaBotService.WHEEL_NASDAQ_FALLBACK_REASONS == W.FALLBACK_REASONS
+
+    def test_sizing_pass_never_asks(self):
+        leg = {"symbol": "X", "premium": 3.0, "last_mark": 3.1, "last_mark_date": D0, "stale_days": 0}
+        lots = {"c": {"ticker": "AAA", "contracts": 1, "put": leg, "call": None, "shares": None}}
+        W._nav_estimate(0.0, lots, {"AAA": None}, None, as_of=self.D1, why_no_chain={"AAA": "stale_vintage"},
+                        mark_quote=lambda *a: pytest.fail("估额度那一遍不问备用源"))
+
+
+class TestBuybackFallback:
+    """v0.45.855（用户 2026-12-03 定「把自动买回也接上纳斯达克」）：盘中那一轮，CBOE 整条链因 FALLBACK_REASONS 取不到 ⇒
+    自动买回改按备用源同一判据（当天、盘中、有现价）判；备用报价不进 chains ⇒ 同一轮的开仓照旧只认 CBOE。"""
+
+    SYM = TestAutoClose.SYM
+    D2 = TestAutoClose.D2
+
+    def _opened(self):
+        r = W.run_for_date(D_LIVE, contracts_fn=contracts_for({D_LIVE: {"AAA": live(100.0, LIVE_PUTS)}}),
+                           closes_fn=closes_for({}), phase="open")
+        assert [e["event"] for e in r["events"]] == ["put_sold"] and _lot()["AAA"]["put"]["symbol"] == self.SYM
+
+    def _fb(self, bid=0.0, ask=0.03, *, live_=True, vintage=None, spot=100.0, extra=None, **over):
+        calls = []
+
+        def fn(tk, symbols):
+            calls.append((tk, list(symbols)))
+            quotes = {self.SYM: {"bid": bid, "ask": ask}, **(extra or {})}
+            return {"available": True, "reason": None if live_ else "price_unavailable", "session_live": live_,
+                    "vintage_date": vintage or self.D2, "payload_last_trade_time": f"{vintage or self.D2}T15:29:00",
+                    "underlying_price": spot if live_ else None, "source": "nasdaq", "quotes": quotes, **over}
+        return fn, calls
+
+    def _run(self, fn, reason="stale_vintage", phase="open"):
+        return W.run_for_date(self.D2, contracts_fn=lambda tk, as_of: (None, reason), closes_fn=closes_for({}),
+                              fallback_quote_fn=fn, phase=phase)
+
+    def test_stale_cboe_buys_back_at_the_fallback_ask_and_says_where_the_price_came_from(self):
+        self._opened()
+        cash = _state()["meta"]["cash"]
+        fn, calls = self._fb(bid=0.15, ask=0.2)                     # 2.0 × 10% = 0.2，恰好够门槛
+        r = self._run(fn)
+        e, = [x for x in r["events"] if x["event"] == "put_closed_auto"]
+        assert calls == [("AAA", [self.SYM])]
+        assert e["close_price"] == 0.2 and e["close_bid"] == 0.15 and e["spot"] == 100.0 and e["realized_usd"] == 180.0
+        assert e["quote_source"] == "nasdaq" and e["quote_time"] == f"{self.D2}T15:29:00" and e["rule_version"] == W._VERSION
+        st = _state()
+        assert st["lots"] == [] and st["meta"]["cash"] == pytest.approx(cash - 20.0)
+        run = st["meta"]["last_open_run"]
+        assert run["chain_errors"] == {"AAA": "stale_vintage"} and run["close_unjudged"] == []
+        fb = run["buyback_fallback"]["AAA"]
+        assert fb["ok"] is True and fb["symbols"] == [self.SYM] and fb["cboe_reason"] == "stale_vintage"
+        assert [x["reason"] for x in r["skipped"]] == ["closed_today"]
+
+    def test_cboe_buybacks_keep_their_old_shape(self):
+        """CBOE 报价买回的事件不带 quote_source（存量事件都没有这个键，缺 = CBOE）。"""
+        r = TestAutoClose()._open_then({"bid": 0.15, "ask": 0.2})
+        assert "quote_source" not in r["events"][0]
+
+    def test_the_fallback_never_reaches_opening(self):
+        """备用报价里有一张够格新开的 put：同一轮也不许拿它开仓（开仓只认 CBOE，备用报价不进 chains）。"""
+        self._opened()
+        fn, _calls = self._fb(bid=1.0, ask=1.1, extra={"AAA270205P00085000": {"bid": 1.5, "ask": 1.6}})
+        r = self._run(fn)
+        assert [e["event"] for e in r["events"]] == [] and len(_state()["lots"]) == 1
+
+    def test_one_request_per_ticker_for_all_its_unexpired_puts(self):
+        self._opened()
+        lot = dict(_state()["lots"][0])
+        lot2 = {**lot, "cycle": lot["cycle"] + "-b", "put": {**lot["put"], "symbol": "AAA270205P00080000", "strike": 80.0}}
+        W._paths()["lots"].write_text("\n".join(json.dumps(x) for x in (lot, lot2)) + "\n", encoding="utf-8")
+        fn, calls = self._fb(bid=1.0, ask=1.1, extra={"AAA270205P00080000": {"bid": 0.5, "ask": 0.6}})
+        self._run(fn)
+        assert calls == [("AAA", ["AAA270205P00080000", self.SYM])]
+
+    def test_expired_puts_waiting_for_settlement_are_not_asked_about(self):
+        """已过到期日、等结算的 put 不买回（§2.7），也就不该拿去问备用源。"""
+        self._opened()
+        lot = dict(_state()["lots"][0])
+        old = {**lot, "cycle": lot["cycle"] + "-old",
+               "put": {**lot["put"], "symbol": "AAA261127P00080000", "strike": 80.0, "expiry": "2026-11-27"}}
+        W._paths()["lots"].write_text("\n".join(json.dumps(x) for x in (lot, old)) + "\n", encoding="utf-8")
+        fn, calls = self._fb(bid=1.0, ask=1.1)
+        self._run(fn)
+        assert calls == [("AAA", [self.SYM])]
+
+    @pytest.mark.parametrize("kw, reason, words", [
+        ({"live_": False}, "quote_not_intraday", W.FALLBACK_FAIL_TEXT["fallback_not_intraday"]),
+        ({"vintage": "2026-12-01"}, "quote_not_intraday", W.FALLBACK_FAIL_TEXT["fallback_not_intraday"]),
+        ({"available": False, "reason": "stale_vintage"}, "no_chain", "纳斯达克：stale_vintage"),
+    ])
+    def test_fallback_that_is_not_todays_intraday_never_closes(self, kw, reason, words):
+        self._opened()
+        fn, _calls = self._fb(bid=0.0, ask=0.01, **kw)              # 便宜到够门槛也不许平
+        r = self._run(fn)
+        assert "put_closed_auto" not in [e["event"] for e in r["events"]]
+        u, = r["close_unjudged"]
+        assert u["reason"] == reason and u["reason"] in W.SKIP_REASONS
+        assert "CBOE：stale_vintage" in u["detail"] and words in u["detail"]
+        assert _state()["meta"]["last_open_run"]["buyback_fallback"]["AAA"]["ok"] is False
+
+    def test_exception_and_bad_result_are_recorded_not_raised(self):
+        self._opened()
+        def boom(tk, s):
+            raise RuntimeError("x")
+        r = self._run(boom)
+        assert r["close_unjudged"][0]["reason"] == "no_chain" and "exception:RuntimeError" in r["close_unjudged"][0]["detail"]
+        r = self._run(lambda tk, s: None)
+        assert "bad_result" not in r["close_unjudged"][0]["detail"]            # 写人话，不写原因码
+        assert W.FALLBACK_FAIL_TEXT["bad_result"] in r["close_unjudged"][0]["detail"]
+
+    @pytest.mark.parametrize("quote, spot, why", [
+        ({"bid": 0.0, "ask": None}, 100.0, "no_ask"), ({"bid": 0.3, "ask": 0.1}, 100.0, "bad_quote"),
+        ({"bid": 0.0, "ask": 0.1}, 80.0, "ask_below_intrinsic"), ({"bid": 0.0, "ask": 0.1}, None, "no_price"),
+    ])
+    def test_contract_level_checks_are_the_same_as_cboe(self, quote, spot, why):
+        """逐张坏报价、缺现价与 CBOE 同一判据（`put_buyback_ask`）；现价只用备用源自己那份，不从别处拼。"""
+        self._opened()
+        fn, _calls = self._fb(spot=spot, **quote)
+        r = self._run(fn)
+        u, = r["close_unjudged"]
+        assert u["reason"] == why and "按纳斯达克报价判" in u["detail"]
+
+    def test_other_cboe_failures_do_not_ask(self):
+        self._opened()
+        fn, calls = self._fb()
+        r = self._run(fn, reason="unavailable")
+        assert calls == [] and r["close_unjudged"][0]["reason"] == "no_chain"
+        assert "buyback_fallback" not in _state()["meta"]["last_open_run"]
+
+    def test_mark_phase_never_buys_back(self):
+        self._opened()
+        fn, _calls = self._fb(bid=0.0, ask=0.01)
+        assert [e for e in self._run(fn, phase="mark")["events"] if e["event"] == "put_closed_auto"] == []
+
+    def test_production_wiring_reaches_the_buyback(self, monkeypatch):
+        self._opened()
+        fn, calls = self._fb(bid=0.1, ask=0.15)
+        monkeypatch.setattr(W, "_default_contracts", lambda tk, as_of: (None, "stale_vintage"))
+        monkeypatch.setattr(W, "_default_fallback_quote", fn)
+        r = W.run_for_date(self.D2, closes_fn=closes_for({}), phase="open")
+        assert calls and [e["event"] for e in r["events"]] == ["put_closed_auto"]

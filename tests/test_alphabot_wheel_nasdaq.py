@@ -102,6 +102,24 @@ class TestHonest:
         assert r["underlying_price"] is None and r["reason"] == "price_unavailable"
         assert r["quotes"][XOM_PUT]["bid"] == 0.53
 
+    def test_date_only_header_after_close_still_gives_quotes(self):
+        """v0.45.855：收盘后一阵起页头只剩日期（12-03 16:49 ET 实测）。日期照样核对这一场；时刻记成日期本身、不编；不给现价。"""
+        evening = datetime(2026, 12, 1, 18, 0, tzinfo=ET)
+        head = "LAST TRADE: $161.36 (AS OF DEC 1, 2026)"
+        r = N.quote_held("XOM", [XOM_PUT], now_et=evening, http_get=_Get(_payload([_row(140.0)], as_of=head)))
+        assert r["available"] and r["vintage_date"] == "2026-12-01" and r["payload_last_trade_time"] == "2026-12-01"
+        assert r["underlying_price"] is None and r["reason"] == "price_unavailable" and r["quotes"][XOM_PUT]["ask"] == 0.61
+        old = "LAST TRADE: $161.36 (AS OF NOV 24, 2026)"
+        r = N.quote_held("XOM", [XOM_PUT], now_et=evening, http_get=_Get(_payload([_row(140.0)], as_of=old)))
+        assert not r["available"] and r["reason"] == "stale_vintage"
+        assert N.parse_last_trade_date("LAST TRADE: $1.00 (AS OF FOO 1, 2026)") is None
+
+    def test_date_only_header_during_the_session_gives_no_price(self):
+        """盘中若只给日期：报价照给，但现价判不了是不是此刻的 ⇒ 不给（自动买回因此判不了，不会按它平）。"""
+        r = N.quote_held("XOM", [XOM_PUT], now_et=LIVE_NOW,
+                         http_get=_Get(_payload([_row(140.0)], as_of="LAST TRADE: $161.36 (AS OF DEC 1, 2026)")))
+        assert r["available"] and r["session_live"] is True and r["underlying_price"] is None
+
     def test_live_gives_underlying(self):
         r = N.quote_held("XOM", [XOM_PUT], now_et=LIVE_NOW, http_get=_Get(_payload([_row(140.0)])))
         assert r["underlying_price"] == 163.315 and r["reason"] is None
@@ -201,6 +219,24 @@ class TestLabels:
         codes = set(re.findall(r'"(nasdaq_[a-z_]+)', src)) - {"nasdaq_last_trade"}   # 那个是现价来源标签，不是原因码
         assert codes and codes <= set(WH.QUOTE_REASON_ZH), codes - set(WH.QUOTE_REASON_ZH)
         assert {"stale_vintage", "vintage_unverifiable", "price_unavailable"} <= set(WH.QUOTE_REASON_ZH)
+
+    def test_page_stamp_text_handles_date_only_header(self):
+        """v0.45.855：页头只剩日期时不许截出一个空的时刻。node 真跑；node 缺失 ⇒ 红（不 skip）。"""
+        import shutil
+        import subprocess
+        from tests.test_alphabot_wheel import STATIC
+        node = shutil.which("node")
+        assert node, "需要 node 来真跑接货页此刻浮动的文案"
+        page = STATIC / "pages" / "wheel_live.js"
+        assert "export function nasdaqStampText" in page.read_text(encoding="utf-8")
+        (STATIC / "lib.js").read_text(encoding="utf-8")                # 选测登记表看不到 node 里的读
+        script = (f"const {{ nasdaqStampText: f }} = await import({json.dumps(page.as_uri())});\n"
+                  "console.log(JSON.stringify([f('2026-12-03T15:18:00'), f('2026-12-03'), f(null)]));\n")
+        r = subprocess.run([node, "--input-type=module", "-e", script], capture_output=True, text=True, timeout=60)
+        assert r.returncode == 0, r.stderr[:600]
+        timed, dated, none = json.loads(r.stdout.strip().splitlines()[-1])
+        assert timed == "，页头时刻 15:18（合约报价不带时刻）"
+        assert dated == "，页头只有日期 2026-12-03（没有时刻；合约报价不带时刻）" and none == ""
 
     def test_page_names_the_source(self):
         from tests.test_alphabot_wheel import STATIC

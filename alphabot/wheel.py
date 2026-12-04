@@ -140,9 +140,10 @@ def _benchmarks(events: List[dict], equity: List[dict]) -> List[dict]:
     return sorted(out, key=lambda r: r["expiry"] or "", reverse=True)
 
 
-#: 盘中开仓那一轮的结局 → 人话（v0.45.810；`sell_put_wheel.OPEN_OUTCOMES`）
+#: 盘中开仓那一轮的结局 → 人话（v0.45.810；`sell_put_wheel.OPEN_OUTCOMES`）。v0.45.853 起 error 也是「先占后跑」的占位：
+#: 开始跑时先记它，跑成了才盖成 ran ⇒ 正在跑的那几十秒、以及进程半路没了，都显示它（详情写开始时刻）
 OPEN_OUTCOME_ZH = {"ran": "跑了（按那一刻报价的 bid 开仓）", "outside_window": "触发时已不在美东 15:15~15:59 窗口内，没开仓（机器睡眠后补触发？）",
-                   "error": "跑的时候抛了，没开仓"}
+                   "error": "没跑成：抛了，或开始跑了还没跑完（正在跑 / 半路退出，看详情）；当天不再自动重跑"}
 
 
 def build_overview(state: dict, *, rules: Optional[dict] = None) -> dict:
@@ -181,6 +182,9 @@ def build_overview(state: dict, *, rules: Optional[dict] = None) -> dict:
         "skipped": skipped, "close_unjudged": unjudged,
         "deferred": [{**x, "reason_zh": DEFER_ZH.get(x.get("reason"), x.get("reason"))} for x in run.get("deferred") or []],
         "chain_errors": chain_errors,
+        # v0.45.854：收盘盯市那一轮 CBOE 链陈旧时问备用源（纳斯达克）的结果，原样给页面；只有 mark 那一轮会有
+        "mark_fallback": {tk: {**fb, "date": run.get("date"), "reason_text": W.FALLBACK_FAIL_TEXT.get(fb.get("reason"))}
+                          for tk, fb in (run.get("mark_fallback") or {}).items() if isinstance(fb, dict)},
         "open_run": ({k: opened.get(k) for k in ("date", "outcome", "detail", "quote_times")}
                      | {"outcome_zh": OPEN_OUTCOME_ZH.get(opened.get("outcome"), opened.get("outcome"))}) if opened else None,
         "equity": [{k: r.get(k) for k in ("date", "nav", "cash", "n_lots")} for r in equity[-EQUITY_SHOWN:]],

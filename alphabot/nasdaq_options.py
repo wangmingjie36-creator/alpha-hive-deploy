@@ -1,4 +1,4 @@
-"""纳斯达克网站期权链 → `cboe_options.quote_held` 同形的报价（v0.45.841）。**只给接货页「此刻浮动」当兜底**。
+"""纳斯达克网站期权链 → `cboe_options.quote_held` 同形的报价（v0.45.841）。给接货页「此刻浮动」当兜底；v0.45.854 起也给接货账本**收盘盯市**、v0.45.855 起给**盘中自动买回**当备用源。
 
 为什么有它
 ----------
@@ -7,8 +7,13 @@
 同一时刻 `api.nasdaq.com/api/quote/{T}/option-chain` 给得出这张合约的 bid / ask。用户定：「改，只限此刻浮动」。
 
 ⚠️ 适用范围（用户定的，别扩）
-  · **只**用于 `AlphaBotService._wheel_quote`（接货页「此刻浮动」，只显示、不写账本）；CBOE 取得到就不碰它。
-  · 接货账本、卖权账本、溢价页、日报**仍只认 CBOE**（预注册的数据源，换源 = 版本变 = 样本截断）。
+  · `AlphaBotService._wheel_quote`（接货页「此刻浮动」，只显示、不写账本）；CBOE 取得到就不碰它。
+  · v0.45.854（用户 2026-12-03 定「把纳斯达克也接到账本盯市上」）：`sell_put_wheel._default_fallback_quote`——接货账本收盘盯市，
+    CBOE 整条链陈旧 / 没返回 / 判不了日期时给**持仓那几张合约**盯市，腿上记 `mark_source`。**只盯市**：
+    v0.45.855（用户同日定「把自动买回也接上纳斯达克」）：`sell_put_wheel._fallback_buyback`——盘中那一轮判 put 自动买回，
+    同一判据：`session_live` 且日期是今天、要有标的现价（只在那一场进行中给），否则不平。
+    接货账本的**开仓、到期结算仍只认 CBOE**（预注册 §2.2 / §2.3 / §6）。要再扩先问用户。
+  · 卖权账本、溢价页、日报**仍只认 CBOE**（预注册的数据源，换源 = 版本变 = 样本截断）。
 
 这个接口的已知短处（照实说，不当成和 CBOE 同等可靠）
   · 网站自己用的**非公开**接口：要浏览器 User-Agent，格式随时可能变 ⇒ 解析不出就如实返回原因，不猜。
@@ -25,7 +30,7 @@ from __future__ import annotations
 
 import json
 import re
-from datetime import datetime
+from datetime import date, datetime
 from typing import Callable, Dict, List, Optional
 from zoneinfo import ZoneInfo
 
@@ -41,6 +46,9 @@ UA = ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML
 
 _AS_OF = re.compile(r"\$\s*([0-9][0-9,]*\.?[0-9]*)\s*\(AS OF\s+([A-Z]{3})\s+(\d{1,2}),\s*(\d{4})\s+(\d{1,2}):(\d{2})\s*(AM|PM)\s*ET\)",
                     re.IGNORECASE)
+#: v0.45.855：收盘后过一阵页头只剩日期「LAST TRADE: $161.36 (AS OF DEC 3, 2026)」（2026-12-03 实测：16:12 ET 还带
+#: 「3:18 PM ET」，16:49 ET 已只剩日期）。日期照样能核对是不是这一场；时刻没有就记空、不编一个。
+_AS_OF_DATE = re.compile(r"\$\s*([0-9][0-9,]*\.?[0-9]*)\s*\(AS OF\s+([A-Z]{3})\s+(\d{1,2}),\s*(\d{4})\s*\)", re.IGNORECASE)
 _MONTHS = {m: i for i, m in enumerate(("JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"), 1)}
 _DRILL = re.compile(r"([a-z0-9.]+)-*(\d{6})([cp])(\d{8})$", re.IGNORECASE)
 
@@ -71,6 +79,21 @@ def parse_last_trade(text: Optional[str]) -> Optional[tuple]:
     except ValueError:
         return None
     return _num(px), ts
+
+
+def parse_last_trade_date(text: Optional[str]) -> Optional[tuple]:
+    """「LAST TRADE: $161.36 (AS OF DEC 3, 2026)」（只有日期，收盘后一阵起的格式）→ (价, date)；解析不了 None。"""
+    m = _AS_OF_DATE.search(text or "")
+    if not m:
+        return None
+    px, mon, day, year = m.groups()
+    month = _MONTHS.get(mon.upper())
+    if month is None:
+        return None
+    try:
+        return _num(px), date(int(year), month, int(day))
+    except ValueError:
+        return None
 
 
 def drill_symbol(url: Optional[str]) -> Optional[tuple]:
@@ -140,22 +163,27 @@ def quote_held(ticker: str, symbols: List[str], *, now_et: Optional[datetime] = 
     expected = CB.session_date_at(now)
     get = http_get or _http_get
     quotes: Dict[str, Optional[dict]] = dict(base["quotes"])
-    as_of_ts, px = None, None
+    vintage, stamp, px, timed = None, None, None, True
     for expiry in sorted({p[0] for p in parsed.values()}):
         data, why, _ac = _fetch_json(ticker, expiry, get)
         if data is None:
             return {**base, "reason": why}
         lt = parse_last_trade(data.get("lastTrade"))
-        if lt is None:
-            return {**base, "reason": "nasdaq_as_of_unparsable"}
-        px, as_of_ts = lt
-        vintage = as_of_ts.date().isoformat()
+        if lt is not None:
+            px, ts = lt
+            vintage, stamp = ts.date().isoformat(), ts.replace(tzinfo=None).isoformat()
+        else:
+            ld = parse_last_trade_date(data.get("lastTrade"))
+            if ld is None:
+                return {**base, "reason": "nasdaq_as_of_unparsable"}
+            px, d = ld
+            vintage, stamp, timed = d.isoformat(), d.isoformat(), False     # 只有日期：时刻记空，不编
         if expected is None:
             # 交易日历不可用：判不了这份是不是此刻那一场 ⇒ 不用（兜底源不跟 CBOE 一样 fail-open：它本来就是第二选择）
             return {**base, "reason": "vintage_unverifiable", "vintage_date": vintage}
         if vintage != expected:
             return {**base, "reason": "stale_vintage", "vintage_date": vintage, "expected_date": expected,
-                    "payload_last_trade_time": as_of_ts.replace(tzinfo=None).isoformat()}
+                    "payload_last_trade_time": stamp}
         rows = ((data.get("table") or {}).get("rows")) or []
         for row in rows:
             if not isinstance(row, dict):
@@ -171,11 +199,10 @@ def quote_held(ticker: str, symbols: List[str], *, now_et: Optional[datetime] = 
                 quotes[s] = {"bid": _num(row.get(side + "Bid")), "ask": _num(row.get(side + "Ask")),
                              "last": _num(row.get(side + "Last")), "oi": _num(row.get(side + "Openinterest")),
                              "volume": _num(row.get(side + "Volume"))}
-    vintage = as_of_ts.date().isoformat()
     live = CB._raw_session_live(vintage, now)
     out = {**base, "available": True, "session_live": live, "vintage_date": vintage,
-           "payload_last_trade_time": as_of_ts.replace(tzinfo=None).isoformat(), "quotes": quotes}
-    if live and px is not None and px > 0:
+           "payload_last_trade_time": stamp, "quotes": quotes}
+    if live and timed and px is not None and px > 0:      # 只有日期的页头判不了那个价是不是此刻的 ⇒ 不给现价
         out.update({"underlying_price": px, "underlying_price_source": "nasdaq_last_trade"})
     else:
         out["reason"] = "price_unavailable"
