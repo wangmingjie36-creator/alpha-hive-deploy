@@ -75,6 +75,7 @@ SOURCES: Dict[str, str] = {
     "alphabot_beta_long": "alphabot.beta_long._fetch_closes：对冲页「β 窗口对照」的 250 日 β 日线（只展示，按日期对齐）",
     "alphabot_price_minute": "alphabot.price_intraday._fetch：标的「价格」页的盘中 1 分钟 K 线（只展示，一次一个美东日）",
     "alphabot_futures_minute": "alphabot.futures._fetch_history：「期指」页的期货合约 / 现货指数 1 分钟线（只展示，含夜盘，按带时区的时刻用）",
+    "alphabot_darkpool_volume": "alphabot.darkpool._fetch_history：「暗池」页的个股日线成交量（只展示，当 FINRA 场外量占比的分母；按日期与 FINRA 内连接）",
     "alphabot_volume_profile": "alphabot.volume_profile._fetch：标的「价格」页的价格档成交分布（1 分钟线，按 ≤6 个日历日一段取最近 29 天内的交易日，只展示）",
     "alphabot_price_ohlc": "alphabot.price_ohlc._fetch：标的「价格」页 K 线的开 / 高 / 低（只展示，按日期拼到 Twelve Data 日线上）",
     "alphabot_sector_etf": "alphabot.sector_map._fetch_closes：「板块」页顶部那排的 5 日 / 1 月涨跌——SPY + 11 只板块基金的复权日线（只展示，按日期用）",
