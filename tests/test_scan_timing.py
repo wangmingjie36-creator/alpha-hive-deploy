@@ -91,7 +91,8 @@ class TestCounters:
                      "price_nonfinite": None,      # v0.45.653 行情三字段非有限改缺失
                      "macro_context": None,        # v0.45.674 一轮扫描调 get_macro_context 的次数
                      "shared_quotes": None,        # v0.45.775 全局标的一轮只取一次的共享表统计
-                     "pc_near_nasdaq": None}       # v0.45.823 不过滤 P/C 的 Nasdaq 补算
+                     "pc_near_nasdaq": None,       # v0.45.823 不过滤 P/C 的 Nasdaq 补算
+                     "sell_strike": None}          # 2026-12-07 日报钩子推进来的卖权账本记录数（没推 ⇒ None）
         line = st.summary_line({"phases": {}, "counters": c})
         assert "—" in line and "0次" not in line
 
@@ -105,7 +106,8 @@ class TestCounters:
         assert set(c["twelve_data"]) >= {"hits", "misses", "fetches"}
         assert set(c["cboe"]) == {"hits", "fetches", "stale", "failed", "evicted",
                                   "compressed", "bad_encoding",   # v0.45.690
-                                  "price_stale_intraday", "price_unverifiable"}
+                                  "price_stale_intraday", "price_unverifiable",
+                                  "stale_tickers"}                # 2026-12-07
         # v0.45.190：链构造观测是独立一项，不掺进 payload 计数（两者语义不同：
         # 前者数「构出来的链挡掉了多少近月」，后者数「发了几次 HTTP」）。
         assert set(c["cboe_chain"]) == {"chains", "min_cal_dte_max", "near_excluded",
@@ -165,7 +167,8 @@ class TestCboePayloadStats:
         assert cb._fetch_cboe_payload("ZZZ", 5) is not None   # TTL 内 → 命中
         assert cb.payload_stats() == {"hits": 1, "fetches": 1, "stale": 0, "failed": 0, "evicted": 0,
                                       "compressed": 0, "bad_encoding": 0,
-                                      "price_stale_intraday": 0, "price_unverifiable": 0}
+                                      "price_stale_intraday": 0, "price_unverifiable": 0,
+                                      "stale_tickers": {}}
 
     def test_empty_chain_counts_failed(self, cb, monkeypatch):
         monkeypatch.setattr(cb.urllib.request, "urlopen",
@@ -209,7 +212,7 @@ class TestWrite:
                                       "portfolio_greeks", "paper_portfolio", "ledger_io", "history_fill",
                                       "strangle_shadow", "stock_fetch_legacy", "event_rows",
                                       "yf_daily", "price_nonfinite", "macro_context", "sell_put", "shared_quotes", "pc_near_nasdaq",
-                                      "options_paper"}
+                                      "options_paper", "sell_strike"}
         assert d["extra"] == {"note": "x"}
         assert not (tmp_path / "t.json.tmp").exists(), "临时文件必须被 os.replace 掉"
 

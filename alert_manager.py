@@ -7,9 +7,9 @@
 import json
 import math
 import os
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
-from typing import List, Dict
+from typing import List, Dict, Optional
 from enum import Enum
 
 from hive_logger import PATHS, get_logger
@@ -43,6 +43,14 @@ NEWS_MIN_KNOWN = 10
 #: 09-23（CBOE 陈旧级联）外推 ≈4900/5400 = 91% 响。⚠️ 75% 是主观取值、未经前向检验。
 #: 守卫 `tests/test_alert_step2_budget.py`：真实日回放 + 正常日离告警线 ≥1.25 倍 + 告警线低于超时本身（两头都钉）。
 STEP2_BUDGET_USED_P1 = 0.75
+
+#: 2026-12-07：扫描结束时某只票的 CBOE 文件仍落后应有交易日**这么多个交易日**及以上 ⇒ P1「CBOE 停更」（逐票列出）。
+#: 2 = 落后 1 个交易日的（早上读到昨天的文件、CDN 晚刷新几十分钟，08-26 TMUS 型）不报；停一整天以上才报。
+#: 起因 2026-11-23 起约 16 只票的 CBOE 文件停更一两周：此前只有 day_health 在覆盖率跌破 70% 时才红，停 5 只、10 只都没人知道。
+CBOE_STALL_SESSIONS_P1 = 2
+#: 2026-12-07：卖权行权价账本某一档本轮不可得行数占比超过它 ⇒ P2。平日 30 只里 1 只不可得（BRK-B 类，3%）是常态；
+#: 11-24 起每天 16~20/30（53~67%）。0.30 = 30 只里 ≥ 10 只。
+SELL_STRIKE_UNAVAILABLE_P2 = 0.30
 
 #: v0.45.578：partial 兜底告警列「非正常结局的步骤」时视为正常的取值（只影响展示，不影响是否报警）。
 _STEP_OK_STATUSES = frozenset({"success", "complete", "skipped", "skipped_builtin", "skipped_manual"})
@@ -336,6 +344,8 @@ class AlertAnalyzer:
         self._check_price_nonfinite(status)     # v0.45.653：P2 行情三字段算出非有限数、已改缺失（真 K 线缺收盘 / 缺量）
         self._check_macro_snapshot_calls(status)  # v0.45.674：P2 一轮扫描的宏观快照没有恰好取一次（读者绕过快照自己取）
         self._check_cboe_content_encoding(status)  # v0.45.690：P2 CBOE 响应的 Content-Encoding 不认识（那几只期权链没取到）
+        self._check_cboe_stall(status)           # 2026-12-07：P1 CBOE 逐票停更 ≥ 2 个交易日
+        self._check_sell_strike_coverage(status)  # 2026-12-07：P2 卖权行权价账本不可得占比超线
 
         # 8. 检测 P1: 新闻通道降级（v0.45.444）
         self._check_news_sources(status)
@@ -1750,6 +1760,106 @@ class AlertAnalyzer:
                  "影响": "评分用的行情不受影响；之后单独取日线的用途（报告阶段等）那一项缺失或走了回落"},
                 ["price_nonfinite", "data_quality"]
             ))
+
+    @staticmethod
+    def _sessions_behind(last_trade: str, expected: str) -> Optional[int]:
+        """`last_trade` 之后、到 `expected`（含）为止有几个交易日；日历不可用 / 日期坏了 ⇒ None。"""
+        try:
+            from is_trading_day import is_trading_day
+            d0, d1 = date.fromisoformat(str(last_trade)), date.fromisoformat(str(expected))
+        except Exception:  # noqa: BLE001 —— 调用方把 None 记进 checks_skipped
+            return None
+        if d1 <= d0:
+            return 0
+        if (d1 - d0).days > 400:             # 坏日期，不逐日数一年多
+            return None
+        n, d = 0, d0
+        try:
+            while d < d1:
+                d += timedelta(days=1)
+                if is_trading_day(d)[0]:
+                    n += 1
+        except Exception:  # noqa: BLE001
+            return None
+        return n
+
+    def _check_cboe_stall(self, status: Dict) -> None:
+        """CBOE 逐票停更（2026-12-07；`cboe_options.payload_stats()["stale_tickers"]` 经 scan_timing 的 `counters.cboe` 进来）。
+
+        CBOE 的 CDN 对个别票停止重新生成文件：HTTP 200、字段齐全，内容停在某一天。2026-11-23 起约 16 只停更一两周，
+        扫描把它们降级到 yfinance（12-04 yfinance 又 429，降级链一起断），卖权账本对这些票记 stale_vintage。
+        此前能看到的只有次数 `stale` 和覆盖率跌破 70% 才红的 day_health——是哪几只、停在哪天、停了多久都要翻日志。
+        落后 ≥ `CBOE_STALL_SESSIONS_P1` 个交易日的票 ⇒ 一条 P1，逐票列「停在哪天、落后几个交易日」。计数缺失 ⇒ checks_skipped。"""
+        st = status.get("scan_timing")
+        if not isinstance(st, dict):
+            return
+        cb = (st.get("counters") or {}).get("cboe")
+        stale = cb.get("stale_tickers") if isinstance(cb, dict) else None
+        if not isinstance(stale, dict):
+            self.checks_skipped.append("CBOE 停更检查（scan_timing 无 counters.cboe.stale_tickers）")
+            return
+        stalled, unjudged = [], []
+        for t, v in stale.items():
+            v = v if isinstance(v, dict) else {}
+            n = self._sessions_behind(v.get("last_trade"), v.get("expected"))
+            if n is None:
+                unjudged.append(str(t))
+            elif n >= CBOE_STALL_SESSIONS_P1:
+                stalled.append((n, str(t), v.get("last_trade")))
+        if unjudged:
+            self.checks_skipped.append(f"CBOE 停更检查：{len(unjudged)} 只判不了落后几个交易日（{','.join(unjudged[:10])}）")
+        if not stalled:
+            return
+        stalled.sort(key=lambda x: (-x[0], x[1]))
+        tickers = status.get("tickers")
+        n_all = len(tickers) if isinstance(tickers, list) else "?"
+        self.alerts.append(Alert(
+            AlertLevel.HIGH,
+            f"⚠️ 【P1 高】CBOE 停更：{len(stalled)} 只票的期权文件落后 ≥ {CBOE_STALL_SESSIONS_P1} 个交易日（共 {n_all} 只）",
+            {"停更明细": "；".join(f"{t} 停在 {lt}（落后 {n} 个交易日）" for n, t, lt in stalled[:30]),
+             "影响": "这些票的期权字段（IV / 偏度 / P/C / GEX）本轮走 yfinance 降级，yfinance 也取不到就是缺失；"
+                     "卖权行权价账本对它们记 stale_vintage（预注册只认 CBOE，不兜底），云端快照也取不到",
+             "建议": "CBOE 源站的问题，本地修不了；看 counters.yfinance.rate_limited 判断降级链是否也断了。"
+                     "纳斯达克兜底在评分冻结队列里（experiments/scoring_freeze_queue.md），解冻后再定"},
+            ["cboe", "data_quality"]
+        ))
+
+    def _check_sell_strike_coverage(self, status: Dict) -> None:
+        """卖权行权价账本本轮不可得占比（2026-12-07；`sell_strike_ledger.stats()` 由日报钩子经 `scan_timing.note_counter` 推进 `counters.sell_strike`）。
+
+        日报钩子只在某一档 0 行时打 warning；11-24 起每天只记 10~14/30，一半样本悄悄没了，什么都没响。
+        任一档不可得占比 > `SELL_STRIKE_UNAVAILABLE_P2` ⇒ 一条 P2（逐档写记了几行、原因分布、哪些票）。
+        没跑（本进程 None）⇒ checks_skipped；整档 0 行另有日志 warning，这里同样会报（占比 100%）。"""
+        st = status.get("scan_timing")
+        if not isinstance(st, dict):
+            return
+        ss = (st.get("counters") or {}).get("sell_strike")
+        pt = ss.get("per_tenor") if isinstance(ss, dict) else None
+        if not isinstance(pt, dict) or not pt:
+            self.checks_skipped.append("卖权行权价账本覆盖检查（scan_timing 无 counters.sell_strike）")
+            return
+        bad = []
+        for tn, v in pt.items():
+            if not isinstance(v, dict):
+                continue
+            rec, un = int(v.get("recorded") or 0), int(v.get("unavailable_n") or 0)
+            tot = rec + un
+            if tot and un / tot > SELL_STRIKE_UNAVAILABLE_P2:
+                bad.append((tn, rec, un, tot, v))
+        if not bad:
+            return
+        zh = {"monthly": "月度", "weekly": "周度"}
+        first = bad[0][4]
+        self.alerts.append(Alert(
+            AlertLevel.MEDIUM,
+            "📊 【P2 中】卖权行权价账本本轮大量不可得：" + "；".join(
+                f"{zh.get(tn, tn)} {un}/{tot} 只没记上（{un / tot:.0%}）" for tn, rec, un, tot, _ in bad),
+            {"原因分布": json.dumps({zh.get(tn, tn): v.get("unavailable_reasons") for tn, *_, v in bad}, ensure_ascii=False)[:400],
+             "没记上的票": "，".join(f"{t}:{r}" for t, r in list((first.get("unavailable_tickers") or {}).items())[:30]),
+             "影响": "这些票这天不进账本，检验样本变少（不会写错行）；stale_vintage 多半就是 CBOE 停更（看同日的「CBOE 停更」P1）",
+             "建议": "账本按预注册只认 CBOE，不兜底；原因若是 payload_unavailable / fetch_skipped_* 先查网络与取数熔断"},
+            ["sell_strike", "data_quality"]
+        ))
 
     def _check_cboe_content_encoding(self, status: Dict) -> None:
         """CBOE 响应的 Content-Encoding 不认识（v0.45.690；`cboe_options.payload_stats()["bad_encoding"]` 经 scan_timing 的 `counters.cboe` 进来）。

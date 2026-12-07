@@ -112,6 +112,11 @@ _CACHE_MAX_AGE = 4 * 3600.0
 #                 v0.45.692 起也数 fetch_cboe_bytes（VIX / 指数 CSV / close_correction），那些不计 failed
 _payload_stats = {"hits": 0, "fetches": 0, "stale": 0, "failed": 0, "evicted": 0,
                   "compressed": 0, "bad_encoding": 0}
+# 逐票停更记录（2026-12-07）：此刻**仍**陈旧的标的 → {"last_trade": 文件停在的日期, "expected": 应有日期}。
+# 同一进程里后来又拿到新鲜文件 ⇒ 删掉（早上短暂陈旧、之后自愈的不算停更）。
+# 起因 2026-11-23 起约 16 只票的 CBOE 文件停更一两周：`stale` 只是次数，看不出是哪几只、停了多久，
+# day_health 只在覆盖率跌破 70% 时才红——停更 5 只、10 只都没人知道。alert_manager `_check_cboe_stall` 读它。
+_stale_tickers: Dict[str, dict] = {}
 
 
 def payload_stats() -> dict:
@@ -123,6 +128,7 @@ def payload_stats() -> dict:
         out = dict(_payload_stats)
         out["price_stale_intraday"] = len(_price_vintage_seen["stale_intraday"])
         out["price_unverifiable"] = len(_price_vintage_seen["unverifiable"])
+        out["stale_tickers"] = {t: dict(v) for t, v in sorted(_stale_tickers.items())}
         return out
 
 
@@ -132,6 +138,7 @@ def reset_payload_stats() -> None:
             _payload_stats[k] = 0
         for s in _price_vintage_seen.values():
             s.clear()
+        _stale_tickers.clear()
 
 
 # 链构造观测（v0.45.190）：供 scan_timing 落进 status.json。
@@ -388,9 +395,14 @@ def _payload_stale_vintage(ticker: str, data: dict) -> Optional[tuple]:
     if got is None:
         return None
     _vintage_stats["checked"] += 1
+    key = ticker.upper()
     if got >= expected:
+        with _cache_lock:
+            _stale_tickers.pop(key, None)
         return None
     _vintage_stats["stale"] += 1
+    with _cache_lock:
+        _stale_tickers[key] = {"last_trade": got, "expected": expected}
     _log.warning("CBOE %s 数据陈旧：last_trade=%s，应为 %s —— 弃用本源，交由降级链",
                  ticker, got, expected)
     c, st = _vintage_stats["checked"], _vintage_stats["stale"]

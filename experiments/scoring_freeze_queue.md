@@ -64,3 +64,11 @@
 - IC 重跑时怎么做：主结果照常用当前世代全部样本；**另跑一份敏感性分析**——按同一 (日期, 标的) 的 `options.iv_rank_is_real` 切开（0 / 1 / 缺），看 `final_score` IC 在两种口径下是否同号、量级是否相近。结论不一致时如实报告两种口径，不挑一个。
 - 已做的部分：`options.iv_rank` / `options.iv_percentile` 自身的探索性 IC 已由 `signal_archive.REAL_OBSERVATION_GATES` 逐行只用真实 IV 口径（v0.45.821）。
 - 各口径在 iv_signal 档位上实际差多少：**待验证**（真实口径生效那天 hv_proxy 值没算，不能逐行对照；要量化须用同一天的 HV 历史重算 hv_proxy，只读、不写回）。
+
+### CBOE 停更且 yfinance 也取不到时，日报期权字段改用纳斯达克全链兜底（登记日 2026-12-07，登记者分支 claude/project-thread-00r0ra；用户当日定「只做告警，兜底进冻结队列」）
+- 现状：2026-11-23 起约 16 只票的 CBOE 文件停更一两周（多停在 11-20 / 11-23 / 11-24），走 `stale_vintage` ⇒ 整条 CBOE 链被弃、降级到 Yahoo。12-04 yfinance 20 次请求 19 次 429，降级链也断，`iv_current` / `iv_skew_ratio` / `put_call_ratio` 只有 14/30（day_health 判 CBOE 与 yfinance 同时 `source_outage`）。同日已加「CBOE 停更」P1 与卖权账本不可得占比 P2（只观测，不改分数）。
+- 改什么、动哪些文件：CBOE `stale_vintage` 且 Yahoo 链也取不到（429 / 空链）的票，期权链改取 `api.nasdaq.com/api/quote/{T}/option-chain` 全链（`pc_near_nasdaq.fetch_one` 已能取一只票全部到期日、带每轮 canary 与 `AS OF` 交易日核对），喂给现有 P/C、IV、偏度计算。预计动 `cboe_options.py` / `options_analyzer.py` / `data_pipeline.py`，可能复用 `pc_near_nasdaq.py` 的取数与护栏。**只限日报主流程**：卖权行权价账本、溢价页仍只认 CBOE（预注册数据源）；接货账本的纳斯达克范围不变（只盯市 / 盘中买回）。
+- 为什么不能证明作废 0 条：这些票此刻的期权字段是缺失，兜底后变成有值 ⇒ OracleBee `options_score`、BearBee `options_bear` ⇒ `final_score` 都会变；缺失并不是「当前数据是错的」，所以不满足真 bug 例外。
+- 预期影响：与上面「改用 Yahoo」那条同一批信号（`agent.OracleBeeEcho.*` + `bear.options_bear`）需新开一代，分信号世代起点后移到合入首跑日；两条最好一起合入、只开一个世代。
+- 解冻时要核实的事：① 纳斯达克 IV 字段的口径（是否与 CBOE 同为年化隐含波动率、bid/ask 中间价还是成交价）**待验证**——目前只对过 OI（11-28：6 只新鲜票逐合约 5 只完全相同）；② 一只票一个请求，30 只的耗时与是否被封（403 / 429 ⇒ 整步停，同 `pc_near_nasdaq`）；③ 届时 CBOE 停更是否仍在（看「CBOE 停更」P1 是否还天天响）。
+- 分支 / 草稿位置：未写代码。
