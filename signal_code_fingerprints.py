@@ -407,6 +407,11 @@ ACKS: List[Tuple[str, str, str, str]] = [
      "旧域名跟跳转与新域名直取的 data 段 SHA-256 相同（12766 个合约）；重试、陈旧判定、进程缓存、_cboe_symbol、URL 不变。"
      "403 起于 11-19 扫描（15:23 完成；scan_timing 记 CBOE fetches=39、failed=0，另 9 次 BILI 陈旧拒收与本次无关）之后，无扫描日受影响。"
      "**用户 2026-11-20 在对话里选 no_value_change**；不登记边界"),
+    ("price.fields",    "756a479af018e8db", "no_value_change",
+     "2026-12-07（CBOE 停更告警，分支 claude/project-thread-00r0ra）：cboe_options._payload_stale_vintage 在原有判定之后多记一笔"
+     "逐票登记 _stale_tickers（陈旧 ⇒ 记停在哪天 / 应为哪天，新鲜 ⇒ 删），payload_stats() 多出 stale_tickers、reset_payload_stats() "
+     "顺带清它，供 alert_manager._check_cboe_stall 出 P1。只加簿记：返回值、陈旧判据、_vintage_stats、进程缓存、重试与降级出口一字未改；"
+     "tests/test_cboe_*.py 与 test_scan_timing.py 全部照旧通过。**待用户在 PR 评审时确认按 no_value_change**；不登记边界"),
 ]
 
 NON_BOUNDARY_KINDS = frozenset({"baseline", "measurement_fix", "no_value_change", "coverage"})
