@@ -637,7 +637,7 @@ out.fired = fire(); out.runs = runs;
 class TestDocsAndScope:
     def test_only_the_alpha_bot_layer_uses_the_new_gate_helpers(self):
         """`is_rate_limited` / `retry_after_sec` 是给 Alpha Bot 的失败后处理用的；生产扫描路径不依赖它们（没动它的行为）。
-        v0.45.709 加 `alpha_hive_mcp.py`：对话用的独立 MCP 进程（不被任何生产模块 import），限流时报「几秒后再试」，与 Alpha Bot 同类。v0.45.722 加 `alphabot/wheel_prices.py`：接货筛选页的日线取数，限流后带 `retry_after_sec` 返回（与 beta_long 同）。v0.45.762 加 `alphabot/price_ohlc.py`：价格页 K 线的开高低，同样的做法。v0.45.777 加 `alphabot/thesis_auto.py`：深度页证伪条件的季报 / 股息 / 收益率取数，同样的做法。v0.45.783 加 `alphabot/sector_map.py`：板块页的 Yahoo 报价，同样的做法。v0.45.835 加 `alphabot/volume_profile.py`：价格档成交分布的 1 分钟线，同样的做法。v0.45.836 加 `alphabot/alert_watch.py`：到价提醒读板块页报价接口返回的 `retry_after_sec` 定暂停多久（不自己判限流）。v0.45.839 加 `alphabot/relative_strength.py`：相对 SPY 强弱线的复权日线，限流后带 `retry_after_sec` 返回（与 price_ohlc 同）。v0.45.856 加 `alphabot/futures.py`：期指页的报价与分钟线，同样的做法。v0.45.857 加 `alphabot/darkpool.py`：暗池页的 Yahoo 日线成交量（FINRA 那半不经 Yahoo），同样的做法。"""
+        v0.45.709 加 `alpha_hive_mcp.py`：对话用的独立 MCP 进程（不被任何生产模块 import），限流时报「几秒后再试」，与 Alpha Bot 同类。v0.45.722 加 `alphabot/wheel_prices.py`：接货筛选页的日线取数，限流后带 `retry_after_sec` 返回（与 beta_long 同）。v0.45.762 加 `alphabot/price_ohlc.py`：价格页 K 线的开高低，同样的做法。v0.45.777 加 `alphabot/thesis_auto.py`：深度页证伪条件的季报 / 股息 / 收益率取数，同样的做法。v0.45.783 加 `alphabot/sector_map.py`：板块页的 Yahoo 报价，同样的做法。v0.45.835 加 `alphabot/volume_profile.py`：价格档成交分布的 1 分钟线，同样的做法。v0.45.836 加 `alphabot/alert_watch.py`：到价提醒读板块页报价接口返回的 `retry_after_sec` 定暂停多久（不自己判限流）。v0.45.839 加 `alphabot/relative_strength.py`：相对 SPY 强弱线的复权日线，限流后带 `retry_after_sec` 返回（与 price_ohlc 同）。v0.45.856 加 `alphabot/futures.py`：期指页的报价与分钟线，同样的做法。v0.45.857 加 `alphabot/darkpool.py`：暗池页的 Yahoo 日线成交量（FINRA 那半不经 Yahoo），同样的做法。v0.45.859 加 `alphabot/night.py`：夜盘页的 Yahoo 报价与 15 分钟线（合约行情那半不经 Yahoo），同样的做法。"""
         skip = {"tests", "experiments", "_archive"}
         users = set()
         for p in ROOT.rglob("*.py"):
@@ -648,7 +648,7 @@ class TestDocsAndScope:
             if re.search(r"\b(is_rate_limited|retry_after_sec)\b", src) and rel.as_posix() != "yf_gate.py":
                 users.add(rel.as_posix())
         assert users == {"alphabot/yf_chain.py", "alphabot/beta_long.py", "alphabot/service.py", "alphabot/hedge.py",
-                         "alphabot/wheel_prices.py", "alphabot/price_ohlc.py", "alphabot/price_intraday.py", "alphabot/thesis_auto.py", "alphabot/sector_map.py", "alphabot/volume_profile.py", "alphabot/alert_watch.py", "alphabot/relative_strength.py", "alphabot/futures.py", "alphabot/darkpool.py", "alpha_hive_mcp.py"}, users
+                         "alphabot/wheel_prices.py", "alphabot/price_ohlc.py", "alphabot/price_intraday.py", "alphabot/thesis_auto.py", "alphabot/sector_map.py", "alphabot/volume_profile.py", "alphabot/alert_watch.py", "alphabot/relative_strength.py", "alphabot/futures.py", "alphabot/darkpool.py", "alphabot/night.py", "alpha_hive_mcp.py"}, users
 
     def test_the_gate_still_has_one_cooldown_and_no_retry_loop(self):
         """闸门的原则是「429 = 现在就停，不是再试试」：代码里（不看 docstring 的字眼）没有 sleep 调用、没有 while 循环。"""

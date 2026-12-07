@@ -213,6 +213,10 @@ def create_app(service: Optional[AlphaBotService] = None, *, poller: Optional[In
         return svc.darkpool(request.path_params["symbol"], refresh=_q(request, "refresh") == "1")
 
     @api
+    def night(request):
+        return svc.night(symbol=_q(request, "symbol") or None, refresh=_q(request, "refresh") == "1")
+
+    @api
     def method(request):
         return svc.meta_texts()
 
@@ -438,6 +442,7 @@ def create_app(service: Optional[AlphaBotService] = None, *, poller: Optional[In
         Route("/api/sector-map", sector_map),
         Route("/api/futures", futures),
         Route("/api/darkpool/{symbol}", darkpool),
+        Route("/api/night", night),
         Route("/api/money-flow/{ticker}", money_flow),
         Route("/api/method", method),
         Route("/api/intraday/{ticker}", intraday),
