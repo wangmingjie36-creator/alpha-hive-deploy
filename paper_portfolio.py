@@ -1787,6 +1787,55 @@ def run_for_date(as_of: str, verbose: bool = False,
     return res
 
 
+# v0.45.858：整天跳过后的补跑（编排器 Step 6a 在**新进程**里调；新进程才带得上重探后的代理环境）。
+# 退出码（CLI `run --retry-skipped`）：0 = 无事可做 / 已补上；10 = 还没写进去（check-only 的「需要补」，或补跑时仍整天跳过）；
+# 11 = 拒绝（账本已跑过更晚的日期）；12 = 那天没有扫描快照（没扫描就不该有净值行）；
+# 13 = （仅 --require-scan-skip）扫描自己没报「整天跳过」——Step 2 可能没跑到纸面组合，快照可能只落一半，不补。
+RETRY_EXIT_CODES = {"already_done": 0, "recovered": 0, "needs_retry": 10, "still_skipped": 10,
+                    "refused_later_run": 11, "no_scan_data": 12, "scan_not_skipped": 13}
+
+
+def _scan_reported_skip(as_of: str) -> bool:
+    """扫描进程自己落盘的 scan_timing.json 是不是**这一天**、并且 `counters.paper_portfolio.skipped` 有值。
+    编排器补跑只在它为真时动手：「没有净值行 + 有扫描快照」还包括 Step 2 中途死掉 / 超时、根本没跑到纸面组合的日子——
+    那种日子快照可能只落了一半，用它开仓是没人批准过的动作。读不出 / 日期不对 / 没这一项 ⇒ False（不补）。"""
+    try:
+        import scan_timing
+        snap = json.loads(Path(scan_timing.default_path()).read_text(encoding="utf-8"))
+        pp_c = (snap.get("counters") or {}).get("paper_portfolio")
+        return snap.get("date") == as_of and isinstance(pp_c, dict) and bool(pp_c.get("skipped"))
+    except Exception:  # noqa: BLE001 - 判不了就不补，调用方会按 scan_not_skipped 报出来
+        return False
+
+
+def retry_skipped(as_of: str, check_only: bool = False, verbose: bool = False,
+                  require_scan_skip: bool = False) -> Dict:
+    """`as_of` 这天组合若被整天跳过（没有净值行），就按原逻辑再跑一次；其余情形一律不动账本。
+
+    为什么只补「最新一天」：跳过日什么都没写（不开仓、不写净值 / 持仓 / meta），补跑 = 把同一天按原逻辑再跑一遍，入场价仍是
+    `as_of` 当天收盘（不是补跑时刻的价）。但**账本已经跑过更晚的日期**（`meta.last_run_date > as_of`）时补一个更早的日期，
+    持仓 / 现金 / 出场顺序都会错位 ⇒ 拒绝（11），不是静默跳过。
+    判「已补上」只看账本里有没有这一天的净值行，不看调用方的退出码。
+    ⚠️ 检查与 `run_for_date` 不在同一把锁里：编排器一天只有一个写者按序调它，这里不假装能防并发手动跑——
+    同日重跑本身幂等（净值行去重），最坏是白跑一轮。"""
+    if any(e.get("date") == as_of for e in _load_jsonl(EQUITY_FILE)):
+        return {"outcome": "already_done", "as_of": as_of}
+    last = _load_meta().get("last_run_date")
+    if last and str(last) > as_of:
+        return {"outcome": "refused_later_run", "as_of": as_of, "last_run_date": str(last)}
+    if not _load_snapshots_for_date(as_of):
+        return {"outcome": "no_scan_data", "as_of": as_of}
+    if require_scan_skip and not _scan_reported_skip(as_of):
+        return {"outcome": "scan_not_skipped", "as_of": as_of}
+    if check_only:
+        return {"outcome": "needs_retry", "as_of": as_of}
+    res = run_for_date(as_of, verbose=verbose)
+    if res.get("skipped"):
+        return {"outcome": "still_skipped", "as_of": as_of, "skipped": res["skipped"],
+                "ohlc_unavailable": list(res.get("ohlc_unavailable") or [])}
+    return {"outcome": "recovered", "as_of": as_of, "nav": res.get("nav")}
+
+
 def _ohlc_run_gaps() -> Tuple[List[str], List[str]]:
     """本轮（`run_for_date` 内）日线取数：（一次都没取到的标的，取到过也失败过的标的），各自排序。"""
     out = _OHLC_RUN_OUTCOMES or {}
@@ -2458,6 +2507,13 @@ def main():
                    help="bootstrap=回放历史 / run=跑单日 / kpi=打印KPI / card=渲染HTML / reset=清空")
     p.add_argument("--date", default=None, help="指定日期 YYYY-MM-DD")
     p.add_argument("--verbose", "-v", action="store_true")
+    p.add_argument("--retry-skipped", action="store_true",
+                   help="（仅 run）只在这天被整天跳过时补跑；有净值行 / 账本已跑过更晚日期 / 无扫描快照都不动账本。"
+                        "退出码见 RETRY_EXIT_CODES")
+    p.add_argument("--check-only", action="store_true", help="（配合 --retry-skipped）只判要不要补，不取数、不写")
+    p.add_argument("--require-scan-skip", action="store_true",
+                   help="（配合 --retry-skipped；编排器用）只在 scan_timing.json 里这天的 paper_portfolio 计数报了整天跳过时才补——"
+                        "Step 2 中途死掉的日子快照可能只落一半，不能拿来开仓；手动补跑不带它")
     args = p.parse_args()
 
     if args.cmd == "reset":
@@ -2479,6 +2535,26 @@ def main():
         print(f"   胜率:   {kpi['win_rate_pct']:.1f}% ({kpi['trades_wins']}/{kpi['trades_total']})")
         print(f"   Sharpe: {kpi['sharpe']:.2f}  MDD: {kpi['max_drawdown_pct']:.1f}%")
         return
+
+    if args.cmd == "run" and args.retry_skipped:
+        import sys
+        as_of = args.date or pdt_today()
+        out = retry_skipped(as_of, check_only=args.check_only, verbose=args.verbose,
+                            require_scan_skip=args.require_scan_skip)
+        print(f"[retry-skipped] {as_of} → {out['outcome']}"
+              + (f"（账本已跑到 {out['last_run_date']}）" if out.get("last_run_date") else "")
+              + (f"（仍取不到：{'、'.join(out.get('ohlc_unavailable') or [])}）" if out["outcome"] == "still_skipped" else "")
+              + (f"  NAV=${out['nav']:,.2f}" if isinstance(out.get("nav"), (int, float)) else ""))
+        if out["outcome"] == "recovered":
+            # 扫描进程写的 scan_timing 里还留着「整天跳过」的计数 ⇒ Step 6 会照它出 P2。补上了就把那一项改成补跑后的结局
+            try:
+                import scan_timing
+                if not scan_timing.patch_counter(as_of, "paper_portfolio",
+                                                 {"as_of": as_of, "ok": True, "error": None, "recovered_after_retry": True}):
+                    print(f"[retry-skipped] ⚠️ scan_timing 里 {as_of} 的计数没改成（文件缺失 / 日期对不上 / 写失败）——Step 6 仍可能报「整天跳过」")
+            except Exception as exc:  # noqa: BLE001 - 补跑本身已成功；只是告警文案可能过期，要说出来
+                print(f"[retry-skipped] ⚠️ 改 scan_timing 计数失败：{type(exc).__name__}: {exc}")
+        sys.exit(RETRY_EXIT_CODES[out["outcome"]])
 
     if args.cmd == "run":
         as_of = args.date or pdt_today()  # v0.28.0: 美股交易日

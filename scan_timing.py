@@ -348,6 +348,28 @@ def default_path() -> Path:
     return Path("logs") / FILENAME
 
 
+def patch_counter(date_str: str, key: str, value: Optional[dict], path: Optional[Path] = None) -> bool:
+    """改已落盘的 scan_timing.json 里**一项** counters（v0.45.858：纸面组合整天跳过后补跑成功，把「跳过」改成补跑后的结局，
+    Step 6 才不会照扫描时的旧计数出 P2）。只改 `date == date_str` 的文件、只动 `counters[key]`，其余原样。
+    返回 True = 已改；False = 文件缺失 / 读不出 / 日期对不上 / 没有 counters / 写失败（调用方要说出来，不许当成改成了）。"""
+    target = Path(path) if path else default_path()
+    try:
+        snap = json.loads(target.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    if not isinstance(snap, dict) or snap.get("date") != date_str or not isinstance(snap.get("counters"), dict):
+        return False
+    snap["counters"][key] = value
+    try:
+        # 可再生观测文件 ⇒ `atomic_json_write`（账本写入守卫要求；与 `write` 同一语义：后写者赢、非有限数改写成 null）
+        from hive_logger import atomic_json_write
+        atomic_json_write(target, snap, indent=2)
+    except (OSError, ValueError, ImportError) as e:
+        _log.warning("scan_timing 改 %s 失败: %s", key, e)
+        return False
+    return True
+
+
 def write(date_str: str, path: Optional[Path] = None, extra: Optional[dict] = None) -> Optional[Path]:
     """原子写。失败只记 warning、返回 None——观测文件写不出来不能拖垮扫描。"""
     target = Path(path) if path else default_path()
