@@ -165,16 +165,67 @@ def _run_main(monkeypatch, tmp_path, payload_fn, tickers="A,B,C,D,E"):
     return rc, mf, tmp_path / "2026-08-26"
 
 
-def test_market_wide_stale_aborts_after_three(monkeypatch, tmp_path):
-    """休市/盘前触发：三连陈旧就停手，不白烧 30 次请求，且一个标的都不落盘。"""
-    rc, mf, day = _run_main(
-        monkeypatch, tmp_path,
-        lambda t, to, **k: _payload(last_trade="2026-08-25T16:00:02"))
+def test_market_wide_stale_judged_after_full_pass(monkeypatch, tmp_path):
+    """休市/盘前触发：补抓后仍全员陈旧 ⇒ 市场级，一个标的都不落盘、退出码 2。"""
+    calls = {}
+
+    def payload(t, to, **k):
+        calls[t] = calls.get(t, 0) + 1
+        return _payload(last_trade="2026-08-25T16:00:02")
+
+    rc, mf, day = _run_main(monkeypatch, tmp_path, payload)
     assert mf["abort_reason"] == "stale_vintage"
     assert mf["tickers_ok"] == 0
-    assert len(mf["vintage_stale"]) == 3, "应在第 3 个就中止，而不是跑满 5 个"
+    assert mf["vintage_stale"] == ["A", "B", "C", "D", "E"], "应跑满全部标的再下结论"
+    assert all(n == 2 for n in calls.values()), f"每只应抓两次（首轮 + 补抓）：{calls}"
     assert not list(day.glob("[A-E].json")), "陈旧批次不得留下任何标的文件"
     assert rc == 2, "tickers_ok=0 → routine 据此拒绝 commit"
+
+
+def test_regression_stale_cluster_does_not_abort_the_day(monkeypatch, tmp_path):
+    """2026-11-24 起的真实排列：个别符号 CDN 卡死且按字母序挨在一起。
+
+    旧逻辑（连续 3 个陈旧就中止）在 AMC/AMZN 成功后撞上 BILI、BRK-B、COST
+    三连，判成休市、后面一只都不抓 ⇒ 每天只落 2/30，连续两周。
+    只要有一只新鲜就证明当天开市，卡死的那几只应被跳过、其余照常落盘。
+    """
+    frozen = {"ABBV": "2026-08-25T15:59:59", "BILI": "2026-08-21T15:59:59",
+              "BRK-B": "2026-08-25T15:59:59", "COST": "2026-08-25T15:59:59"}
+    tickers = "ABBV,AMC,AMZN,BILI,BRK-B,COST,CRM,META,NVDA,XOM"
+
+    def payload(t, to, **k):
+        return _payload(last_trade=frozen[t]) if t in frozen else _payload()
+
+    rc, mf, day = _run_main(monkeypatch, tmp_path, payload, tickers=tickers)
+    assert mf["abort_reason"] is None, "有新鲜标的就不是休市"
+    assert mf["ok"] == ["AMC", "AMZN", "CRM", "META", "NVDA", "XOM"]
+    assert mf["vintage_stale"] == sorted(frozen)
+    assert all((day / f"{t}.json").exists() for t in mf["ok"])
+    assert not any((day / f"{t}.json").exists() for t in frozen), "卡死的标的不得落盘"
+    assert rc == 1, "部分失败照常非零码，逼 routine 如实报告"
+
+
+def test_all_stale_but_one_unverifiable_is_not_market_level(monkeypatch, tmp_path):
+    """证不出来 ≠ 证明陈旧：有一只落盘（哪怕 vintage 无法核实）就不判休市。"""
+    def payload(t, to, **k):
+        return _payload(drop_lt=True) if t == "C" else _payload(last_trade="2026-08-25T16:00:02")
+
+    rc, mf, _ = _run_main(monkeypatch, tmp_path, payload)
+    assert mf["abort_reason"] is None
+    assert mf["ok"] == ["C"] and mf["vintage_unverifiable"] == ["C"]
+    assert len(mf["vintage_stale"]) == 4
+    assert rc == 1
+
+
+def test_all_failed_with_network_errors_is_not_called_stale(monkeypatch, tmp_path):
+    """全军覆没但混着网络错误 ⇒ 不能贴「休市」标签（那会掩盖网络故障）。"""
+    def payload(t, to, **k):
+        return None if t == "A" else _payload(last_trade="2026-08-25T16:00:02")
+
+    rc, mf, _ = _run_main(monkeypatch, tmp_path, payload)
+    assert mf["abort_reason"] is None
+    assert mf["tickers_ok"] == 0 and "RuntimeError" in mf["failed"]["A"]
+    assert rc == 2
 
 
 def test_all_unverifiable_keeps_data_but_flags(monkeypatch, tmp_path):
