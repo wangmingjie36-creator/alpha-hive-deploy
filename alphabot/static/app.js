@@ -11,6 +11,8 @@ import { renderWheel } from "./pages/wheel.js";
 import { renderCompare } from "./pages/compare.js";
 import { renderSectors } from "./pages/sectors.js";
 import { renderFutures } from "./pages/futures.js";
+import { renderDarkpool, PREF_KEY as DARKPOOL_PREF } from "./pages/darkpool.js";
+import { renderNight, PREF_KEY as NIGHT_PREF } from "./pages/night.js";
 import { renderDeep } from "./pages/deep.js";
 import { renderWheelScreen } from "./pages/wheel_screen.js";
 import { renderResults } from "./pages/results.js";
@@ -219,6 +221,23 @@ async function route() {
     else if (page === "compare") await renderCompare(app, a ? a.toUpperCase() : null, alive);
     else if (page === "sectors") await renderSectors(app, alive);
     else if (page === "futures") await renderFutures(app, alive);
+    else if (page === "darkpool") {
+      // FINRA 周数据的写法（BRK.B）；Yahoo / 日数据的写法由服务端换。缺代码 ⇒ 上次在这页看的那只
+      // 没给代码时借「上次看的标的」，但那可能是指数代码——FINRA 没有指数，不是普通股票代码的就退到 NVDA；地址里明写的坏代码照样报错
+      const norm = (v) => String(v || "").trim().toUpperCase().replace(/[-/]/g, ".");
+      const remembered = norm(pref(DARKPOOL_PREF, pref("lastTicker", "NVDA")));
+      const ds = a ? norm(a) : (/^[A-Z]{1,6}(\.[A-Z]{1,2})?$/.test(remembered) ? remembered : "NVDA");
+      if (a !== ds) { redirect(`#/darkpool/${encodeURIComponent(ds)}`); return; }
+      await renderDarkpool(app, ds, alive);
+    }
+    else if (page === "night") {
+      // 扫描名单的写法（BRK-B）。缺代码 ⇒ 上次在这页看的那只；只借本页自己记的（别页记的可能是指数代码）
+      const norm = (v) => String(v || "").trim().toUpperCase().replace(/[./]/g, "-");
+      const remembered = norm(pref(NIGHT_PREF, "NVDA"));
+      const ns = a ? norm(a) : (/^[A-Z]{1,6}(-[A-Z]{1,2})?$/.test(remembered) ? remembered : "NVDA");
+      if (a !== ns) { redirect(`#/night/${encodeURIComponent(ns)}`); return; }
+      await renderNight(app, ns, alive);
+    }
     else if (page === "results") await renderResults(app, a, alive);
     else if (page === "method") await renderMethod(app, alive);
     else if (page === "help") await renderHelp(app, a, alive);

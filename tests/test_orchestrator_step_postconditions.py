@@ -60,7 +60,8 @@ STEP_OUTPUTS = {
     "run_data_backup.py": (READ_BACK, "BACKUP_STATUS_JSON"),  # backup_status.json 按 stage + 今天的日期核
     "backup_continuity.py": (INTERPRETER, "15"),
     "portfolio_greeks.py": (READ_BACK, "PGR_AUDIT"),         # Step 16：回读当天 greeks_<日期>.json 的 price_check
-    "orchestrator_steps.py": (READ_BACK, "_line"),            # 解释器自己：输出经 jq 形状校验，不合格退回按退出码
+    "paper_portfolio.py": (READ_BACK, "PP_EQUITY_FILE"),     # Step 6a：补跑成败只看账本里有没有当天净值行，不看退出码
+    "orchestrator_steps.py": (READ_BACK, "_line"),           # 解释器自己：输出经 jq 形状校验，不合格退回按退出码
 }
 
 _RUN_STEP = re.compile(r'^[ \t]*run_step[ \t]+(?:--timeout[ \t]+\S+[ \t]+)?"?\$\{?PROJECT_DIR\}?/([\w.]+)"?', re.M)

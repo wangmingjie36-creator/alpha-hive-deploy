@@ -1105,15 +1105,20 @@ class AlertAnalyzer:
             return
         if pp.get("skipped") and not pp.get("error"):
             # v0.45.535：持仓日线全断 ⇒ 整天跳过（不开仓、不写净值）。设计内的跳过，但这一天组合没有记录——要看得见
+            details = {
+                "跳过原因": str(pp["skipped"]),
+                "取不到的持仓": "、".join(pp.get("ohlc_unavailable") or []) or "（未记）",
+                "影响": "这一天没有净值行与新仓；下次运行会从入场日起补查出场（出场日照实际触发日记）",
+                "建议": "看 alpha_hive.log 里「_fetch_ohlc … 失败」与代理 / yfinance 限流；连续多天跳过要查出站",
+            }
+            # v0.45.858：编排器 Step 6a 补跑过（补上了计数会被改掉、走不到这里）仍没补上 ⇒ 写明补了几次，别让人以为没试过
+            retry = (status.get("steps_result") or {}).get("step6a_paper_portfolio_retry")
+            if isinstance(retry, dict) and retry.get("status") == "unrecovered":
+                details["已补跑"] = f"{retry.get('tries', '?')} 次仍没补上（最后退出码 {retry.get('last_rc', '?')}；10=仍取不到日线）"
             self.alerts.append(Alert(
                 AlertLevel.MEDIUM,
                 f"📊 【P2 中】纸面组合：{pp.get('as_of')} 持仓日线全部取不到，整天跳过（未开仓、未写净值）",
-                {
-                    "跳过原因": str(pp["skipped"]),
-                    "取不到的持仓": "、".join(pp.get("ohlc_unavailable") or []) or "（未记）",
-                    "影响": "这一天没有净值行与新仓；下次运行会从入场日起补查出场（出场日照实际触发日记）",
-                    "建议": "看 alpha_hive.log 里「_fetch_ohlc … 失败」与代理 / yfinance 限流；连续多天跳过要查出站",
-                },
+                details,
                 ["paper_portfolio", "data_quality"]
             ))
             return

@@ -219,6 +219,7 @@ SITE_ARTIFACTS: dict = {
     'report_deployer.py::_append_gh_pages_deploy_log': ('logs/.gh_pages_deploy_log.jsonl',),
     'report_web_assets.py::write_pwa_files': ('manifest.json + sw.js (PWA)',),
     'scan_timing.py::write': ('logs/scan_timing.json',),
+    'scan_timing.py::patch_counter': ('logs/scan_timing.json',),   # v0.45.858：纸面组合补跑成功后改写那一项计数
     'sec_edgar.py::SECEdgarClient._load_cik_map': ('sec_cache/company_tickers.json',),
     'sec_edgar.py::SECEdgarClient.get_insider_trades': ('sec_cache/*_insider_summary.json',),
     'sec_edgar.py::SECEdgarClient.get_recent_form4_filings': ('sec_cache/*_form4_list.json',),

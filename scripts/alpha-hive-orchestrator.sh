@@ -1402,6 +1402,56 @@ STATUSEOF
     fi
 }
 
+# ================================================================
+# Step 6a：纸面组合整天跳过后补跑（v0.45.858）
+# ----------------------------------------------------------------
+# 2026-12-01 / 12-04：15:00 代理探活 4 次全败 ⇒ 退回直连 ⇒ Yahoo 429 ⇒ 持仓日线一次都没取到 ⇒ 纸面组合整天跳过
+# （不开仓、不写净值——v0.45.535 的设计）。那两天没有净值行，补不回来；修的是「代理几分钟后恢复了却没人再试」。
+# 做法（照 Step 2 输入闸重试 / Step 16 补跑）：先 `--check-only` 判当天要不要补（有净值行 / 账本已跑过更晚日期 /
+# 无扫描快照 ⇒ 不动账本）；要补才 `_configure_outbound` 重探代理，在**新进程**里再跑一次（已在直连的旧进程切不回代理），
+# 最多 PP_RETRY_MAX 次、两次之间等 PP_RETRY_WAIT 秒。成功 ⇒ 补跑进程把 scan_timing 里的「整天跳过」计数改掉，
+# 紧随其后的 Step 6 就不会照旧计数出 P2。
+# 不动 OVERALL_STATUS（同 Step 10/12/14/16）；仍没补上 ⇒ 计数没改、Step 6 的 P2 照出，另记 steps_result。
+# 判「补上了」看账本里有没有当天的净值行（PP_EQUITY_FILE），不看退出码。
+# ================================================================
+log "INFO" ""
+log "INFO" "【Step 6a】纸面组合整天跳过补跑 - 启动"
+PP_EQUITY_FILE="${DATA_DIR}/paper_portfolio_state/equity_curve.jsonl"
+PP_RETRY_MAX="${ALPHA_HIVE_PP_RETRY_MAX:-2}"
+PP_RETRY_WAIT="${ALPHA_HIVE_PP_RETRY_WAIT:-600}"
+run_step --timeout 300 "${PROJECT_DIR}/paper_portfolio.py" run --retry-skipped --check-only --require-scan-skip --date "${DATE_STR}" >> "${LOGFILE}" 2>&1
+PP_CHECK_RC=$?
+PP_TRIES=0
+PP_RC=0
+if [ "${PP_CHECK_RC}" -eq 0 ]; then
+    log "INFO" "✅ Step 6a：纸面组合无需补跑（当天已有净值行）"
+elif [ "${PP_CHECK_RC}" -eq 10 ]; then
+    log "WARN" "⚠️ Step 6a：纸面组合 ${DATE_STR} 被整天跳过——重探出站后补跑（最多 ${PP_RETRY_MAX} 次，间隔 ${PP_RETRY_WAIT}s）"
+    while [ "${PP_TRIES}" -lt "${PP_RETRY_MAX}" ]; do
+        if [ "${PP_TRIES}" -gt 0 ]; then
+            log "WARN" "⚠️ Step 6a：补跑第 ${PP_TRIES} 次仍没补上，${PP_RETRY_WAIT}s 后再试"
+            sleep "${PP_RETRY_WAIT}"
+        fi
+        PP_TRIES=$((PP_TRIES + 1))
+        _configure_outbound
+        # 超时 900s：补跑中途被杀会留下「平仓已记、持仓 / meta 没写」的半截账本（下次再平一次）——故障日实测是快速失败
+        # （12-04：冷却中直接抛、秒级跳过），900s 只是给慢网络留余量，不是预期耗时
+        run_step --timeout 900 "${PROJECT_DIR}/paper_portfolio.py" run --retry-skipped --require-scan-skip --date "${DATE_STR}" >> "${LOGFILE}" 2>&1
+        PP_RC=$?
+        # 0 = 已补上；10 = 仍整天跳过，值得再试；其余（11 账本已跑过更晚日期 / 12 无扫描快照 / 崩溃 / 超时）再试也不会变好
+        [ "${PP_RC}" -ne 10 ] && break
+    done
+    if [ -f "${PP_EQUITY_FILE}" ] && jq -e --arg d "${DATE_STR}" 'select(.date == $d)' "${PP_EQUITY_FILE}" >/dev/null 2>&1; then
+        log "INFO" "✅ Step 6a：纸面组合 ${DATE_STR} 已补上（第 ${PP_TRIES} 次，rc=${PP_RC}）"
+        STEPS_RESULT=$(echo "$STEPS_RESULT" | jq --argjson n "${PP_TRIES}" '. + {"step6a_paper_portfolio_retry": {"status": "success", "outcome": "recovered", "tries": $n}}')
+    else
+        log "ERROR" "🚨 Step 6a：纸面组合 ${DATE_STR} 补跑 ${PP_TRIES} 次仍没有净值行（最后 rc=${PP_RC}：10=仍取不到日线 / 11=账本已跑过更晚日期 / 12=无扫描快照 / 124=超时）——这一天组合没有记录"
+        STEPS_RESULT=$(echo "$STEPS_RESULT" | jq --argjson n "${PP_TRIES}" --argjson rc "${PP_RC}" '. + {"step6a_paper_portfolio_retry": {"status": "unrecovered", "tries": $n, "last_rc": $rc}}')
+    fi
+else
+    log "WARN" "⚠️ Step 6a：补跑检查退出码 ${PP_CHECK_RC}（11=账本已跑过更晚日期 / 12=当天无扫描快照 / 13=扫描自己没报整天跳过，Step 2 可能没跑完 / 其他=脚本异常），不补跑；账本没动"
+fi
+
 # 先写一次，让 Step 6 的告警分析看到**本轮**而不是上一轮
 write_status
 log "INFO" "📄 已写入本轮状态（供 Step 6 告警分析读取）：status=$OVERALL_STATUS"

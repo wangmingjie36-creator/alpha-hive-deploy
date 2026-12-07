@@ -44,6 +44,8 @@ from alphabot import premium as PM
 from alphabot import price_alerts as PA
 from alphabot import sector_map as SM
 from alphabot import futures as FU
+from alphabot import darkpool as DP
+from alphabot import night as NT
 from alphabot import price_events as PE
 from alphabot import price_intraday as PI
 from alphabot import relative_strength as RS
@@ -72,6 +74,7 @@ VPROFILE_TTL_TODAY_SEC = 300.0
 #: 「盯盘」（v0.45.764）：开着盘中图的那一只票每隔这么久拍一张快照（其余关注票仍按 `interval_min`）。
 #: CBOE 延迟行情约每分钟更新一次（2026-11-11 从 NVDA / TSLA 各 21 张快照的落后幅度推断），更密拿到的多是同一份
 WATCH_INTERVAL_SEC = 60.0
+DP_REFRESH_MIN_SEC = 60.0     # 暗池页「刷新」：取到不足一分钟的不重取（请求量上限在服务端）
 #: 页面每次续期后盯盘再维持多久。页面约每 60 秒续一次；窗口关了 / 切走了没人续，过了这段时间自己停——不靠页面「记得说再见」
 WATCH_LEASE_SEC = 150.0
 #: 盯盘生效时轮询线程多久醒一次（平时 30 秒一醒，60 秒的节拍会被拉成 60 / 90 秒交替）
@@ -382,7 +385,9 @@ class AlphaBotService:
                  ohlc_fn=None, minute_fn=None, thesis_fetch_fn=None, thesis_config_path=None,
                  sector_holdings_fn=None, sector_quotes_fn=None, sector_etf_fn=None,
                  flow_stock_fn=None, flow_etf_fn=None, hedge_quotes_fn=None, wheel_quote_fn=None, wheel_nasdaq_fn=None, vprofile_fn=None,
-                 rs_fetch_fn=None, futures_quotes_fn=None, futures_bars_fn=None, futures_vx_fn=None):
+                 rs_fetch_fn=None, futures_quotes_fn=None, futures_bars_fn=None, futures_vx_fn=None,
+                 darkpool_post_fn=None, darkpool_volume_fn=None,
+                 night_quotes_fn=None, night_http_fn=None, night_bars_fn=None):
         self.fetch_fn = fetch_fn
         self.bars_fn = bars_fn or _default_bars
         # 价格页 K 线的开高低（v0.45.762）：`ohlc_fn(标的) -> ({日期: {open, high, low, close}}, {n, reason, …})`。
@@ -468,6 +473,25 @@ class AlphaBotService:
         self._fut_close_basis: Dict[tuple, dict] = {}
         self._fut_close_pending: set = set()      # 收盘基差还等着期货线走过收盘那一分钟的对：这几对改按短间隔重取
         self._futures_lock = threading.Lock()
+        # 「暗池」页（v0.45.857）：`darkpool_post_fn(数据集, 请求体, 超时) -> (行, 响应头)`（FINRA 公开接口）、
+        # `darkpool_volume_fn(代码) -> ({"volume": {日期: 股数}, "splits": [...]}, meta)`（Yahoo 日线成交量）。
+        # 缺省接线规则同 `futures_*`（注入了日线而没给它们 ⇒ 不取，免得测试出网；演示 ⇒ 不取）。只在内存，不落盘。
+        self.darkpool_post_fn = darkpool_post_fn
+        self.darkpool_volume_fn = darkpool_volume_fn
+        self._darkpool_default = bars_fn is None and not demo
+        self._dp_cache: Dict[tuple, tuple] = {}
+        self._dp_fail: Dict[tuple, tuple] = {}
+        self._dp_lock = threading.Lock()
+        # 「夜盘」页（v0.45.859）：`night_quotes_fn(代码表) -> (报价, meta)`（Yahoo，含盘前盘后字段）、
+        # `night_http_fn(url, 请求体 | None) -> JSON`（Hyperliquid / Gate 公开行情）、`night_bars_fn(代码) -> (15 分钟线, meta)`。
+        # 缺省接线规则同 `futures_*`（注入了日线而没给它们 ⇒ 不取，免得测试出网；演示 ⇒ 不取）。只在内存，不落盘。
+        self.night_quotes_fn = night_quotes_fn
+        self.night_http_fn = night_http_fn
+        self.night_bars_fn = night_bars_fn
+        self._night_default = bars_fn is None and not demo
+        self._nt_cache: Dict[tuple, tuple] = {}
+        self._nt_fail: Dict[tuple, tuple] = {}
+        self._nt_lock = threading.Lock()
         # 「资金」子页（v0.45.795）：`flow_stock_fn(标的, known_market=) -> (逐日行, meta)`（东方财富）、
         # `flow_etf_fn(代码表) -> ({代码: 净值历史}, meta)`（道富）。缺省接线规则同 `sector_*`（注入了日线而没给它们 ⇒ 不取，
         # 免得测试出网；演示 ⇒ 不取）。只在内存：`_flow_stock = {标的: (取到的时刻, 逐日行, meta, 美东时刻文本)}`、
@@ -550,7 +574,9 @@ class AlphaBotService:
                       "flow_stock_fetches": 0, "flow_etf_fetches": 0, "flow_cache_hits": 0, "flow_failures": 0,
                       "vprofile_fetches": 0, "vprofile_failures": 0,
                       "wheel_live_failures": 0, "price_events_failures": 0, "price_events_unreadable": 0,
-                      "rs_failures": 0, "futures_fetches": 0, "futures_cache_hits": 0, "futures_failures": 0}
+                      "rs_failures": 0, "futures_fetches": 0, "futures_cache_hits": 0, "futures_failures": 0,
+                      "darkpool_fetches": 0, "darkpool_cache_hits": 0, "darkpool_failures": 0,
+                      "night_fetches": 0, "night_cache_hits": 0, "night_failures": 0}
 
     # ── 路径（调用时求值）
     def state_dir(self) -> Path:
@@ -1404,6 +1430,250 @@ class AlphaBotService:
                 "bars_failed": bars_failed})
 
     # ── 「资金」子页（v0.45.795）
+    # ── 「夜盘」页（v0.45.859）
+    def _nt_cached(self, key: tuple, ttl: float, fetch: Callable[[], tuple], refresh: bool = False):
+        """`fetch() -> (值 | None, meta)` 带缓存与失败冷却。返回 `(值 | None, 取到多久了 | None, 这次失败的 meta | None)`。
+        `refresh` 只跳过「还新鲜」那一条（且离上次取到不到 `refresh_min_sec` 时不算数），**不破失败冷却**。"""
+        now = self.clock()
+        ent, failed = self._nt_cache.get(key), None
+        if refresh and ent is not None and now - ent[0] < NT.RULES["refresh_min_sec"]:
+            refresh = False
+        if ent is not None and now - ent[0] < ttl and not refresh:
+            self.stats["night_cache_hits"] += 1
+        elif key in self._nt_fail and now < self._nt_fail[key][0]:
+            failed = self._nt_fail[key][1]
+        else:
+            self.stats["night_fetches"] += 1
+            try:
+                val, meta = fetch()
+            except Exception as e:  # noqa: BLE001 - 取数函数本该不抛；抛了也只是这一块没数
+                val, meta = None, {"reason": "fetch_error", "detail": type(e).__name__}
+            if val is None or (isinstance(val, (list, dict)) and not val):
+                self.stats["night_failures"] += 1
+                failed = dict(meta or {})
+                failed["reason"] = failed.get("reason") or "empty"
+                wait = NT.RULES["fail_ttl_sec"]
+                if failed["reason"] == "rate_limited" and isinstance(failed.get("retry_after_sec"), (int, float)):
+                    wait = max(float(failed["retry_after_sec"]), 1.0)
+                self._nt_fail[key] = (now + wait, failed)
+            else:
+                ent = self._nt_cache[key] = (now, val)
+                self._nt_fail.pop(key, None)
+        if failed is not None:
+            failed = {**failed, "reason_zh": NT.REASONS.get(failed.get("reason"), failed.get("reason"))}
+            if key in self._nt_fail:
+                failed["retry_after_sec"] = max(0.0, round(self._nt_fail[key][0] - now, 0))
+        return (ent[1] if ent else None), (round(now - ent[0], 0) if ent else None), failed
+
+    def night(self, symbol=None, refresh: bool = False) -> dict:
+        """「夜盘」页：名单里每只票的上一个正式收盘、最近一笔盘前 / 盘后成交（Yahoo）、隔夜与周末的合约参考价
+        （Hyperliquid xyz / Gate），外加选中那只的走势。口径见 `alphabot.night`。只展示，不进评分，不落盘。"""
+        base = {"rules": NT.public_rules(), "disclaimer": NT.DISCLAIMER, "caveats": list(NT.CAVEATS),
+                "reasons": dict(NT.REASONS), "refresh_sec": NT.RULES["refresh_sec"]}
+        if self.demo:
+            return clean_json(base | {"available": False, "reason": "demo", "reason_zh": NT.REASONS["demo"]})
+        qfn = self.night_quotes_fn or (NT.fetch_quotes if self._night_default else None)
+        http = self.night_http_fn
+        bfn = self.night_bars_fn or (NT.fetch_stock_bars if self._night_default else None)
+        if qfn is None and http is None and not self._night_default:
+            return clean_json(base | {"available": False, "reason": "no_fetcher", "reason_zh": NT.REASONS["no_fetcher"]})
+        contracts_on = http is not None or self._night_default      # http 为 None ⇒ night 模块用真接口（只在缺省接线时）
+        memo: Dict[object, tuple] = {}
+
+        def day_info(d):
+            if d not in memo:
+                s = market_session(datetime.combine(d, dtime(12, 0), tzinfo=ET))
+                memo[d] = (bool(s["trading_day"]), dtime.fromisoformat(s["close"]), s["calendar"])
+            return memo[d][0], memo[d][1]
+
+        now_dt = self.now_fn().astimezone(ET)
+        today = now_dt.date().isoformat()
+        session = NT.session_at(now_dt, day_info)
+        focus = [t for t in (self.settings().get("focus") or []) if t not in INDEX_TICKERS]
+        tickers = list(dict.fromkeys(list(NT.MARKET) + focus + [t for t in self.watchlist()["tickers"] if t not in INDEX_TICKERS]))
+        sel = NT.norm_ticker(symbol) if symbol else None
+        if sel and sel not in tickers:
+            tickers.append(sel)
+        no_fetcher = {"reason": "no_fetcher", "reason_zh": NT.REASONS["no_fetcher"]}
+        with self._nt_lock:
+            q_ttl = NT.RULES["quote_ttl_live_sec" if session in ("pre", "regular", "post") else "quote_ttl_idle_sec"]
+            if qfn is None:
+                quotes, q_age, q_fail = None, None, no_fetcher
+            else:
+                quotes, q_age, q_fail = self._nt_cached(("quotes", tuple(tickers)), q_ttl, lambda: qfn(tickers), refresh)
+            c_ttl = NT.RULES["contract_ttl_sec"]
+            if not contracts_on:
+                hl = gate = None
+                hl_age = g_age = None
+                hl_fail = g_fail = no_fetcher
+            else:
+                hl, hl_age, hl_fail = self._nt_cached(("hl",), c_ttl, lambda: NT.fetch_hl(http), refresh)
+                kinds, _k_age, k_fail = self._nt_cached(("gate_kinds",), NT.RULES["contract_kinds_ttl_sec"],
+                                                        lambda: NT.fetch_gate_kinds(http))
+                if kinds:
+                    gate, g_age, g_fail = self._nt_cached(("gate",), c_ttl, lambda: NT.fetch_gate(kinds, http), refresh)
+                else:
+                    gate, g_age, g_fail = None, None, k_fail
+            down = [n for n, v in (("hyperliquid", hl), ("gate", gate)) if v is None]
+            rows = NT.build_rows(tickers, quotes, hl, gate, session=session, today=today, day_info=day_info,
+                                 focus=focus, down=down)
+            chart = None
+            if symbol and not sel:
+                chart = {"symbol": str(symbol)[:12], "points": [], "reason": "bad_symbol", "reason_zh": NT.REASONS["bad_symbol"]}
+            elif sel:
+                row = next((r for r in rows if r["ticker"] == sel), None)
+                c = (row or {}).get("contract") or {}
+                end_ts = int(now_dt.timestamp())
+                start_ts = end_ts - NT.RULES["chart_days"] * 86400
+                cbars, c_fail = [], None
+                if c.get("available"):
+                    src = c["source"]
+                    grid = NT.RULES["bars_ttl_sec"]             # 起止对齐到缓存格，免得同一格里每次请求都是新键
+                    cbars, _a, c_fail = self._nt_cached(
+                        ("cbars", src, sel), NT.RULES["bars_ttl_sec"],
+                        lambda: NT.fetch_contract_bars(src, sel, start_ts // grid * grid, end_ts, http), refresh)
+                if bfn is None:
+                    sbars, s_fail = [], no_fetcher
+                else:
+                    sbars, _a, s_fail = self._nt_cached(("sbars", sel), NT.RULES["bars_ttl_sec"], lambda: bfn(sel), refresh)
+                pts = NT.chart_points(sbars or [], cbars or [], start_ts, day_info)
+                chart = {"symbol": sel, "points": pts, "close": (row or {}).get("close"), "close_date": (row or {}).get("close_date"),
+                         "source": c.get("source"), "source_zh": c.get("source_zh"),
+                         "contract_reason_zh": None if c.get("available") else c.get("reason_zh"),
+                         "contract_failed": c_fail, "stock_failed": s_fail,
+                         "n_stock": sum(1 for p in pts if p["stock"] is not None),
+                         "n_contract": sum(1 for p in pts if p["contract"] is not None),
+                         "reason": None if pts else "no_bars", "reason_zh": None if pts else NT.REASONS["no_bars"]}
+        if quotes is None and hl is None and gate is None:
+            why = q_fail or hl_fail or g_fail or {"reason": "fetch_error"}
+            return clean_json(base | {"available": False, "reason": why.get("reason"), "reason_zh": why.get("reason_zh"),
+                                      "detail": why.get("detail"), "retry_after_sec": why.get("retry_after_sec")})
+        nxt = NT.next_change(now_dt, day_info)
+        return clean_json(base | {
+            "available": True, "symbol": sel,
+            "session": {"key": session, "label": NT.SESSIONS[session], "now_et": now_dt.strftime("%Y-%m-%d %H:%M"),
+                        "date_et": today, "next": nxt, "calendar": memo[now_dt.date()][2]},
+            "rows": rows, "chart": chart,
+            "n_with_contract": sum(1 for r in rows if r["contract"]["available"]),
+            "sources": {"yahoo": {"age_sec": q_age, "failed": q_fail, "n": len(quotes or {})},
+                        "hyperliquid": {"age_sec": hl_age, "failed": hl_fail, "n": len(hl or {})},
+                        "gate": {"age_sec": g_age, "failed": g_fail, "n": len(gate or {})}}})
+
+    # ── 暗池页（v0.45.857）
+    def _dp_cached(self, key: tuple, ttl: float, fetch: Callable[[], tuple], refresh: bool = False):
+        """同 `_fut_cached`：`fetch() -> (值 | None, meta)`，返回 `(值 | None, 取到多久了 | None, 这次失败的 meta | None)`。
+        空表 / 两类都空的周数据算「没取到」（进失败冷却）。`refresh` 只让取到超过 `DP_REFRESH_MIN_SEC` 的重取，失败冷却期内照样不发。"""
+        now = self.clock()
+        ent, failed = self._dp_cache.get(key), None
+        fresh = ent is not None and now - ent[0] < ttl and not (refresh and now - ent[0] >= DP_REFRESH_MIN_SEC)
+        if fresh:
+            self.stats["darkpool_cache_hits"] += 1
+        elif key in self._dp_fail and now < self._dp_fail[key][0]:
+            failed = self._dp_fail[key][1]
+        else:
+            self.stats["darkpool_fetches"] += 1
+            try:
+                val, meta = fetch()
+            except Exception as e:  # noqa: BLE001 - 取数函数本该不抛；抛了也只是这一块没数
+                val, meta = None, {"reason": "fetch_error", "detail": type(e).__name__}
+            empty = val is not None and ((isinstance(val, list) and not val)
+                                         or (isinstance(val, dict) and "ats" in val and not (val["ats"] or val["otc"])))
+            if val is None or empty:
+                self.stats["darkpool_failures"] += 1
+                failed = dict(meta or {}) if val is None else {"reason": "empty"}
+                failed = failed if failed.get("reason") else {"reason": "fetch_error"}
+                wait = DP.RULES["fail_ttl_sec"]
+                if failed.get("reason") == "rate_limited" and isinstance(failed.get("retry_after_sec"), (int, float)):
+                    wait = max(float(failed["retry_after_sec"]), 1.0)
+                self._dp_fail[key] = (now + wait, failed)
+            else:
+                ent = self._dp_cache[key] = (now, val)
+                self._dp_fail.pop(key, None)
+        if failed is not None:
+            failed = {**failed, "reason_zh": DP.REASONS.get(failed.get("reason"), failed.get("reason"))}
+            if key in self._dp_fail:
+                failed["retry_after_sec"] = max(0.0, round(self._dp_fail[key][0] - now, 0))
+        return (ent[1] if ent else None), (round(now - ent[0], 0) if ent else None), failed
+
+    @staticmethod
+    def _is_trading_str(d: str) -> bool:
+        """`YYYY-MM-DD` 是不是交易日（`is_trading_day`；日历坏了按工作日，与 `market_session` 同一退路）。"""
+        day = datetime.fromisoformat(d).date()
+        try:
+            import is_trading_day as itd
+            return bool(itd.is_trading_day(day)[0])
+        except Exception:  # noqa: BLE001
+            return day.weekday() < 5
+
+    def darkpool(self, symbol, refresh: bool = False) -> dict:
+        """「暗池」页：FINRA 每日 Reg SHO 场外量 / 卖空量、每周真暗池（ATS）与其他场外、逐家暗池；分母是 Yahoo 日线成交量。
+        三块各自取、各自失败（`alphabot.darkpool`）。只展示，不进评分，不落盘。"""
+        sym = DP.norm_symbol(symbol)
+        if sym is None:
+            raise BadRequest(f"代码写法不对：{symbol!r}（只认字母，可带一段 .B 这样的后缀）", "symbol")
+        base = {"symbol": sym, "rules": DP.public_rules(), "disclaimer": DP.DISCLAIMER, "caveats": list(DP.CAVEATS),
+                "reasons": dict(DP.REASONS)}
+        if self.demo:
+            return clean_json(base | {"available": False, "reason": "demo", "reason_zh": DP.REASONS["demo"]})
+        injected = self.darkpool_post_fn
+        if injected is None and not self._darkpool_default:
+            return clean_json(base | {"available": False, "reason": "no_fetcher", "reason_zh": DP.REASONS["no_fetcher"]})
+        post = injected                     # None ⇒ darkpool 模块用真接口
+        vol_fn = self.darkpool_volume_fn or (DP.fetch_volume if self._darkpool_default else None)
+        sess = market_session(self.now_fn())
+        today = datetime.fromisoformat(sess["date_et"]).date()
+        d_start = (today - timedelta(days=DP.RULES["daily_lookback_days"])).isoformat()
+        w_start = (today - timedelta(days=DP.RULES["weekly_lookback_days"])).isoformat()
+        end = today.isoformat()
+        with self._dp_lock:
+            raw_days, d_age, d_fail = self._dp_cached(
+                ("daily", sym, end), DP.RULES["daily_ttl_sec"], lambda: DP.fetch_daily(sym, d_start, end, post), refresh)
+            raw_weeks, w_age, w_fail = self._dp_cached(
+                ("weekly", sym), DP.RULES["weekly_ttl_sec"], lambda: DP.fetch_weekly(sym, w_start, end, post), refresh)
+            if vol_fn is None:
+                vol, v_age, v_fail = None, None, {"reason": "no_fetcher", "reason_zh": DP.REASONS["no_fetcher"]}
+            else:
+                vol, v_age, v_fail = self._dp_cached(
+                    ("volume", sym, end), DP.RULES["volume_ttl_sec"], lambda: vol_fn(sym), refresh)
+            days = DP.parse_daily(raw_days) if raw_days else []
+            weeks = DP.parse_weekly(raw_weeks) if raw_weeks else []
+            latest_week = next((w for w in reversed(weeks) if w["ats"] is not None and w["otc"] is not None), None)
+            venues = None
+            if latest_week is not None:
+                wk = latest_week["week"]
+                raw_v, vn_age, vn_fail = self._dp_cached(
+                    ("venues", sym, wk), DP.RULES["weekly_ttl_sec"], lambda: DP.fetch_venues(sym, wk, post), refresh)
+                if raw_v is None:
+                    if (vn_fail or {}).get("reason") == "empty":      # 这只票有周数据，只是这一周没有逐家明细：别说成「没有这只票」
+                        vn_fail = {**vn_fail, "reason": "venues_empty", "reason_zh": DP.REASONS["venues_empty"]}
+                    venues = {"available": False, "week": wk, "failed": vn_fail}
+                else:
+                    table, why = DP.parse_venues(raw_v, latest_week["ats"])
+                    venues = ({"available": True, "week": wk, "age_sec": vn_age} | table if table is not None else
+                              {"available": False, "week": wk, "reason": why, "reason_zh": DP.REASONS.get(why, why)})
+        is_tr = self._is_trading_str
+        d_rows = DP.join_daily(days, vol)[-DP.RULES["daily_days"]:]
+        w_rows = DP.join_weekly(weeks, vol, is_tr)
+        n = DP.RULES["avg_days"]
+        # 两个读数各取各的「最新有数的那天」：卖空比例只靠 FINRA，场外占比还要 Yahoo 的分母——那天分母缺了不能让读数变成「—」
+        latest_day = next((r for r in reversed(d_rows) if r["short_pct"] is not None), None)
+        latest_offex = next((r for r in reversed(d_rows) if r["offex_pct"] is not None), None)
+        avg_offex, avg_offex_n = DP.avg(d_rows, "offex_pct", n)
+        avg_short, avg_short_n = DP.avg(d_rows, "short_pct", n)
+        daily = {"available": bool(d_rows), "rows": d_rows, "age_sec": d_age, "failed": d_fail,
+                 "latest": latest_day, "latest_offex": latest_offex,
+                 "avg_offex_pct": avg_offex, "avg_offex_n": avg_offex_n,
+                 "avg_short_pct": avg_short, "avg_short_n": avg_short_n,
+                 "n_unusable": sum(1 for r in d_rows if r["offex_pct"] is None)}
+        weekly = {"available": bool(w_rows), "rows": w_rows, "age_sec": w_age, "failed": w_fail,
+                  "latest": next((r for r in reversed(w_rows) if r["week"] == (latest_week or {}).get("week")), None),
+                  "venues": venues}
+        volume = {"available": vol is not None, "age_sec": v_age, "failed": v_fail,
+                  "splits": (vol or {}).get("splits") or []}
+        return clean_json(base | {"available": daily["available"] or weekly["available"], "session": sess,
+                                  "daily": daily, "weekly": weekly, "volume": volume,
+                                  "coverage": DP.coverage(days, latest_week, is_tr)})
+
     def _flow_stock_part(self, t: str, sess: dict, refresh: bool) -> dict:
         """个股资金流（东方财富）。成功按盘中 / 闲时 TTL 缓存；失败冷却 `stock_fail_ttl_sec` 内不再试（`refresh` 也不破冷却）。
         刷新失败而手上有旧的一份 ⇒ 沿用旧的并写明（`refresh_failed` + 真实年龄），一份都没有才 `available=False`。"""
