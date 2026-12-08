@@ -1,0 +1,52 @@
+{
+ "schema_version": 1,
+ "fetched_at_utc": "2026-12-08T21:11:10.997255+00:00",
+ "cboe": {
+  "pcce": {
+   "total_pc_ratio": 1.15,
+   "call_volume": 8919893,
+   "put_volume": 10254203,
+   "date": "2026-12-08",
+   "signal": "fear",
+   "source": "synthetic_cboe_options",
+   "tickers_used": [
+    "SPY",
+    "QQQ",
+    "IWM"
+   ]
+  },
+  "vix_term": {
+   "vix_spot": 21.56,
+   "vix_1m": 22.0,
+   "vix_3m": 22.35,
+   "term_structure": "flat",
+   "contango_pct": 2.04,
+   "source": "vx_futures"
+  },
+  "skew": {
+   "skew_value": 146.93,
+   "signal": "elevated",
+   "date": "2026-12-07",
+   "source": "cboe_cdn"
+  },
+  "vvix": {
+   "vvix_value": 105.57,
+   "signal": "elevated",
+   "date": "2026-12-07",
+   "source": "cboe_cdn"
+  },
+  "macro_score": 6.38,
+  "macro_sentiment": "fear",
+  "timestamp": "2026-12-08T21:11:15.662691"
+ },
+ "fear_greed": {
+  "value": 31,
+  "classification": "Fear",
+  "sentiment_score": 3.1,
+  "is_real_data": true,
+  "source": "cnn",
+  "timestamp": "2026-12-08T21:11:15.859979",
+  "observation": "84998e4d934eff00808218d198abb7eb6ae3ec3b90a212a65515cccb90ce5156"
+ },
+ "degraded_sections": {}
+}
