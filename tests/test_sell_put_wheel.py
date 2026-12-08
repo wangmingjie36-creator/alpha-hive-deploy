@@ -43,8 +43,9 @@ def pinned_config(monkeypatch):
     cfg = dict(W.CONFIG)
     cfg.update(universe=["AAA"], accept_price={"AAA": None}, placeholder_otm_pct=10.0, starting_capital=100_000.0,
                total_cap_pct=10.0, max_spread_pct=0.15, min_oi=100,
-               put_dte_range=(55, 90), call_dte_range=(25, 50), call_min_rise_pct=5.0, rv_window=30, min_iv_rv=1.0, put_close_profit_pct=90.0)
+               put_dte_range=(55, 90), call_dte_range=(25, 50), call_min_rise_pct=5.0, rv_window=30, min_iv_rv=1.0, min_annual_yield_pct=0.0, put_close_profit_pct=90.0)
     # total_cap 10%：10 万 × 10% = 1 万 ⇒ 90 的 put 恰好一张（生命周期测试的手算数字按一张写；张数规则在 TestCaps）
+    # 年化下限钉 0（v6）：手算夹具的年化多在 15% 以下，下限另在 TestAnnualYieldFloor 里逐条钉、生产值在 TestProductionWindow
     monkeypatch.setattr(W, "CONFIG", cfg)
     return cfg
 
@@ -201,6 +202,67 @@ class TestProductionWindow:
             exp = (_d.fromisoformat(D0) + timedelta(days=dte)).isoformat()
             c, why, _ = W.pick_put([put(90, 2.0, exp=exp)], 100.0, 92.0, D0, rv_pct=RV)
             assert (c is not None) is ok and (ok or why == "no_expiry"), (dte, why)
+
+    def test_annual_yield_floor_is_fifteen_and_is_published(self, monkeypatch):
+        assert PROD_CONFIG["min_annual_yield_pct"] == 15.0
+        monkeypatch.setattr(W, "CONFIG", dict(PROD_CONFIG))
+        assert W.public_rules()["min_annual_yield_pct"] == 15.0
+
+
+class TestAnnualYieldFloor:
+    """v6（v0.45.860，用户 12-07 定 A 方案、15%、put 与 call 都加）：年化低于下限的合约不开，IV ÷ RV 门槛照旧。
+    夹具把下限钉成 0，这里逐条设回。PUT_EXP 距 D0 72 天、CALL_EXP 37 天。"""
+    @pytest.fixture(autouse=True)
+    def floor(self, pinned_config):
+        pinned_config["min_annual_yield_pct"] = 15.0
+
+    def ay(self, c, base, dte):
+        return W.annual_yield(c["bid"], base, dte)
+
+    def test_a_put_below_the_floor_is_not_sold(self):
+        thin = put(90, 1.0)                                              # 1 / 90 × 365 / 72 ≈ 5.6%
+        assert self.ay(thin, 90.0, 72) < 15.0
+        assert W.pick_put([thin], 100.0, 92.0, D0, rv_pct=RV)[:2] == (None, "low_yield")
+
+    def test_exactly_at_the_floor_is_allowed(self, pinned_config):
+        c = put(90, 2.0)
+        pinned_config["min_annual_yield_pct"] = self.ay(c, 90.0, 72)
+        assert W.pick_put([c], 100.0, 92.0, D0, rv_pct=RV)[0] is c
+
+    def test_the_floor_filters_before_ranking_so_the_thin_high_iv_wing_loses(self, pinned_config):
+        """12-04 的形状：深度虚值翼 IV 高、IV/RV 大 ⇒ 综合分反而最高，但权利金薄。下限挡掉它，改选够厚的那张。"""
+        wing, near = put(85, 1.0, iv=0.80), put(90, 3.0)                # 综合分 ≈ 5.96 × 4 = 23.9 vs 16.9 × 1.25 = 21.1
+        pinned_config["min_annual_yield_pct"] = 0.0
+        assert W.pick_put([wing, near], 100.0, 92.0, D0, rv_pct=RV)[0] is wing
+        pinned_config["min_annual_yield_pct"] = 15.0
+        c, why, info = W.pick_put([wing, near], 100.0, 92.0, D0, rv_pct=RV)
+        assert c is near and why is None and info["annual_yield_pct"] >= 15.0
+
+    def test_the_12_04_nvda_chain_shape_now_opens_nothing(self, pinned_config):
+        """12-04 实盘：RV 105.71%；近处 120P IV 64.4% 过不了 IV/RV，只剩 60P（IV 109.8%、bid 0.13）过线被选中。
+        数字取自那天存档的链（期限按本文件夹具换算，只看结构）。下限 15% ⇒ 一张都不开；报的码是最高行权价那张的原因。"""
+        near, wing = put(120, 4.25, ask=4.35, iv=0.644), put(60, 0.13, ask=0.15, iv=1.098)
+        pinned_config["min_annual_yield_pct"] = 0.0
+        assert W.pick_put([near, wing], 138.08, None, D0, rv_pct=105.71)[0] is wing
+        pinned_config["min_annual_yield_pct"] = 15.0
+        assert W.pick_put([near, wing], 138.08, None, D0, rv_pct=105.71)[:2] == (None, "iv_below_rv")
+        assert W.pick_put([wing], 138.08, None, D0, rv_pct=105.71)[:2] == (None, "low_yield")
+
+    def test_iv_rv_gate_is_still_checked_first(self):
+        both = put(90, 0.5, iv=0.19)                                     # IV/RV 0.95 且年化 ≈ 2.8%
+        assert W.pick_put([both], 100.0, 92.0, D0, rv_pct=RV)[1] == "iv_below_rv"
+
+    def test_covered_call_has_the_same_floor_on_spot(self):
+        thin, thick = call(105, 0.2), call(110, 2.0)                     # 按现价 100、37 天：≈ 2.0% / 19.7%
+        assert self.ay(thin, 100.0, 37) < 15.0 <= self.ay(thick, 100.0, 37)
+        assert W.pick_call([thin], 95.0, 100.0, D0, rv_pct=RV)[:2] == (None, "low_yield")
+        assert W.pick_call([thin, thick], 95.0, 100.0, D0, rv_pct=RV)[0] is thick
+
+    def test_a_low_yield_day_is_logged_as_a_skip_through_run_for_date(self):
+        r = W.run_for_date(D0, contracts_fn=contracts_for({D0: {"AAA": chain(100.0, [put(90, 1.0)])}}),
+                           closes_fn=closes_for({}))
+        assert not [e for e in r["events"] if e["event"] == "put_sold"]
+        assert [s["reason"] for s in r["skipped"]] == ["low_yield"]
 
 
 class TestRvAsof:
@@ -836,7 +898,7 @@ class TestIntradayOpen:
         assert [e["event"] for e in r["events"]] == ["put_sold"]
         e = r["events"][0]
         assert e["premium"] == 2.0 and e["phase"] == "open" and e["quote_time"] == f"{D_LIVE}T15:14:00"
-        assert e["rule_version"] == W._VERSION == "0.45.850"
+        assert e["rule_version"] == W._VERSION == "0.45.860"
         st = _state()
         assert st["equity"] == [] and st["meta"]["cash"] == 100_200.0
         rec = st["meta"]["last_open_run"]

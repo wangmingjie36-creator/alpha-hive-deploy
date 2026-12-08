@@ -60,6 +60,10 @@ CONFIG: Dict[str, Any] = {
     # v2：期权要比实际波动「贵」才卖——合约 IV ÷ 标的 RV 低于它不开（主观门槛，未经检验）
     "rv_window": 30,                 # RV = 最近 30 个日收益（31 个分红复权收盘，yfinance）的年化标准差，同 `vrp_signal.realized_vol_from_closes`
     "min_iv_rv": 1.0,
+    # v6（用户 2026-12-07 定「按 A 方案改，加年化下限」、选 15%、put 与 covered call 都加）：年化权利金低于它的合约不开
+    # （put 按行权价、call 按现价算年化，同 `score_put`）。缘由：大跌后 30 日 RV 被一两天跳空顶高，IV ÷ RV 门槛只放
+    # 最深虚值的翼过线（12-04 NVDA 60P 年化 1.7%、2 张占担保 $12,000 只收 $24）。门槛本身保留；15% 是主观设定，未经检验
+    "min_annual_yield_pct": 15.0,
     # v2：综合分 = 年化权利金 × (IV ÷ RV)。同一只里用它在「窗口内到期日 × 不高于接货价的合格行权价」中选那一张；
     # 担保额度不够都开时，也按它从高到低先开（用户 2026-11-06「年化也要考虑进去，要综合评价」；乘法不另设权重，公式本身是主观设定）
     "rank_by": "annual_yield_x_iv_rv",
@@ -72,13 +76,13 @@ def public_rules() -> dict:
     """页面 / 帮助页用的规则常量（取 CONFIG 当下的值，前端不另抄）。元组转列表以便 JSON。"""
     keys = ("universe", "accept_price", "placeholder_otm_pct", "starting_capital", "total_cap_pct", "sizing",
             "put_dte_range", "call_dte_range", "call_min_rise_pct", "max_spread_pct", "min_oi", "rv_window", "min_iv_rv",
-            "rank_by", "put_close_profit_pct")
+            "min_annual_yield_pct", "rank_by", "put_close_profit_pct")
     return {k: (list(CONFIG[k]) if isinstance(CONFIG[k], tuple) else (dict(CONFIG[k]) if isinstance(CONFIG[k], dict)
                                                                       else CONFIG[k])) for k in keys}
 
 
 #: 口径世代（手写常量，只在账本口径变时改）
-_VERSION = "0.45.850"          # v5：put 赚到权利金 90% 自动买回；0.45.810 = v4：开仓挪到盘中美东 15:30、按那一刻的报价成交；v3.2：新开仓只剩 NVDA；0.45.747 = v3.1：允许加仓（一只多个循环）；0.45.746 = v3：总额度按综合分装满、covered call 涨 5% 才卖且按综合分选；0.45.742 = v2；0.45.720 = v1
+_VERSION = "0.45.860"          # v6：put / covered call 加年化下限（低于 min_annual_yield_pct 不开）；0.45.850 = v5：put 赚到权利金 90% 自动买回；0.45.810 = v4：开仓挪到盘中美东 15:30、按那一刻的报价成交；v3.2：新开仓只剩 NVDA；0.45.747 = v3.1：允许加仓（一只多个循环）；0.45.746 = v3：总额度按综合分装满、covered call 涨 5% 才卖且按综合分选；0.45.742 = v2；0.45.720 = v1
 CONTRACT = 100
 
 
@@ -150,6 +154,7 @@ SKIP_REASONS = {
     "no_rv": "算不出标的实际波动率（日线取不到或不够 31 根）",
     "no_iv": "合格行权价都没有隐含波动率",
     "iv_below_rv": "隐含波动率 ÷ 实际波动率低于门槛（期权不比实际波动贵）",
+    "low_yield": "年化权利金低于下限（权利金太薄，不值得占用担保）",
     "no_bid": "该行权价没有买价（bid 为 0）",
     "bad_quote": "报价不合格（ask 缺失 / 倒挂）",
     "wide_spread": "点差超过上限",
@@ -262,7 +267,7 @@ def score_put(c: dict, dte: int, rv_pct: float, base: Optional[float] = None) ->
 
 def _best_by_score(cands: List[dict], window: Dict[str, int], rv: float,
                    base: Optional[float]) -> Tuple[Optional[Tuple[dict, Tuple[float, float, float]]], Optional[str]]:
-    """候选里取综合分最高的一张（put / call 共用）：要合格、有 IV、IV/RV ≥ 门槛；同分取更晚到期、再取更高行权价。
+    """候选里取综合分最高的一张（put / call 共用）：要合格、有 IV、IV/RV ≥ 门槛、年化 ≥ 下限（v6）；同分取更晚到期、再取更高行权价。
     都不合格 ⇒ (None, 候选顺序里第一张的原因)。"""
     best, best_key, first_reason = None, None, None
     for c in cands:
@@ -277,6 +282,9 @@ def _best_by_score(cands: List[dict], window: Dict[str, int], rv: float,
         if s[2] < CONFIG["min_iv_rv"] - 1e-12:
             first_reason = first_reason or "iv_below_rv"
             continue
+        if s[1] < CONFIG["min_annual_yield_pct"] - 1e-12:              # v6：年化下限（恰好等于下限算过）
+            first_reason = first_reason or "low_yield"
+            continue
         key = (round(s[0], 9), window[c["expiry"]], c["strike"])     # 圆整到 1e-9：纸面同分不让浮点尾数决定，交给同分规则
         if best_key is None or key > best_key:
             best, best_key = (c, s), key
@@ -286,7 +294,7 @@ def _best_by_score(cands: List[dict], window: Dict[str, int], rv: float,
 def pick_put(contracts: List[dict], spot: float, accept: Optional[float], as_of: str,
              rv_pct: Optional[float] = None) -> Tuple[Optional[dict], Optional[str], dict]:
     """卖哪一张 put（v2，用户 2026-11-06 定）：候选 = 期限窗口内**所有**到期日 × **不高于接货价**的行权价，
-    要合格（bid / 点差 / OI）、有 IV、且 IV ÷ RV ≥ 门槛；在候选里取**综合分（年化 × IV/RV）最高**的那一张
+    要合格（bid / 点差 / OI）、有 IV、且 IV ÷ RV ≥ 门槛、年化 ≥ 下限（v6，`low_yield`）；在候选里取**综合分（年化 × IV/RV）最高**的那一张
     （同分取更晚到期、再取更高行权价，结果与输入顺序无关）。
 
     返回 (选中的合约 | None, 没选中的原因码 | None, 附加信息)。附加信息带 accept_price / source / rv_pct，选中时另带
@@ -330,7 +338,7 @@ def call_rise_ok(assigned_price: float, close: Optional[float]) -> Tuple[Optiona
 def pick_call(contracts: List[dict], basis_floor: float, spot: Optional[float], as_of: str,
               rv_pct: Optional[float] = None) -> Tuple[Optional[dict], Optional[str], dict]:
     """卖哪一张 covered call（v3，用户 2026-11-06 定「和卖 put 一样看综合条件」）：候选 = 期限窗口内**所有**到期日 ×
-    行权价 ≥ max(成本底线, 现价) 的 call，要合格、有 IV、IV/RV ≥ 门槛；取综合分（年化 × IV/RV，年化按现价）最高的那一张，
+    行权价 ≥ max(成本底线, 现价) 的 call，要合格、有 IV、IV/RV ≥ 门槛、年化（按现价）≥ 下限（v6）；取综合分（年化 × IV/RV，年化按现价）最高的那一张，
     同分规则与 put 相同。返回 (合约 | None, 原因码 | None, 附加信息)。涨没涨的闸在调用方（`call_rise_ok`）。"""
     rv = _pos(rv_pct)
     px = _pos(spot)

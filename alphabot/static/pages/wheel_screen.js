@@ -63,6 +63,8 @@ function chainFailText(c) {
   let facts = "";
   if (c.reason === "iv_below_rv")
     facts = `；门槛 ${isNum(c.min_iv_rv) ? num(c.min_iv_rv, 2) : "—"}，30 日实际波动 ${isNum(c.rv_pct) ? num(c.rv_pct, 1) + "%" : "—"}（收盘截至 ${c.rv_end || "—"}）`;
+  if (c.reason === "low_yield")
+    facts = `；下限年化 ${isNum(c.min_annual_yield_pct) ? num(c.min_annual_yield_pct, 0) + "%" : "—"}`;
   if (!c.reason_per_contract) return `没选出合约：${c.reason_text}` + accept;
   return `没有合格合约。不高于接货价的档里，最高行权价、最晚到期那张的原因：${c.reason_text}${facts}` + accept;
 }
