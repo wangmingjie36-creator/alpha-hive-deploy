@@ -258,6 +258,10 @@ class TestResultReachesAlerts:
         snap["counters"]["history_fill"] = {"still_missing": {}, "by_path": {}}
         # 全局标的共享表同理（v0.45.775：扫描开头开、每轮都写）；缺它 ⇒ checks_skipped。健康 = 没有整轮没取到的键
         snap["counters"]["shared_quotes"] = {"keys": 2, "fetches": 2, "hits": 58, "failed_attempts": 0, "gave_up": [], "unfilled": []}
+        # 卖权行权价账本本轮记录数同理（2026-12-07：日报钩子推进来）；缺它 ⇒ checks_skipped。健康 = 30 只里 1 只不可得
+        snap["counters"]["sell_strike"] = {"as_of": "2026-09-14", "n_tickers": 30, "per_tenor": {
+            tn: {"recorded": 29, "unavailable_n": 1, "unavailable_reasons": {"stale_vintage": 1},
+                 "unavailable_tickers": {"BRK-B": "stale_vintage"}, "errors": 0} for tn in ("monthly", "weekly")}}
         a, msgs = self._alerts(tmp_path, snap)
         assert not any("origin/main（" in m or "同步未执行" in m or "gh-pages 部署失败" in m for m in msgs), msgs
         assert not a.checks_skipped, a.checks_skipped

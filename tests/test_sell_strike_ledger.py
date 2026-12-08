@@ -660,6 +660,28 @@ class TestRunForDate:
         assert rec[0]["env"]["sign_at_spot"] == "positive"
         assert rec[0]["ladder"]["put"]["0.20"]["short"] is not None
 
+    def test_run_stats_registered(self, tmp_path, monkeypatch):
+        """2026-12-07：本轮每档记了几行、逐票不可得原因在源头登记（日报钩子经 scan_timing.note_counter 推进 counters.sell_strike）。
+        变异：run_for_date 不调 `_record_run_stats` ⇒ stats() 仍是 None；票名 / 原因写错档。"""
+        LG.reset_stats()
+        assert LG.stats() is None   # 没跑过 ⇒ None，不是 {}
+
+        def fetch(t, *, as_of):
+            return (None, "stale_vintage") if t == "BBB" else (_raw(t, as_of), None)
+
+        LG.run_for_date(AS_OF, tickers=["AAA", "BBB"], upcoming_fn=_no_earnings,
+                        fetch_fn=fetch, bars_fn=lambda t: None, state_dir=tmp_path)
+        try:
+            s = LG.stats()
+            assert s["as_of"] == AS_OF and s["n_tickers"] == 2
+            for tn in LG.TENORS:
+                v = s["per_tenor"][tn]
+                assert (v["recorded"], v["unavailable_n"]) == (1, 1)
+                assert v["unavailable_reasons"] == {"stale_vintage": 1}
+                assert v["unavailable_tickers"] == {"BBB": "stale_vintage"}
+        finally:
+            LG.reset_stats()
+
     def test_record_failure_in_one_tenor_is_reported_not_raised(self, tmp_path, monkeypatch):
         """一档写盘失败 ⇒ 进 errors、另一档照常。变异：record 不包 try（异常冒出 run_for_date）。"""
         real = LG._record_rows

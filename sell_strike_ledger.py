@@ -998,9 +998,44 @@ def run_for_date(as_of: str, *, tickers=None, upcoming_fn=None, state_dir=None,
             _log.warning("卖权账本 %s %s 结算失败: %s", as_of, tenor, exc)
         per_tenor[tenor] = out
 
+    unavail_by_ticker = {tenor: {r["ticker"]: r.get("unavailable_reason") for r in new_rows[tenor]
+                                 if r.get("status") != "recorded"} for tenor in TENORS}
+    _record_run_stats(as_of, len(tickers), per_tenor, unavail_by_ticker)
     return {"as_of": as_of, "n_tickers": len(tickers), "per_tenor": per_tenor,
             "fetch_reasons": dict(fetch_reasons), "fetch_aborted": aborted,
             "elapsed_sec": round(time.monotonic() - t0, 3)}
+
+
+# ─────────────────────────────── 运行观测（2026-12-07）
+# 日报钩子只在某一档 **0 行**时打 warning；2026-11-24 起 CBOE 约 16 只停更，账本每天只记 10~14/30、
+# 一半样本悄悄没了，没有任何东西响。这里在源头登记本进程最近一次 run_for_date 的记录数与逐票不可得原因，
+# 日报钩子经 `scan_timing.note_counter` 推进 `counters.sell_strike` ⇒ alert_manager `_check_sell_strike_coverage`（不可得占比超线 ⇒ P2）。
+# 只数「这一批记了几行」，不碰结算 / 检验结果（预注册盲化不受影响）。本进程没跑过 ⇒ None。
+_RUN_STATS: Optional[dict] = None
+
+
+def _record_run_stats(as_of: str, n_tickers: int, per_tenor: Dict[str, dict],
+                      unavail_by_ticker: Dict[str, Dict[str, Optional[str]]]) -> None:
+    global _RUN_STATS
+    _RUN_STATS = {
+        "as_of": as_of, "n_tickers": n_tickers,
+        "per_tenor": {tn: {"recorded": int(v.get("recorded") or 0),
+                           "unavailable_n": sum((v.get("unavailable") or {}).values()),
+                           "unavailable_reasons": dict(v.get("unavailable") or {}),
+                           "unavailable_tickers": dict(sorted(unavail_by_ticker.get(tn, {}).items())),
+                           "errors": len(v.get("errors") or [])}
+                      for tn, v in per_tenor.items()},
+    }
+
+
+def stats() -> Optional[dict]:
+    """本进程最近一次 `run_for_date` 的记录数观测（见上方注释）；没跑过 ⇒ None（不写 {}：空 dict 会被读成「零不可得」）。"""
+    return None if _RUN_STATS is None else json.loads(json.dumps(_RUN_STATS))
+
+
+def reset_stats() -> None:
+    global _RUN_STATS
+    _RUN_STATS = None
 
 
 # ─────────────────────────────── 独立单位与检验

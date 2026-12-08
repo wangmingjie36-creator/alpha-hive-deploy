@@ -67,11 +67,29 @@ def phases() -> Dict[str, float]:
         return {k: round(v, 3) for k, v in _phases.items()}
 
 
+# 由调用方**推**进来的计数（2026-12-07）。`counters()` 其余各项是本模块去 import 各模块拉的；
+# 卖权账本受 AST 火墙约束（只许日报钩子与 MCP import 卖权模块，`tests/test_sell_strike_integration.py`），
+# 所以由日报钩子 `_post_scan_notify` 调 `note_counter("sell_strike", sell_strike_ledger.stats())` 推过来。
+# 键固定、缺省 None（没推 = 本进程没跑那一步 ⇒ alert_manager 记 checks_skipped，不读成「零不可得」）。
+_PUSHED_COUNTERS = ("sell_strike",)
+_pushed: Dict[str, Optional[dict]] = {k: None for k in _PUSHED_COUNTERS}
+
+
+def note_counter(name: str, value: Optional[dict]) -> None:
+    """登记一项推进来的计数；名字不在 `_PUSHED_COUNTERS` 里 ⇒ ValueError（拼错就静默丢失 = 又一个没人会红的观测点）。"""
+    if name not in _PUSHED_COUNTERS:
+        raise ValueError(f"note_counter 只接受 {_PUSHED_COUNTERS}，收到 {name!r}")
+    with _lock:
+        _pushed[name] = json.loads(json.dumps(value)) if value is not None else None
+
+
 def reset() -> None:
     global _code_version_at_start
     with _lock:
         _phases.clear()
         _code_version_at_start = None
+        for k in _PUSHED_COUNTERS:
+            _pushed[k] = None
 
 
 # ───────────────────────────────────────────── 计数器
@@ -120,6 +138,12 @@ def counters() -> Dict[str, Optional[dict]]:
     扫描只在开头取一次本轮快照（`alpha_hive_daily_report._fetch_scan_macro`），Guard / 日报 / 网站都读那一份 ⇒ calls 应恰为 1；
     ≠ 1 ⇒ alert_manager P2（有读者绕过快照自己取 ⇒ 同一轮可能出现两份宏观，09-29 / 10-22 的形状）。
 
+    `sell_strike`（2026-12-07）：卖权行权价账本本轮每档记录 / 不可得行数与逐票原因，由日报钩子经 `note_counter` 推进来；
+    不可得占比超过 `alert_manager.SELL_STRIKE_UNAVAILABLE_P2` ⇒ P2（此前只有整档 0 行才响）。没推 ⇒ None。
+
+    `cboe` 里的 `stale_tickers`（2026-12-07）：扫描结束时**仍**陈旧的标的 → 文件停在哪天、应为哪天；
+    落后 ≥ `alert_manager.CBOE_STALL_SESSIONS_P1` 个交易日 ⇒ P1「CBOE 停更」。
+
     `cboe_raw`（v0.45.333）：卖权行权价账本取原始链（`fetch_cboe_raw_contracts`）各出口的次数——
     ok / snapshot_mode / stale_vintage / payload_unavailable / vintage_mismatch / vintage_unverifiable /
     price_unavailable / no_parseable_contracts 分开数，不折叠。此前这组计数只有 cboe_options 自己和
@@ -136,6 +160,8 @@ def counters() -> Dict[str, Optional[dict]]:
                                       "event_rows": None, "yf_daily": None,
                                       "price_nonfinite": None, "macro_context": None,
                                       "shared_quotes": None, "pc_near_nasdaq": None}
+    with _lock:
+        out.update({k: _pushed[k] for k in _PUSHED_COUNTERS})   # 2026-12-07：推进来的计数（见 note_counter）
     try:
         import pc_near_nasdaq   # v0.45.823：不过滤 P/C 的 Nasdaq 补算（待补 / 补上 / canary / 各原因）；本进程没跑过 ⇒ None
         out["pc_near_nasdaq"] = pc_near_nasdaq.stats()

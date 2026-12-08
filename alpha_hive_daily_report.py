@@ -1335,6 +1335,10 @@ class AlphaHiveDailyReporter:
             import sell_strike_report as _ssr
             _ss = _ssl.run_for_date(self.date_str, tickers=sorted(swarm_results.keys()),
                                     upcoming_fn=self._earnings_date_from_swarm(swarm_results, self.date_str))
+            # 2026-12-07：本轮每档记录数与逐票不可得原因登记进 scan_timing 的 `counters.sell_strike` ⇒
+            # alert_manager `_check_sell_strike_coverage`（不可得占比超线 ⇒ P2；此前只有整档 0 行才响）。
+            # 由本钩子推过去、不让 scan_timing import 卖权模块（AST 火墙只放行本钩子与 MCP）。
+            _timing.note_counter("sell_strike", _ssl.stats())
             _ss_pt = _ss.get("per_tenor") or {}
             _ss_m, _ss_w = _ss_pt.get("monthly") or {}, _ss_pt.get("weekly") or {}
             # 放弃 / 取不到 K 线 / 待结算（其中过期）都打出来：Twelve Data key 过期时「结算 0」
