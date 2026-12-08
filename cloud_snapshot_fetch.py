@@ -34,7 +34,7 @@
     python3 cloud_snapshot_fetch.py --tickers NVDA,AMD   # 调试子集
 
 退出码：0=全部成功；1=部分失败或 vintage 异常（详见 manifest）；2=完全失败/无产出
-（含「连续 3 个标的 vintage 陈旧」的市场级中止——此时 tickers_ok=0，routine 不提交）。
+（含「全员 vintage 陈旧」的市场级判定——此时 tickers_ok=0，routine 不提交）。
 """
 
 import os
@@ -51,9 +51,14 @@ SCHEMA_VERSION = 1
 
 _ET = ZoneInfo("America/New_York")
 
-# 连续多少个标的 vintage 陈旧就判定为市场级问题（休市/盘前触发）并中止。
-# 逐个跑完只是白烧 30 次网络请求，结论不会变。
-_STALE_ABORT_STREAK = 3
+# 市场级判定（休市/盘前触发）= 跑完全部标的后**一个新鲜的都没有、且全是陈旧**。
+#
+# 2026-12-07 之前是「连续 3 个陈旧就中止」：省的只是休市日那 ~30 次请求，代价却是
+# 把「CBOE 个别符号 CDN 卡死」误判成休市。2026-11-24 起 ABBV/BILI/BRK-B/COST
+# 卡死且按字母序挨在一起，AMC/AMZN 新鲜之后 BILI、BRK-B、COST 三连就触发中止，
+# 后面 20 多只一个都没抓 ⇒ 每天只落 2/30，连续两周。
+# 判据：**只要有一只新鲜，就证明这一天开市且 CBOE 已发布**，其余陈旧只能是个别卡死。
+# 有一只 vintage 无法核实（字段缺失）也不算「全员陈旧」——证不出来 ≠ 证明陈旧。
 
 
 class StaleVintageError(RuntimeError):
@@ -206,7 +211,6 @@ def main() -> int:
     # 跳过一天永久没有），prev_day_close 也不受影响；只是 price_at_fetch 不能当收盘用。
     # 列进 manifest 是为了让「这天有几只价不可用」机器可查，不必逐个打开标的文件。
     stale_intraday = []
-    stale_streak = 0
     abort_reason = None
 
     # ── 每标的期权快照 ────────────────────────────────────────────
@@ -218,7 +222,6 @@ def main() -> int:
                 json.dump(data, f, ensure_ascii=False, separators=(",", ":"))
             os.replace(path + ".tmp", path)
             ok.append(t)
-            stale_streak = 0
             mark = ""
             if data.get("vintage_status") != "ok":
                 unverifiable.append(t)
@@ -230,17 +233,9 @@ def main() -> int:
         except StaleVintageError as e:
             failed[t] = f"StaleVintageError: {e}"
             stale.append(t)
-            stale_streak += 1
             print(f"  [{i:2d}/{len(tickers)}] {t} ✗  {failed[t]}", file=sys.stderr)
-            if stale_streak >= _STALE_ABORT_STREAK:
-                abort_reason = "stale_vintage"
-                print(f"  ⛔ 连续 {stale_streak} 个标的 vintage 陈旧 → 判定为市场级"
-                      f"（休市/盘前触发），中止抓取（此前已落盘 {len(ok)} 个）",
-                      file=sys.stderr)
-                break
         except Exception as e:  # noqa: BLE001 —— per-ticker 隔离，manifest 记明细
             failed[t] = f"{type(e).__name__}: {e}"
-            stale_streak = 0
             print(f"  [{i:2d}/{len(tickers)}] {t} ✗  {failed[t]}", file=sys.stderr)
         time.sleep(0.5)  # 温和限速；CBOE 无认证端点，别做坏邻居
 
@@ -274,7 +269,9 @@ def main() -> int:
     # 重试 —— 那段本身要跑 20~30 秒，等于免费争取到一个时间窗，
     # 常见情况下不增加任何额外耗时。云沙箱里 yfinance 不通，
     # 拿不到就只能弃掉（本机扫描有 yfinance 降级链，见 cboe_options v0.45.39）。
-    if stale and not abort_reason:
+    # 补抓对全员陈旧同样照跑：收盘刚过时 CDN 可能整体滞后，休市日多花的
+    # ~30 次请求换这个窗口划算；「是不是休市」放到补抓**之后**再判。
+    if stale:
         import cboe_options as _co
         print(f"\n🔁 补抓 {len(stale)} 个此前 vintage 陈旧的标的：{', '.join(stale)}")
         recovered = []
@@ -304,6 +301,13 @@ def main() -> int:
         if stale:
             print(f"   仍陈旧（CDN 卡死，非滞后）：{', '.join(stale)}")
         unverifiable_all = bool(ok) and len(unverifiable) == len(ok)
+
+    # 市场级判定：补抓后仍一只都没落盘，且失败的全是陈旧（不是网络错误）⇒ 休市/盘前。
+    # 判据见模块顶部「市场级判定」注释。混着网络错误就不贴这个标签，免得掩盖故障。
+    if stale and not ok and len(stale) == len(failed):
+        abort_reason = "stale_vintage"
+        print(f"  ⛔ {len(stale)}/{len(tickers)} 个标的 vintage 全员陈旧、无一新鲜 → "
+              f"判定为市场级（休市/盘前触发），不落盘", file=sys.stderr)
 
     market["degraded_sections"] = _degradation_check(market.get("cboe"))
     with open(os.path.join(day_dir, "market.json"), "w") as f:
