@@ -172,6 +172,7 @@ def pick_for_accept(contracts: Sequence[dict], spot: float, accept: Optional[flo
         # `reason_per_contract`：`pick_put` 在进到逐张打分之前就退出的三个码说的是整只标的；其余是「都不合格时最高行权价、
         # 最晚到期那一张」的原因——卡片照这个区别措辞，不把一张的原因说成每一张的
         return {**out, "ok": False, "reason": why, "reason_text": W.SKIP_REASONS.get(why), "min_iv_rv": W.CONFIG["min_iv_rv"],
+                "min_annual_yield_pct": W.CONFIG["min_annual_yield_pct"],
                 "reason_per_contract": why not in ("no_strike", "no_expiry", "no_rv")}
     dte = W._dte(as_of, c["expiry"])
     bid, ask = float(c["bid"]), float(c["ask"])
@@ -264,4 +265,4 @@ def public_rules() -> dict:
             "max_watch": MAX_WATCH, "dd52_window": DD52_WINDOW, "dd3m_window": DD3M_WINDOW, "vol_window": VOL_WINDOW,
             "fwd_window": FWD_WINDOW, "max_spread_pct": W.CONFIG["max_spread_pct"], "min_oi": W.CONFIG["min_oi"],
             "put_dte_range": list(W.CONFIG["put_dte_range"]), "min_iv_rv": W.CONFIG["min_iv_rv"], "rv_window": W.CONFIG["rv_window"],
-            "placeholder_otm_pct": W.CONFIG["placeholder_otm_pct"], "reasons": dict(REASONS)}
+            "min_annual_yield_pct": W.CONFIG["min_annual_yield_pct"], "placeholder_otm_pct": W.CONFIG["placeholder_otm_pct"], "reasons": dict(REASONS)}
