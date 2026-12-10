@@ -151,7 +151,7 @@ export async function premium(body, d, t, routeAlive, force = false) {
       fill(body, noticeBox(), panel(null, {}, h("div", { class: "empty" }, "溢价不可得。"), auto ? autoBtn() : null,
         h("p", { class: "callout warn" }, `原因：${reasonZh(r.reason)}`),
         h("p", { class: "small muted" }, r.reason === "stale_vintage"
-          ? "CBOE 的延迟文件还停在上一交易日（开盘后一段时间常见）——不拿昨天的链冒充今天，稍后点「重新拉取」。"
+          ? "CBOE 的延迟文件还停在上一交易日，Yahoo 备用源这一场也还没有成交（开盘后一段时间常见；指数不走 Yahoo）——不拿昨天的链冒充今天，稍后点「重新拉取」。"
           : "期权链拿不到时整页不算，不给半张表。")));
       return;
     }
@@ -161,6 +161,8 @@ export async function premium(body, d, t, routeAlive, force = false) {
     const p = r.params || {};
     const def = rules.defaults || {};
     const ch = r.chain || {};
+    // v0.45.862：CBOE 文件陈旧时链来自 Yahoo 备用源——Δ 由 IV 按 BS 现算、没有 IV30，页头说清楚
+    const yahoo = String(ch.underlying_price_source || "").startsWith("yfinance");
 
     // ── 页头：这只票的波动率
     const rvCell = (x) => (isNum(x?.value) ? `${pct(x.value)}（${x.start?.slice(5)}–${x.end?.slice(5)}）` : `不可得（${reasonZh(x?.reason)}）`);
@@ -181,12 +183,13 @@ export async function premium(body, d, t, routeAlive, force = false) {
       ["财报日", earn(r.earnings)],
     ];
     const head = panel("这只票的波动率", {
-      sub: `报价 ${quoteAt(ch.payload_last_trade_time) ? `${quoteAt(ch.payload_last_trade_time)} ET` : ch.as_of}（${ch.session_live ? "盘中，15 分钟延迟" : "收盘后快照"}），现价 ${money(ch.underlying_price)}；日线 ${bars.source || "—"} 截至 ${bars.last_date || "—"}；取于 ${timeAgo(r.cache_age_sec)}` },
+      sub: `报价 ${yahoo ? "Yahoo 备用源 " : ""}${quoteAt(ch.payload_last_trade_time) ? `${quoteAt(ch.payload_last_trade_time)} ET` : ch.as_of}（${ch.session_live ? "盘中，15 分钟延迟" : "收盘后快照"}），现价 ${money(ch.underlying_price)}；日线 ${bars.source || "—"} 截至 ${bars.last_date || "—"}；取于 ${timeAgo(r.cache_age_sec)}` },
       ch.no_bids ? h("p", { class: "callout warn" }, `${reasonZh(ch.no_bids)}。到期日表的 IV / RV 照常，合约表与首选要等`,
         ch.no_bids === "off_hours_no_bids" ? "开盘（美东 9:30）后点右上角「重新拉取」，或打开下面的「自动刷新」。" : "下一份 CBOE 文件，稍后再刷新。") : null,
       !bars.available ? h("p", { class: "callout warn" }, `日线不可得（${reasonZh(bars.reason)}）：所有 RV 与 IV/RV 显示为「—」，表仍列出、不按 0 排。`) : null,
       bars.available && (bars.gaps_in_windows || []).length ? h("p", { class: "callout warn" }, `日线缺 ${bars.gaps_in_windows.join("、")}：跨过它的 RV 窗口不可得（到期日表里写着是哪几个）。`) : null,
       bars.available && bars.lag_sessions > 0 ? h("p", { class: "callout warn" }, `日线截至 ${bars.last_date}，落后 ${bars.lag_sessions} 个交易日：RV 照算，但用的是到那天为止的数据。`) : null,
+      yahoo ? h("p", { class: "callout" }, "这只票的 CBOE 文件陈旧，这一页用的是 Yahoo 备用链：约 15 分钟延迟，没有交易所的 Δ（按 IV 用 BS 现算），没有 IV30；Yahoo 求解失败的 IV 当缺失、那些合约不进表。CBOE 恢复后自动改回。") : null,
       r.demo ? h("p", { class: "callout" }, "演示模式：合成链与合成日线，不读卖权账本的财报日 / IV 历史 / VRP 账本。") : null,
       table([{ label: "项", render: (x) => x[0] }, { label: "值", render: (x) => x[1] }], kv));
 

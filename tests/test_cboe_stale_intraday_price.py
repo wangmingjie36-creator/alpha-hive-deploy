@@ -198,7 +198,7 @@ class TestPipelineDefers:
     def test_cboe_source_defers_without_tripping_breaker_or_fetching_history(self, monkeypatch):
         import data_pipeline as dp
         payload = _p(26.225, "2026-09-11T12:10:00")
-        monkeypatch.setattr(co, "_fetch_cboe_payload", lambda t, timeout=15: payload)
+        monkeypatch.setattr(co, "_fetch_cboe_payload", lambda t, timeout=15, **_k: payload)
         monkeypatch.setattr(co, "_et_now", lambda: SCAN_ET)
         hist_calls = []
         monkeypatch.setattr(dp, "_fetch_history_metrics", lambda t, session_close=None: hist_calls.append(t))
@@ -212,7 +212,7 @@ class TestPipelineDefers:
     def test_cboe_source_fresh_close_not_deferred(self, monkeypatch):
         import data_pipeline as dp
         monkeypatch.setattr(co, "_fetch_cboe_payload",
-                            lambda t, timeout=15: _p(26.06, "2026-09-11T15:59:59"))
+                            lambda t, timeout=15, **_k: _p(26.06, "2026-09-11T15:59:59"))
         monkeypatch.setattr(co, "_et_now", lambda: SCAN_ET)
         monkeypatch.setattr(dp, "_fetch_history_metrics", lambda t, session_close=None: None)
         d = dp.CBOESource().fetch("T")

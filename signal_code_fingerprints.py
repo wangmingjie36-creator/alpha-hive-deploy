@@ -407,6 +407,15 @@ ACKS: List[Tuple[str, str, str, str]] = [
      "旧域名跟跳转与新域名直取的 data 段 SHA-256 相同（12766 个合约）；重试、陈旧判定、进程缓存、_cboe_symbol、URL 不变。"
      "403 起于 11-19 扫描（15:23 完成；scan_timing 记 CBOE fetches=39、failed=0，另 9 次 BILI 陈旧拒收与本次无关）之后，无扫描日受影响。"
      "**用户 2026-11-20 在对话里选 no_value_change**；不登记边界"),
+    # v0.45.862：CBOESource 对陈旧 CBOE 文件（stale_vintage）不再记熔断失败
+    ("price.fields",    "ce61280c858da9c6", "measurement_fix",
+     "v0.45.862：data_pipeline.CBOESource.fetch 以 on_stale=\"raise\" 调 _fetch_cboe_payload，捕获 CboeStaleVintageError ⇒ "
+     "record_success 并返回 None 交下一个源（与同函数里 STALE_INTRADAY 的既有理由一致）；网络失败 / 空链仍 record_failure。"
+     "修的是取数路由的测量误差：2026-11-24 起 CBOE 大半票的延迟文件不再刷新，陈旧被当成失败，连撞 3 只就熔断，把其余 CBOE 仍正常的票"
+     "一起推去 yfinance（生产日志 alpha_hive.log 现存部分 CB-cboe「closed → open」共 26 次；12-09 扫描开跑 23 秒内 3 次，每次紧跟在陈旧告警之后：QCOM / VKTX / BILI 陈旧 ⇒ 打开）。陈旧票本身的结果不变（照旧交下一个源）；"
+     "变的是熔断期间被连带的健康票改回 CBOE 取价，数值有小差异、不是逐位不变（所以不是 no_value_change）。函数本身不换。"
+     "守卫 tests/test_breaker_isolation.py::TestCboeStaleFileDoesNotTripBreaker（含网络失败照样熔断的正对照）。"
+     "**用户 2026-12-09 在对话里选 measurement_fix**；不登记边界"),
 ]
 
 NON_BOUNDARY_KINDS = frozenset({"baseline", "measurement_fix", "no_value_change", "coverage"})

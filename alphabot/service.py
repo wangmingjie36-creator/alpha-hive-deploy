@@ -91,40 +91,18 @@ SNAPSHOT_STRIKE_BAND = 0.12
 # `intraday/<日期>/<T>.chain.json.gz` ⇒ 一天只留最后一份（收盘前最后一拍）。快照本身只存汇总值，
 # 没有逐合约 OI / IV 就没法做「换掉昨天的 OI 重算 Zero Gamma」这类日间拆解（11-24 NVDA 实测只能用排除法）。
 CHAIN_ARCHIVE_SUFFIX = ".chain.json.gz"
-#: CBOE 报 `stale_vintage`（文件还停在上一交易日）时，这些票改拉 yfinance（`alphabot.yf_chain`，v0.45.603）。
-#: NVDL（2026-10-22）：它的 CBOE 文件整个上午不更新，同一时刻 yfinance 有 15 分钟延迟的成交。
-#: BILI（2026-10-27）：CBOE 文件盘中不更新（一个时点实测：12:47 ET 时文件还是昨天 23:22 ET 生成的；刷新时刻待验证），
-#: 卖权账本约 20 个扫描日里 15 个记 `stale_vintage`。⚠️ BILI 的 Yahoo 链出过坏数据（10-12 OI 清零、put/call 298.46），
-#: 所以备用源对**每一张**链先过 `oi_staleness`、OI 陈旧 / 判不了就拒收（见 `yf_chain` docstring）。加票：页面上点
-#: 「这只改用 Yahoo」（存设置，v0.45.846，见下面 `YF_EXTRA_MAX` 上方的说明）；要随代码发布给所有安装才改这里；
-#: **只对 Alpha Bot 里走 `_chain_fetch` 现取链的地方生效**（标的页——溢价子页除外——、盘中快照、接货筛选「取链」、
-#: 跨式页盘中水平、对话里的现算查询）——总览读账本；溢价子页（`_premium_fetch`）、卖权账本、接货账本与日报仍只认 CBOE
-#: （BILI 在账本里仍会记不可得，这是预注册的数据源，不换）。CBOE 一恢复就自动改回 CBOE。
-#: 2026-11-24（用户定「Alpha Bot 陈旧的卖权也改成对的」）：CBOE 自 11-20 起收盘后只刷新一部分票，其余的文件停在当日
-#: 盘中（11-23 有 16 只，美东 10:09–11:53 之后再没更新，11-24 收盘后仍是原样）⇒ 次日现算页一律 `stale_vintage`。
-#: 这批票 + VKTX（文件停在 11-20）加进名单：CBOE 一恢复正常自动改回，备用源每张链仍先过 `oi_staleness`。
-#: 取证与成因见 auto-memory `alpha-hive-cboe-stale-intraday.md`；名单是「近期出现过」的票，下一批陈旧的票要再加。
-#: 2026-12-01（v0.45.841，用户定「加 XOM」）：XOM 的 CBOE 文件停在 11-24 收盘，标的页现算 `stale_vintage`；
-#: 当天 30 只自选里陈旧的 19 只，只有它不在名单里。Yahoo 链实测 463 个合约、OI 判据占比 0.98，过得了。
-_CBOE_STALE_2026_11 = ("ABBV", "BRK-B", "COST", "CRCL", "CRM", "CVX", "DE", "ENPH", "JNJ", "NEE", "QCOM", "SNOW",
-                       "T", "TMO", "TMUS", "VZ", "VKTX", "XOM")
-#: 常年陈旧的票（盘中几乎必走 Yahoo）：一直不盯盘。其余名单票只是偶尔陈旧——盯不盯看**最近一次实际取链走了哪个源**
-#: （`AlphaBotService.watch_needs_yahoo`）。名单管「谁可以兜底」，别拿整张名单当盯盘禁令（817 这么做过，
-#: 把 CBOE 当时正常的票也一起禁了）。
+#: CBOE 报 `stale_vintage`（文件还停在上一交易日）时改拉 yfinance（`alphabot.yf_chain`，v0.45.603）。
+#: **v0.45.862（用户 2026-12-09 定 A1）起任何票都兜底**（指数除外：`yf_chain` 没接指数），不再要「名单内」：
+#: 11-24 起 CBOE 大半票的文件停更，12-09 连 NVDA / TSLA / MSFT 这批盘中也不刷新了（30 只里只有 WMT 有当日成交），
+#: cboe.com 已改版成服务端渲染、不再读这批 JSON（恢复预期低，待验证）。此前的做法 A（v0.45.846：内置名单 +
+#: 页面「这只改用 Yahoo」按钮追加）随之退役——名单不再影响取链，按钮与设置键 `yf_fallback_extra` 都拿掉了。
+#: 开盘头二十分钟左右（CBOE 延迟文件还没翻日）每只票都判陈旧、都会去拉 Yahoo：用户同日定「全天都走，和名单票一样」，
+#: 不加开盘跳过。备用源每张链仍先过 `oi_staleness`（OI 陈旧 / 判不了整份拒收，见 `yf_chain` docstring）；
+#: CBOE 一恢复就自动改回。用在走 `_chain_fetch` 的地方（标的页、溢价子页（v0.45.862 起）、盘中快照、接货筛选
+#: 「取链」、跨式页盘中水平、对话里的现算查询）；总览读账本；**卖权账本、接货账本与日报仍只认 CBOE**（预注册的数据源）。
+#: 常年陈旧、恒不盯盘的票（逐分钟拍会把 Yahoo 打到限流）。其余票盯不盯看**最近一次实际取链走了哪个源**
+#: （`AlphaBotService.watch_needs_yahoo`）——别拿「可能陈旧」当盯盘禁令（817 拿整张名单这么做过，把 CBOE 正常的票也禁了）。
 YF_NO_WATCH_TICKERS = frozenset({"NVDL", "BILI"})
-YF_FALLBACK_TICKERS = frozenset({*YF_NO_WATCH_TICKERS, *_CBOE_STALE_2026_11})
-#: 上面是**内置**名单（随代码发布）。v0.45.846 起另有一份**你在页面上追加的**（设置 `yf_fallback_extra`，标的页陈旧时的
-#: 「这只改用 Yahoo」按钮写它）：生效名单 = 两者之和（`AlphaBotService.yf_fallback_tickers`）。语义不变——仍是「名单内
-#: 且 CBOE 陈旧才用」，只是加票不用再发版。追加的票按「偶尔陈旧」对待（盯不盯看最近一次取链走了哪个源）；要「恒不盯」
-#: 仍得进 `YF_NO_WATCH_TICKERS`。
-YF_EXTRA_MAX = 60
-#: 开盘后这么久之内（美东时刻）`stale_vintage` 是人人如此（CBOE 延迟约 15 分钟，文件还没翻日），不是这只票的文件卡住了：
-#: 这段时间不给「改用 Yahoo」按钮，免得把「人人如此」误当成「这只票卡住了」加进名单。
-#: ⚠️ 这只管**加**的那一刻。票一旦在名单里（内置的也一样），每天开盘头这一阵它都算陈旧、都会去拉 Yahoo——
-#: `_chain_fetch` 没有时刻判断，这就是「名单内且陈旧才用」的本义（NVDL 开盘那两轮就常是 `yf_rate_limited`）；
-#: 加进盘中关注列表的票 ⇒ 每个交易日早上多两次 Yahoo 取链，撞上限流会让所有走 Yahoo 的功能停 180 秒。
-#: 用户 2026-12-02 看过这一点后定「保持现状」（不给追加的票加开盘跳过）。
-YF_ADD_AFTER_ET = dtime(9, 50)
 #: 「最近一次取链见到 CBOE 陈旧」这个判断管多久（秒）：过了就放盯盘再试一次（否则盯盘一被拒就没人再取链、CBOE 恢复了
 #: 也看不到）。取缺省轮询间隔 ⇒ 间隔不超过它时，仍陈旧的票被盯盘试拍得不比常规轮询更密；间隔设成 30 / 60 分钟时，
 #: 盯着的那一只仍约每这么久试拍一次（比常规轮询密）
@@ -379,7 +357,7 @@ class AlphaBotService:
     def __init__(self, *, fetch_fn=None, bars_fn: Optional[Callable[[str], dict]] = None,
                  clock: Callable[[], float] = time.monotonic, demo: bool = False,
                  ledger_dir=None, live_ttl: float = LIVE_TTL_SEC, state_dir=None,
-                 straddle_root=None, straddle_quote_fn=None, now_fn: Optional[Callable[[], datetime]] = None,
+                 straddle_root=None, straddle_quote_fn=None, straddle_nasdaq_fn=None, now_fn: Optional[Callable[[], datetime]] = None,
                  premium_root=None, beta_long_fn=None, wheel_prices_fn=None,
                  completed_session_fn: Optional[Callable[[], Optional[str]]] = None, compare_root=None,
                  ohlc_fn=None, minute_fn=None, thesis_fetch_fn=None, thesis_config_path=None,
@@ -518,6 +496,9 @@ class AlphaBotService:
         # 跨式账本页（v0.45.424）：数据根 None ⇒ PATHS.home（调用时求值）；报价函数 None ⇒ cboe_options.quote_held
         self.straddle_root = straddle_root
         self.straddle_quote_fn = straddle_quote_fn
+        # v0.45.862（用户 2026-12-09 定 A2）：CBOE 取不到（`WHEEL_NASDAQ_FALLBACK_REASONS`）时改问纳斯达克，同接货页。
+        # None ⇒ 生产缺省接线（只在没注入 `straddle_quote_fn`、非演示时）；注入了报价函数的测试缺省不出网
+        self.straddle_nasdaq_fn = straddle_nasdaq_fn
         self.now_fn = now_fn or now_et
         self._straddle_cache: Dict[str, tuple] = {}
         # 溢价页（v0.45.492）读的 IV 历史索引 / VRP 账本的数据根；None ⇒ 调用时的 PATHS.home（财报日读卖权账本 ledger_dir）
@@ -564,7 +545,7 @@ class AlphaBotService:
         self.alert_checker: Optional["AW.AlertChecker"] = None
         self.stats = {"live_computed": 0, "live_cache_hits": 0, "live_failures": 0,
                       "premium_computed": 0, "premium_cache_hits": 0, "premium_failures": 0,
-                      "howto_failures": 0, "yf_fallback_used": 0, "yf_fallback_failed": 0, "wheel_nasdaq_used": 0, "wheel_nasdaq_failed": 0,
+                      "howto_failures": 0, "yf_fallback_used": 0, "yf_fallback_failed": 0, "wheel_nasdaq_used": 0, "wheel_nasdaq_failed": 0, "straddle_nasdaq_used": 0, "straddle_nasdaq_failed": 0, "premium_yf_reused": 0,
                       "beta_sens_computed": 0, "beta_sens_failures": 0, "yf_rate_limited": 0,
                       "activity_failures": 0, "ohlc_failures": 0, "chain_archive_failures": 0, "zg_decompose_failures": 0,
                       "minute_fetches": 0, "minute_cache_hits": 0, "minute_failures": 0,
@@ -634,8 +615,6 @@ class AlphaBotService:
             self.stats["live_computed" if ok else "live_failures"] += 1
             if not ok:
                 _log.warning("[%s] 现算不可得：%s", t, res.get("reason"))
-                if res.get("reason") == "stale_vintage":
-                    res["yf_fallback"] = self.yf_fallback_offer(t)
             self._cache[t] = (self.clock(), res)
             return self._stamp(self._cache[t])
 
@@ -2364,14 +2343,60 @@ class AlphaBotService:
         """前端文案 / 常量（不在前端另抄）：窗口名、「差异明显」判据、原因码中文。"""
         return {"alt_label": "250 日", "base_label": "60 日", "beta_gap_min": TB.BETA_GAP_MIN, "reasons": {**TB.REASONS, **_BETA_SENS_REASONS}}
 
+    def _straddle_nasdaq(self):
+        if self.straddle_nasdaq_fn is not None:
+            return self.straddle_nasdaq_fn
+        if self.straddle_quote_fn is None and not self.demo:
+            from alphabot import nasdaq_options  # noqa: PLC0415
+            return nasdaq_options.quote_held
+        return None
+
+    @staticmethod
+    def _nasdaq_held_legs(quotes: dict) -> dict:
+        """纳斯达克的腿（只有 bid / ask / last / oi / volume）→ CBOE `quote_held` 同形的腿：经 `cboe_options._qs_contract`
+        整理，`quote_ok` / mid / 点差与 CBOE 腿**同一条判据**；Greeks / IV 纳斯达克没有 ⇒ None（跨式页如实写「Greeks 不全」）。"""
+        import cboe_options  # noqa: PLC0415
+        today = cboe_options._pdt_now().date()
+        out = {}
+        for sym, leg in (quotes or {}).items():
+            parsed = cboe_options._parse_occ(sym) if isinstance(leg, dict) else None
+            if not parsed:
+                out[sym] = None
+                continue
+            expiry, cp, strike = parsed
+            dte = (datetime.strptime(expiry, "%Y-%m-%d").date() - today).days
+            row = {"option": sym, "bid": leg.get("bid"), "ask": leg.get("ask"),
+                   "open_interest": leg.get("oi"), "volume": leg.get("volume")}
+            out[sym] = cboe_options._qs_contract(row, role="held", cp=cp, strike=strike, expiry=expiry, dte=dte)
+        return out
+
     def _straddle_quote(self, t: str, symbols: List[str]) -> dict:
+        """跨式页一笔持仓两腿的此刻报价（`quote_held` 同形，带 `source`）。CBOE 取不到（`WHEEL_NASDAQ_FALLBACK_REASONS`）
+        ⇒ 改问纳斯达克（v0.45.862）：取到了 `source="nasdaq"` + CBOE 的原因；也没取到 ⇒ 仍返回 CBOE 的结果，另带 `fallback`。
+        **只读、只给页面**，跨式账本的盯市 / 平仓仍只认 CBOE。"""
         if self.straddle_quote_fn is not None:
-            return self.straddle_quote_fn(t, symbols)
-        if self.demo:
+            q = self.straddle_quote_fn(t, symbols)
+        elif self.demo:
             from alphabot import synthetic as syn
             return syn.demo_quote_held(t, symbols, self.now_fn().date().isoformat())
-        import cboe_options
-        return cboe_options.quote_held(t, symbols)
+        else:
+            import cboe_options
+            q = cboe_options.quote_held(t, symbols)
+        q = {**q, "source": q.get("source") or "cboe"}
+        nq_fn = self._straddle_nasdaq() if symbols else None
+        if q.get("available") or q.get("reason") not in self.WHEEL_NASDAQ_FALLBACK_REASONS or nq_fn is None:
+            return q
+        try:
+            nq = nq_fn(t, symbols)
+        except Exception as exc:  # noqa: BLE001 - 兜底源自己出错：如实记原因，仍返回 CBOE 的结果
+            nq = {"available": False, "reason": f"exception:{type(exc).__name__}"}
+        if nq.get("available"):
+            self.stats["straddle_nasdaq_used"] += 1
+            return {**nq, "quotes": self._nasdaq_held_legs(nq.get("quotes")), "source": "nasdaq",
+                    "cboe_reason": q.get("reason"), "cboe_vintage_date": q.get("vintage_date")}
+        self.stats["straddle_nasdaq_failed"] += 1
+        _log.warning("[%s] 跨式盘中报价：CBOE %s，纳斯达克兜底也没取到：%s", t, q.get("reason"), nq.get("reason"))
+        return {**q, "fallback": {"source": "nasdaq", "reason": nq.get("reason"), "vintage_date": nq.get("vintage_date")}}
 
     def straddle_live(self, ticker, *, force: bool = False) -> dict:
         """一笔持仓的盘中参考报价 + 当天水平。**只读、不写账本**。
@@ -2400,6 +2425,10 @@ class AlphaBotService:
                 q = {"available": False, "reason": f"exception:{type(exc).__name__}", "quotes": {}}
             res = clean_json(SD.live_view(pos, q, SD.levels_brief(detail), now_et=now))
             res["demo"] = self.demo
+            # 报价来自哪个源（v0.45.862：CBOE 陈旧时可能是纳斯达克）；纯新增键，`live_view` 的既有输出不动
+            res["quote_source"] = q.get("source")
+            res["cboe_reason"] = q.get("cboe_reason")
+            res["quote_fallback"] = clean_json(q.get("fallback"))
             if not res.get("available"):
                 _log.warning("[%s] 跨式盘中报价不可得：%s", t, res.get("reason"))
             self._straddle_cache[key] = (self.clock(), res)
@@ -2483,10 +2512,26 @@ class AlphaBotService:
         """本地文件按扫描侧代码命名（BRK-B），CBOE 侧写 BRK.B。"""
         return t.replace(".", "-")
 
-    def _premium_fetch(self):
-        """溢价页取链的唯一入口。生产 = `sell_strike_ledger._default_fetch`（与卖权页同一个取数函数），
-        **不清进程缓存**：页面先走过 live()（它清缓存再拉一份），这里命中同一份 payload，不多发请求。"""
-        return self.fetch_fn or R.LG._default_fetch
+    def _premium_fetch(self, *, reuse_yf: bool = False):
+        """溢价页取链的唯一入口 = `_chain_fetch(invalidate=False)`：CBOE（`sell_strike_ledger._default_fetch`，与卖权页
+        同一个取数函数）、文件陈旧 ⇒ Yahoo 备用链（v0.45.862，用户 2026-12-09 定 A2；此前溢价页只认 CBOE）。
+        **不清进程缓存**：页面先走过 live()（它清缓存再拉一份），CBOE 这里命中同一份 payload，不多发请求。
+        Yahoo 链没有这层进程缓存（陈旧的 CBOE 文件也不进缓存）⇒ `reuse_yf`：live() 刚留下的 Yahoo 链（`_raw_last`，
+        不老于 `live_ttl`）直接用，否则标的页 + 溢价子页一次打开要发两遍十来个 Yahoo 请求；`refresh=1`（自动刷新，
+        不经过 live()）不复用、照常现取。只复用 Yahoo 链：CBOE 那条路径逐字节不变。
+        Yahoo 链没有交易所 Δ：腿的 Δ 由 `sell_strike_candidates._leg` 按 IV 用 BS 现算（`delta_source="bs"`），没有 iv30。"""
+        base = self._chain_fetch(invalidate=False)
+        if not reuse_yf or self.fetch_fn is not None:
+            return base
+
+        def fetch(ticker, *, as_of=None):
+            t = norm_ticker(ticker)
+            ent = self._raw_last.get(t) if as_of is None else None
+            if ent is not None and ent[1].get("data_source") == "yfinance" and (self.clock() - ent[0]) < self.live_ttl:
+                self.stats["premium_yf_reused"] += 1
+                return ent[1], None
+            return base(ticker, as_of=as_of)
+        return fetch
 
     def _live_fetch(self, t: str):
         """现算用的取链：`_chain_fetch` + 指数链的上午结算根过滤（只对 `INDEX_TICKERS` 里有 `am_root` 的票）。"""
@@ -2504,29 +2549,9 @@ class AlphaBotService:
             return raw, reason
         return fetch
 
-    def yf_fallback_tickers(self) -> frozenset:
-        """生效的 Yahoo 备用名单 = 内置（`YF_FALLBACK_TICKERS`）+ 设置里追加的（v0.45.846）。每次现读设置：页面上刚加的
-        下一次取链就生效，不用重启。设置文件读不了 ⇒ 只剩内置（`settings()` 已记 WARNING、页面显示）。"""
-        return YF_FALLBACK_TICKERS | frozenset(self.settings().get("yf_fallback_extra") or ())
-
-    def yf_fallback_offer(self, t: str) -> dict:
-        """现算报 `stale_vintage` 时页面要不要给「这只改用 Yahoo」按钮。`can_add` 为假时 `why_not` 说原因。"""
-        base = {"listed": t in self.yf_fallback_tickers(), "builtin": t in YF_FALLBACK_TICKERS}
-        if self.demo:
-            why = "demo"
-        elif t.startswith("_"):
-            why = "index"                    # 指数链不走 Yahoo（`yf_chain` 没接指数）
-        elif base["listed"]:
-            why = "already_listed"           # 在名单里还报陈旧：只可能是没经过取链入口的旧结果，再拉一次即可
-        else:
-            sess = market_session(self.now_fn())
-            now_t = datetime.fromisoformat(sess["now_et"]).time()
-            why = "opening_window" if sess["live"] and now_t < YF_ADD_AFTER_ET else None
-        return {**base, "can_add": why is None, "why_not": why, "add_after_et": YF_ADD_AFTER_ET.isoformat(timespec="minutes")}
-
     def _chain_fetch(self, *, invalidate: bool):
         """Alpha Bot 取链的唯一入口：注入的取数函数（演示 / 测试）原样用；生产 = CBOE（与卖权页同一个取数函数），
-        CBOE 报 `stale_vintage` 且该票在生效名单里（`yf_fallback_tickers`：内置 + 设置里追加的）⇒ 改拉 yfinance（`alphabot.yf_chain`）。
+        CBOE 报 `stale_vintage` ⇒ 改拉 yfinance（`alphabot.yf_chain`）；任何票都兜底（v0.45.862），指数除外（`yf_chain` 没接指数）。
         `invalidate`：先清该票的进程内 CBOE 缓存（`compute_live_detail` 缺省取数的行为：不清会拿 4 小时内的旧链重算）。
         失败如实带原因返回（页面显示「现算不可得：…」+ `stats.yf_fallback_failed`），不吞。"""
         if self.fetch_fn is not None:
@@ -2539,7 +2564,7 @@ class AlphaBotService:
             raw, reason = R.LG._default_fetch(t, as_of=as_of)
             if raw is not None:
                 self._yf_stale_seen.pop(t, None)     # CBOE 给了能用的链（别的失败原因说明不了陈旧与否，不动）
-            if raw is None and reason == "stale_vintage" and t in self.yf_fallback_tickers():
+            if raw is None and reason == "stale_vintage" and not t.startswith("_"):
                 from alphabot import yf_chain
                 self._yf_stale_seen[t] = self.clock()
                 raw, reason = yf_chain.fetch_yf_raw_contracts(t, as_of=as_of)
@@ -2607,7 +2632,7 @@ class AlphaBotService:
         rows, err = self._vrp_rows()
         return PM.vrp_block(rows, err, ticker=self._local_name(t).upper(), as_of=as_of, deps=deps)
 
-    def _premium_full(self, t: str, force: bool) -> dict:
+    def _premium_full(self, t: str, force: bool, *, reuse_yf: bool = True) -> dict:
         with self._lock_for("premium:" + t):
             ent = self._premium_cache.get(t)
             if ent is not None and not force:
@@ -2616,7 +2641,7 @@ class AlphaBotService:
                     self.stats["premium_cache_hits"] += 1
                     return {**ent[1], "cache_age_sec": round(max(0.0, self.clock() - ent[0]), 1)}
             try:
-                raw, reason = self._premium_fetch()(t, as_of=None)
+                raw, reason = self._premium_fetch(reuse_yf=reuse_yf)(t, as_of=None)
                 am_root = (INDEX_TICKERS.get(t) or {}).get("am_root")
                 if raw is not None and am_root:              # 与 live() 同一条规则：已结算的上午结算根不进溢价排序
                     raw = drop_am_settled_expiring(raw, am_root)
@@ -2660,7 +2685,7 @@ class AlphaBotService:
                 if self.fetch_fn is None:                # 注入的取数函数（演示 / 测试）本来就每次现取，没有这层缓存
                     R._invalidate_cached_payload(t)
                 force = True
-            out = PM.select(self._premium_full(t, force), p)
+            out = PM.select(self._premium_full(t, force, reuse_yf=not refresh), p)
         except PM.ParamError as exc:
             raise BadRequest(str(exc), param=exc.param) from exc
         out.update({"ticker": t, "demo": self.demo, "rules": self.premium_rules(), "disclaimer": PM.DISCLAIMER})
@@ -3117,9 +3142,7 @@ class AlphaBotService:
         base = {"favorites": [], "focus": list(DEFAULT_FOCUS), "interval_min": DEFAULT_INTERVAL_MIN,
                 "poll_enabled": True, "chat_enabled": False,
                 # 接货页「筛选」的名单与接货价（v0.45.722）：空名单 = 用接货账本的名单；接货价缺 = 占位（现价 × 90%）。只供显示，不改账本
-                "wheel_watch": [], "wheel_accept": {},
-                # 你在页面上追加的 Yahoo 备用票（v0.45.846）；内置名单在代码里，不存这里
-                "yf_fallback_extra": []}
+                "wheel_watch": [], "wheel_accept": {}}
         p = self._settings_path()
         if p.is_file():
             try:
@@ -3177,17 +3200,9 @@ class AlphaBotService:
                     raise BadRequest(f"接货价最多 {WS.MAX_ACCEPT} 条", param="wheel_accept")
                 cur["wheel_accept"] = merged
             if "yf_fallback_extra" in patch:
-                raw_list = patch["yf_fallback_extra"]
-                if not isinstance(raw_list, list):
-                    raise BadRequest("yf_fallback_extra 须为代码列表", param="yf_fallback_extra")
-                extra = list(dict.fromkeys(norm_ticker(x) for x in raw_list))
-                bad = [x for x in extra if x.startswith("_")]
-                if bad:
-                    raise BadRequest(f"指数不走 Yahoo 备用源：{', '.join(bad)}", param="yf_fallback_extra")
-                extra = [x for x in extra if x not in YF_FALLBACK_TICKERS]      # 内置名单里已有的不重复存
-                if len(extra) > YF_EXTRA_MAX:
-                    raise BadRequest(f"追加的 Yahoo 备用票最多 {YF_EXTRA_MAX} 只", param="yf_fallback_extra")
-                cur["yf_fallback_extra"] = extra
+                # v0.45.862 起任何票陈旧都走 Yahoo，追加名单退役。没刷新的旧页面还会发这个键：明说，不静默忽略
+                raise BadRequest("Yahoo 备用名单已退役：现在任何票的 CBOE 文件陈旧都会自动改用 Yahoo，刷新页面即可",
+                                 param="yf_fallback_extra")
             if "poll_enabled" in patch:
                 cur["poll_enabled"] = bool(patch["poll_enabled"])
             if "chat_enabled" in patch:

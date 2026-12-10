@@ -4,10 +4,11 @@
 收盘（15:59:59，今天一张合约都没成交过），同一轮里 NVDA / TSLA / META / AMZN 都是新的；yfinance 同一时刻有 10:50 ET
 的成交。用户要求「换 yfinance 试一下」。
 
-用法（`alphabot/service.py::_chain_fetch`）：**只有** CBOE 报 `stale_vintage`、**且**该票在生效名单里（`service.YF_FALLBACK_TICKERS` 内置 + 设置里追加的，v0.45.846；`service.yf_fallback_tickers()`）
-里才走这里——CBOE 一恢复就自动改回 CBOE，不是「永久换源」。⚠️ **只给 Alpha Bot 里现取链的地方**（标的页——溢价子页
-除外——、盘中快照、接货筛选「取链」、跨式页盘中水平、对话里的现算查询）；总览读账本、溢价子页、卖权账本
-（`sell_strike_ledger._default_fetch`，预注册检验）、接货账本与日报仍只认 CBOE，不经过这里。
+用法（`alphabot/service.py::_chain_fetch`）：CBOE 报 `stale_vintage` 才走这里——CBOE 一恢复就自动改回 CBOE，不是「永久换源」。
+v0.45.603 ~ 861 还要求「该票在备用名单里」；v0.45.862（用户 2026-12-09 定）起任何票都兜底、名单退役（指数除外）。
+⚠️ **只给 Alpha Bot 里现取链的地方**（标的页、溢价子页（v0.45.862 起）、盘中快照、接货筛选「取链」、跨式页盘中水平、
+对话里的现算查询）；总览读账本，卖权账本（`sell_strike_ledger._default_fetch`，预注册检验）、接货账本与日报仍只认 CBOE，
+不经过这里。
 
 口径差异（页面如实写，不装作等同 CBOE）：
   · 没有 delta / gamma / vega / theta / theo：置 None，水平引擎（`sell_strike_levels`）对 None 本来就按 IV 用 BS 现算；

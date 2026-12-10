@@ -759,7 +759,7 @@ def _lib_texts(calls: dict) -> dict:
     assert "export function levelsSourceText" in lib.read_text(encoding="utf-8")       # 让选测登记表看得见
     script = (f"import * as L from {json.dumps(lib.as_uri())};\n"
               f"const c = {json.dumps(calls)};\n"
-              "console.log(JSON.stringify(Object.fromEntries(Object.entries(c).map(([k, [f, a]]) => [k, L[f](a)]))));")
+              "console.log(JSON.stringify(Object.fromEntries(Object.entries(c).map(([k, [f, ...a]]) => [k, L[f](...a)]))));")
     r = subprocess.run([node, "--input-type=module", "-e", script], capture_output=True, text=True, timeout=60)
     assert r.returncode == 0, r.stderr[:600]
     return json.loads(r.stdout.strip().splitlines()[-1])
@@ -787,10 +787,15 @@ class TestLevelsSource:
         assert n["old"] == "", "服务是旧版本（没有这个值）时不写，不能编一个来源"
         assert "Yahoo 备用链" in n["mix"] and "两份 CBOE" not in n["mix"], "水平来自 Yahoo 时不能说成两份 CBOE 文件"
         assert n["two"] == n["unknown"] == "注意：水平与报价来自不同时刻的两份 CBOE 文件。"
+        # v0.45.862：报价可能来自纳斯达克备用源——那句话不许再说成「两份 CBOE」或「报价来自 CBOE」
+        m = _lib_texts({"nq_cboe": ["payloadMismatchNote", "cboe_intraday", "nasdaq"],
+                        "nq_yf": ["payloadMismatchNote", "yfinance_intraday", "nasdaq"]})
+        assert "纳斯达克" in m["nq_cboe"] and "两份 CBOE" not in m["nq_cboe"] and "CBOE 文件" in m["nq_cboe"], m
+        assert "纳斯达克" in m["nq_yf"] and "Yahoo 备用链" in m["nq_yf"] and "报价来自 CBOE" not in m["nq_yf"], m
 
     def test_the_page_uses_both(self):
         assert "levelsSourceText(lv.underlying_price_source)" in _body("levelsLine")
-        assert "payloadMismatchNote(r.levels?.underlying_price_source)" in _body("renderLive")
+        assert "payloadMismatchNote(r.levels?.underlying_price_source, r.quote_source)" in _body("renderLive")
         assert "两份 CBOE 文件" not in _straddle_js()
 
     def test_pages_no_longer_claim_the_raw_chain_is_never_stored(self):
@@ -798,3 +803,86 @@ class TestLevelsSource:
         for rel in ("pages/intraday.js", "pages/help.js"):
             text = (STATIC / rel).read_text(encoding="utf-8")
             assert "不存原始链" not in text and "不存原始期权链" not in text and "只留最后" in text, rel
+
+
+class TestNasdaqQuoteFallback:
+    """v0.45.862（用户 2026-12-09 定 A2「cboe 没有新数据的话也要换源」）：跨式页盘中参考的两腿报价，CBOE 取不到
+    （`WHEEL_NASDAQ_FALLBACK_REASONS`）⇒ 改问纳斯达克，同接货页。**只读、只给页面**，账本盯市仍只认 CBOE。
+
+    谁会红：陈旧时仍只写「不可得」/ 纳斯达克的腿没整理成 CBOE 同形（mid / quote_ok 缺 ⇒ `live_view` 当没报价）/
+    页面看不出报价换了源 / 兜底也失败时把原因吞了 / 注入报价函数的测试偷偷出网。"""
+
+    @staticmethod
+    def _nq(syms, *, bid=4.0, ask=4.4):
+        return {"available": True, "reason": None, "underlying_price": 101.0, "underlying_price_source": "nasdaq_last_trade",
+                "session_live": True, "vintage_date": "2026-10-27", "payload_last_trade_time": "2026-10-27T10:29:00",
+                "expected_date": "2026-10-27", "source": "nasdaq",
+                "quotes": {s: {"bid": bid, "ask": ask, "last": 4.2, "oi": 100, "volume": 5} for s in syms}}
+
+    def _svc(self, root, nq_fn, quote_fn=lambda t, syms: _stale_q(syms)):
+        return AlphaBotService(straddle_root=root, now_fn=lambda: _et(10, 30), fetch_fn=syn.demo_fetch,
+                               straddle_quote_fn=quote_fn, straddle_nasdaq_fn=nq_fn)
+
+    def test_stale_cboe_falls_back_to_nasdaq_and_the_page_gets_a_mark(self, root):
+        p = syn.demo_straddle_ledger(AS_OF)["positions"][0]
+        asked = []
+        svc = self._svc(root, lambda t, syms: asked.append(t) or self._nq(syms))
+        r = svc.straddle_live(p["ticker"])
+        assert asked == [p["ticker"]]
+        assert r["available"] is True and r["quote_source"] == "nasdaq" and r["cboe_reason"] == "stale_vintage"
+        assert r["quote_ok"] is True and r["mark_mid"] is not None and r["underlying_price"] == 101.0
+        assert svc.stats["straddle_nasdaq_used"] == 1 and svc.stats["straddle_nasdaq_failed"] == 0
+
+    def test_after_the_close_nasdaq_gives_no_price_and_the_view_degrades(self, root):
+        """纳斯达克收盘后不给现价（`underlying_price=None`）：mid 盯市照给，带位写「判断不了」，不出 NaN、不崩。"""
+        import json
+        p = syn.demo_straddle_ledger(AS_OF)["positions"][0]
+
+        def nq(t, syms):
+            return {**self._nq(syms), "underlying_price": None, "session_live": False}
+        svc = AlphaBotService(straddle_root=root, now_fn=lambda: _et(18, 30), fetch_fn=syn.demo_fetch,
+                              straddle_quote_fn=lambda t, syms: _stale_q(syms), straddle_nasdaq_fn=nq)
+        r = svc.straddle_live(p["ticker"])
+        assert r["available"] is True and r["underlying_price"] is None and r["mark_mid"] is not None
+        assert not (r.get("band") or {}).get("available")
+        json.dumps(r, allow_nan=False)
+
+    def test_nasdaq_failing_too_keeps_cboes_reason_and_says_why(self, root):
+        p = syn.demo_straddle_ledger(AS_OF)["positions"][0]
+        svc = self._svc(root, lambda t, syms: {"available": False, "reason": "nasdaq_http_403", "quotes": {}})
+        r = svc.straddle_live(p["ticker"])
+        assert r["available"] is False and r["reason"] == "stale_vintage"
+        assert r["quote_fallback"]["reason"] == "nasdaq_http_403" and svc.stats["straddle_nasdaq_failed"] == 1
+
+    def test_a_healthy_cboe_quote_never_asks_nasdaq(self, root):
+        p = syn.demo_straddle_ledger(AS_OF)["positions"][0]
+        svc = self._svc(root, lambda t, syms: pytest.fail("CBOE 正常不该问纳斯达克"),
+                        quote_fn=lambda t, syms: syn.demo_quote_held(t, syms, AS_OF))
+        r = svc.straddle_live(p["ticker"])
+        assert r["quote_source"] == "cboe" and r.get("quote_fallback") is None
+
+    def test_an_injected_quote_function_stays_offline_by_default(self, root):
+        svc = AlphaBotService(straddle_root=root, now_fn=lambda: _et(10, 30), fetch_fn=syn.demo_fetch,
+                              straddle_quote_fn=lambda t, syms: _stale_q(syms))
+        assert svc._straddle_nasdaq() is None
+        prod = AlphaBotService(straddle_root=root, now_fn=lambda: _et(10, 30))
+        from alphabot import nasdaq_options
+        assert prod._straddle_nasdaq() is nasdaq_options.quote_held, "生产缺省接线"
+
+    def test_nasdaq_legs_get_the_cboe_quote_shape_by_the_same_rule(self):
+        import cboe_options as C
+        sym_c, sym_p = "NVDA261120C00100000", "NVDA261120P00100000"
+        legs = AlphaBotService._nasdaq_held_legs({sym_c: {"bid": 2.0, "ask": 2.2, "oi": 7, "volume": 1},
+                                                  sym_p: {"bid": 0.0, "ask": 0.5, "oi": 3, "volume": 0},
+                                                  "GARBAGE": {"bid": 1, "ask": 2}})
+        assert legs["GARBAGE"] is None
+        c, p = legs[sym_c], legs[sym_p]
+        assert c["quote_ok"] is True and abs(c["mid"] - 2.1) < 1e-9 and c["type"] == C._parse_occ(sym_c)[1] and c["strike"] == 100.0 and c["expiry"] == "2026-11-20"
+        assert p["quote_ok"] is False and p["mid"] is None, "bid=0 的腿与 CBOE 同一条判据：不给 mid"
+        assert c["delta"] is None and c["iv"] is None, "纳斯达克没有 Greeks / IV，不编"
+        assert not C.bid_zero_greeks_usable(p), "没有 IV ⇒ Greeks 不可用"
+
+    def test_the_page_names_the_quote_source(self):
+        js = _straddle_js()
+        assert 'r.quote_source === "nasdaq"' in js and "纳斯达克备用源" in js and "r.quote_fallback" in js
+

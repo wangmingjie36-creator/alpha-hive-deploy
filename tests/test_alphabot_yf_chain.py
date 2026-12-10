@@ -302,9 +302,18 @@ class TestServiceFallback:
         raw, why = svc._chain_fetch(invalidate=False)("NVDL", as_of=None)
         assert why is None and seen["yf"] == [] and seen["inval"] == []
 
-    def test_unlisted_tickers_keep_cboes_failure(self, svc, seen, monkeypatch):
+    def test_any_ticker_falls_back_not_only_a_list(self, svc, seen, monkeypatch):
+        """v0.45.862（用户 12-09 定 A1）：名单退役，任何票陈旧都走 Yahoo——此前名单外的 NVDA 正是这一条的反面。"""
         self._cboe(monkeypatch, seen, (None, "stale_vintage"))
-        assert svc._chain_fetch(invalidate=False)("NVDA", as_of=None) == (None, "stale_vintage") and seen["yf"] == []
+        for t in ("NVDA", "MSFT", "WMT"):
+            raw, why = svc._chain_fetch(invalidate=False)(t, as_of=None)
+            assert why is None and raw["data_source"] == "yfinance"
+        assert seen["yf"] == ["NVDA", "MSFT", "WMT"] and svc.stats["yf_fallback_used"] == 3
+
+    def test_indices_keep_cboes_failure(self, svc, seen, monkeypatch):
+        """指数在 CBOE 上是 `_SPX` / `_XSP`，`yf_chain` 没接指数 ⇒ 陈旧就如实陈旧，不拿 `_SPX` 去问 Yahoo。"""
+        self._cboe(monkeypatch, seen, (None, "stale_vintage"))
+        assert svc._chain_fetch(invalidate=False)("_SPX", as_of=None) == (None, "stale_vintage") and seen["yf"] == []
 
     @pytest.mark.parametrize("reason", ["payload_unavailable", "vintage_mismatch", "price_unavailable"])
     def test_only_staleness_triggers_the_fallback(self, svc, seen, monkeypatch, reason):
@@ -326,22 +335,7 @@ class TestServiceFallback:
         import inspect
         src = inspect.getsource(R.LG._default_fetch)
         assert "yf_chain" not in src and "fetch_cboe_raw_contracts" in src
-        # 名单（v0.45.816 起含 11-20~23 CBOE 收盘后没刷新的票）只对 Alpha Bot 页面生效；账本取数仍只认 CBOE
-        assert {"NVDL", "BILI"} <= SV.YF_FALLBACK_TICKERS
-
-    def test_the_2026_11_cboe_stale_batch_falls_back_too(self, svc, seen, monkeypatch):
-        """11-20 起 CBOE 收盘后只刷一部分票，其余停在盘中（11-23 有 16 只）⇒ 次日现算页 stale_vintage。
-        名单里的票走 Yahoo；名单外的票（NVDA）即使 stale_vintage 也不走。"""
-        from config import WATCHLIST
-        assert set(SV._CBOE_STALE_2026_11) <= set(WATCHLIST), "名单里的票须是监控名单里的"
-        assert len(SV._CBOE_STALE_2026_11) == 18     # 11-24 的 17 只 + 12-01 加的 XOM（v0.45.841）
-        self._cboe(monkeypatch, seen, (None, "stale_vintage"))
-        for t in ("TMUS", "VKTX", "BRK-B", "XOM"):
-            raw, why = svc._chain_fetch(invalidate=False)(t, as_of=None)
-            assert why is None and raw["data_source"] == "yfinance"
-        assert seen["yf"] == ["TMUS", "VKTX", "BRK-B", "XOM"]
-        raw, why = svc._chain_fetch(invalidate=False)("NVDA", as_of=None)
-        assert raw is None and why == "stale_vintage" and "NVDA" not in seen["yf"]
+        # Alpha Bot 页面任何票都兜底（v0.45.862），账本取数仍只认 CBOE
 
     def test_bili_falls_back_on_the_live_pages(self, svc, seen, monkeypatch):
         """BILI 的 CBOE 文件盘中不更新（v0.45.662）⇒ 现算页走 Yahoo，并计数。"""
@@ -350,10 +344,11 @@ class TestServiceFallback:
         assert why is None and raw["data_source"] == "yfinance" and seen["yf"] == ["BILI"]
         assert svc.stats["yf_fallback_used"] == 1
 
-    def test_bili_in_the_list_does_not_reach_the_premium_page_or_the_ledger(self, svc, seen, monkeypatch):
-        """名单只管现算页：溢价页的取数入口（与卖权账本同一个取数函数）对 BILI 仍只认 CBOE，陈旧就如实陈旧。"""
+    def test_the_premium_page_falls_back_too_but_keeps_its_cache(self, svc, seen, monkeypatch):
+        """v0.45.862（用户 12-09 定 A2）：溢价页取链也走 Yahoo 备用链；仍不清 CBOE 进程缓存（页面先走过 live()）。"""
         self._cboe(monkeypatch, seen, (None, "stale_vintage"))
-        assert svc._premium_fetch()("BILI", as_of=None) == (None, "stale_vintage") and seen["yf"] == []
+        raw, why = svc._premium_fetch()("BILI", as_of=None)
+        assert why is None and raw["data_source"] == "yfinance" and seen["yf"] == ["BILI"] and seen["inval"] == []
 
     @pytest.mark.parametrize("reason", ["yf_oi_stale", "yf_oi_unjudgeable"])
     def test_a_refused_dirty_chain_surfaces_as_unavailable_with_its_reason(self, svc, seen, monkeypatch, reason):
@@ -364,76 +359,54 @@ class TestServiceFallback:
         assert svc.stats["yf_fallback_failed"] == 1 and svc.stats["yf_fallback_used"] == 0
 
 
-class TestUserExtendedList:
-    """v0.45.846：备用名单 = 内置（代码）+ 你在页面上追加的（设置 `yf_fallback_extra`）。语义不变——名单内且 CBOE 陈旧才用。
+class TestListRetired:
+    """v0.45.862：备用名单与「这只改用 Yahoo」按钮退役（用户 2026-12-09 定 A1：任何票陈旧都走 Yahoo，保留恒不盯名单）。
 
-    谁会红：追加的票没生效 / 没追加的票被兜底（语义变成「凡陈旧都走 Yahoo」）/ 移出后还在兜底 / 开盘头一阵给了按钮
-    （顺手一点，这只票以后每天开盘都去打 Yahoo）/ 指数被加进去 / 设置文件坏了时把内置名单也丢了。"""
+    谁会红：旧页面还在发 `yf_fallback_extra` 却被静默吞掉（以为存上了）/ 现算结果里还带按钮的 offer /
+    页面还留着按钮 / 恒不盯名单跟着一起丢了 / 普通票被当成恒不盯。"""
 
     @pytest.fixture
     def svc(self, tmp_path):
         return SV.AlphaBotService(state_dir=tmp_path / "st", ledger_dir=tmp_path / "led", now_fn=lambda: NOW)
 
-    @pytest.fixture
-    def wire(self, monkeypatch):
-        seen = {"yf": []}
+    def test_the_retired_settings_key_is_refused_out_loud(self, svc):
+        assert "yf_fallback_extra" not in svc.settings()
+        with pytest.raises(SV.BadRequest, match="退役"):
+            svc.update_settings({"yf_fallback_extra": ["NVDA"]})
+        assert "yf_fallback_extra" not in svc.settings()
+
+    def test_an_existing_settings_file_with_the_old_key_keeps_working(self, svc):
+        """用户本机的设置文件里还存着 v0.45.846 写的 `yf_fallback_extra: ["NVDA"]`：读时忽略、下一次存就清掉，
+        别的设置照常存（页面都是按键发补丁，不回传整份设置，所以不会撞上 400）。"""
+        import json
+        path = svc._settings_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"favorites": ["AAPL"], "yf_fallback_extra": ["NVDA"]}), encoding="utf-8")
+        assert "yf_fallback_extra" not in svc.settings() and svc.settings()["favorites"] == ["AAPL"]
+        svc.update_settings({"favorites": ["AAPL", "MSFT"]})
+        on_disk = json.loads(path.read_text(encoding="utf-8"))
+        assert on_disk["favorites"] == ["AAPL", "MSFT"] and "yf_fallback_extra" not in on_disk
+
+    def test_the_list_machinery_is_gone_but_the_no_watch_list_stays(self):
+        for name in ("YF_FALLBACK_TICKERS", "_CBOE_STALE_2026_11", "YF_EXTRA_MAX", "YF_ADD_AFTER_ET"):
+            assert not hasattr(SV, name), name
+        for name in ("yf_fallback_tickers", "yf_fallback_offer"):
+            assert not hasattr(SV.AlphaBotService, name), name
+        assert SV.YF_NO_WATCH_TICKERS == {"NVDL", "BILI"}
+
+    def test_live_failure_carries_no_offer(self, svc, monkeypatch):
         monkeypatch.setattr(R, "_invalidate_cached_payload", lambda t: None)
         monkeypatch.setattr(R.LG, "_default_fetch", lambda t, *, as_of: (None, "stale_vintage"))
+        monkeypatch.setattr(Y, "fetch_yf_raw_contracts", lambda t, as_of=None, **k: (None, "yf_no_expiries"))
+        r = svc.live("NVDA", force=True)
+        assert r["data_available"] is False and r["reason"] == "yf_no_expiries" and "yf_fallback" not in r
 
-        def yf(t, as_of=None, **k):
-            seen["yf"].append(t)
-            return ({"ticker": t, "contracts": [{"x": 1}], "data_source": "yfinance"}, None)
-        monkeypatch.setattr(Y, "fetch_yf_raw_contracts", yf)
-        return seen
-
-    def test_positive_control_unlisted_ticker_is_not_rescued(self, svc, wire):
-        assert "NVDA" not in SV.YF_FALLBACK_TICKERS and svc.settings()["yf_fallback_extra"] == []
-        assert svc._chain_fetch(invalidate=False)("NVDA", as_of=None) == (None, "stale_vintage") and wire["yf"] == []
-
-    def test_added_ticker_takes_effect_at_once_and_removal_undoes_it(self, svc, wire):
-        svc.update_settings({"yf_fallback_extra": ["nvda"]})
-        assert svc.settings()["yf_fallback_extra"] == ["NVDA"] and "NVDA" in svc.yf_fallback_tickers()
-        raw, why = svc._chain_fetch(invalidate=False)("NVDA", as_of=None)
-        assert why is None and raw["data_source"] == "yfinance" and wire["yf"] == ["NVDA"]
-        assert svc._chain_fetch(invalidate=False)("MSFT", as_of=None) == (None, "stale_vintage"), "没加的票仍不兜底"
-        svc.update_settings({"yf_fallback_extra": []})
-        assert svc._chain_fetch(invalidate=False)("NVDA", as_of=None) == (None, "stale_vintage") and wire["yf"] == ["NVDA"]
-
-    def test_list_survives_a_new_service_on_the_same_state_dir(self, tmp_path, wire):
-        a = SV.AlphaBotService(state_dir=tmp_path / "st", ledger_dir=tmp_path / "led", now_fn=lambda: NOW)
-        a.update_settings({"yf_fallback_extra": ["NVDA"]})
-        b = SV.AlphaBotService(state_dir=tmp_path / "st", ledger_dir=tmp_path / "led", now_fn=lambda: NOW)
-        assert "NVDA" in b.yf_fallback_tickers()
-
-    def test_builtin_list_is_never_stored_or_lost(self, svc):
-        out = svc.update_settings({"yf_fallback_extra": ["NVDL", "NVDA", "nvda", "XOM"]})
-        assert out["yf_fallback_extra"] == ["NVDA"], "内置的不重复存、重复的去掉"
-        assert SV.YF_FALLBACK_TICKERS < svc.yf_fallback_tickers()
-        svc.update_settings({"favorites": ["AAPL"]})
-        assert svc.settings()["yf_fallback_extra"] == ["NVDA"], "改别的设置不许把它冲掉"
-
-    def test_unreadable_settings_keep_the_builtin_list(self, svc):
-        svc.update_settings({"yf_fallback_extra": ["NVDA"]})
-        svc._settings_path().write_text("{坏的", encoding="utf-8")
-        assert svc.yf_fallback_tickers() == SV.YF_FALLBACK_TICKERS
-
-    @pytest.mark.parametrize("bad,match", [
-        (["SPX"], "指数"), (["_XSP", "NVDA"], "指数"), ("NVDA", "列表"), (None, "列表"), (["不是代码!"], "不合法"),
-    ])
-    def test_bad_input_is_refused_and_nothing_is_saved(self, svc, bad, match):
-        with pytest.raises(SV.BadRequest, match=match):
-            svc.update_settings({"yf_fallback_extra": bad})
-        assert svc.settings()["yf_fallback_extra"] == []
-
-    def test_size_cap(self, svc):
-        many = [f"T{i:03d}" for i in range(SV.YF_EXTRA_MAX + 1)]
-        with pytest.raises(SV.BadRequest, match="最多"):
-            svc.update_settings({"yf_fallback_extra": many})
-        assert len(svc.update_settings({"yf_fallback_extra": many[:-1]})["yf_fallback_extra"]) == SV.YF_EXTRA_MAX
-
-    def test_added_ticker_follows_the_occasional_stale_watch_rule(self, svc, wire, monkeypatch):
-        """追加的票按「偶尔陈旧」对待：见到陈旧才不盯，CBOE 给了能用的链就放开——不是恒不盯。"""
-        svc.update_settings({"yf_fallback_extra": ["NVDA"]})
+    def test_any_ticker_follows_the_occasional_stale_watch_rule(self, svc, monkeypatch):
+        """非恒不盯的票按「偶尔陈旧」：见到陈旧才不盯，CBOE 给了能用的链就放开。"""
+        monkeypatch.setattr(R, "_invalidate_cached_payload", lambda t: None)
+        monkeypatch.setattr(R.LG, "_default_fetch", lambda t, *, as_of: (None, "stale_vintage"))
+        monkeypatch.setattr(Y, "fetch_yf_raw_contracts",
+                            lambda t, as_of=None, **k: ({"ticker": t, "contracts": [{"x": 1}], "data_source": "yfinance"}, None))
         assert svc.watch_needs_yahoo("NVDA") is False
         svc._chain_fetch(invalidate=False)("NVDA", as_of=None)
         assert svc.watch_needs_yahoo("NVDA") is True
@@ -441,54 +414,8 @@ class TestUserExtendedList:
         svc._chain_fetch(invalidate=False)("NVDA", as_of=None)
         assert svc.watch_needs_yahoo("NVDA") is False
 
-
-class TestOffer:
-    """现算报陈旧时页面给不给「这只改用 Yahoo」。"""
-
-    def _svc(self, tmp_path, hm, day="2026-10-22", **kw):
-        now = datetime.fromisoformat(f"{day}T{hm}:00").replace(tzinfo=ET)
-        return SV.AlphaBotService(state_dir=tmp_path / "st", ledger_dir=tmp_path / "led", now_fn=lambda: now, **kw)
-
-    @pytest.mark.parametrize("hm,can,why", [
-        ("09:31", False, "opening_window"), ("09:49", False, "opening_window"),
-        ("09:50", True, None), ("11:00", True, None),
-        ("16:30", True, None),               # 收盘后还停在上一场 = 文件卡住了，可以加
-        ("08:00", True, None),               # 开盘前：昨天的文件到现在都没翻，同上
-    ])
-    def test_opening_window_is_the_only_time_based_refusal(self, tmp_path, hm, can, why):
-        o = self._svc(tmp_path, hm).yf_fallback_offer("NVDA")
-        assert (o["can_add"], o["why_not"]) == (can, why) and o["listed"] is False and o["add_after_et"] == "09:50"
-
-    def test_non_trading_day_morning_is_not_an_opening_window(self, tmp_path):
-        assert self._svc(tmp_path, "09:35", day="2026-10-24").yf_fallback_offer("NVDA")["can_add"] is True     # 周六
-
-    def test_index_listed_and_demo_are_refused_with_reasons(self, tmp_path):
-        s = self._svc(tmp_path, "11:00")
-        assert s.yf_fallback_offer("_SPX")["why_not"] == "index"
-        o = s.yf_fallback_offer("NVDL")
-        assert o["why_not"] == "already_listed" and o["builtin"] is True and o["can_add"] is False
-        s.update_settings({"yf_fallback_extra": ["NVDA"]})
-        o = s.yf_fallback_offer("NVDA")
-        assert o["why_not"] == "already_listed" and o["builtin"] is False
-        from alphabot import synthetic as syn
-        d = self._svc(tmp_path, "11:00", fetch_fn=syn.demo_fetch, demo=True)
-        assert d.yf_fallback_offer("NVDA")["why_not"] == "demo"
-
-    def test_live_attaches_the_offer_only_to_stale_results(self, tmp_path, monkeypatch):
-        s = self._svc(tmp_path, "11:00")
-        monkeypatch.setattr(R, "_invalidate_cached_payload", lambda t: None)
-        monkeypatch.setattr(R.LG, "_default_fetch", lambda t, *, as_of: (None, "stale_vintage"))
-        r = s.live("NVDA", force=True)
-        assert r["data_available"] is False and r["reason"] == "stale_vintage" and r["yf_fallback"]["can_add"] is True
-        monkeypatch.setattr(R.LG, "_default_fetch", lambda t, *, as_of: (None, "payload_unavailable"))
-        r = s.live("NVDA", force=True)
-        assert r["reason"] == "payload_unavailable" and "yf_fallback" not in r, "网络不通不是换源能解决的"
-
-    def test_page_shows_the_button_only_when_the_server_offers_it(self):
+    def test_the_page_has_no_button(self):
         from pathlib import Path
         js = (Path(SV.__file__).parent / "static" / "pages" / "ticker.js").read_text(encoding="utf-8")
-        assert "if (!o) return null;" in js and "if (!o.can_add)" in js
-        assert "yfOffer(d.yf_fallback, setYfExtra)" in js and "yf_fallback_extra: next" in js
-        assert js.index('await api("/api/settings")).yf_fallback_extra') < js.index("yf_fallback_extra: next"), \
-            "存整份名单之前要现读一次（否则两个窗口互相盖掉）"
-        assert js.count("yfRemoveBtn") >= 3, "名单里是你加的票：不可得与可得两种页头都要有「移出」"
+        for gone in ("yfOffer", "yf_fallback_extra", "yfRemoveBtn", "这只改用 Yahoo", "移出 Yahoo 备用"):
+            assert gone not in js, gone

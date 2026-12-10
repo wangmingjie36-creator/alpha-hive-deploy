@@ -219,3 +219,42 @@ class TestResetNeverBlocks:
         assert any("held_probe" in s for s in first), first
         assert any("held_probe" in s and "self-test" in s for s in second), second
         assert elapsed[1] < 0.5, f"已知卡死的熔断器第二次又等了 {elapsed[1]:.2f}s —— 每条测试都等会把整套拖垮"
+
+
+class TestCboeStaleFileDoesNotTripBreaker:
+    """v0.45.862（用户 2026-12-09 定 B）：CBOE 文件陈旧（停在上一交易日）不记熔断失败。2026-11-24 起大半票的文件
+    不再刷新，记失败的话连撞 3 只就熔断，把其余 CBOE 仍正常的票也一起推去挤 yfinance。
+
+    谁会红：陈旧又被当成失败（熔断打开）/ 把真失败也放过了（正对照：网络失败照样熔断）/ 陈旧路径不再交给下一个源。"""
+
+    @staticmethod
+    def _wire(monkeypatch, mode):
+        import cboe_options as co
+        calls = []
+
+        def fake(t, timeout=15, *, retries=3, on_stale="none"):
+            calls.append(on_stale)
+            if mode == "stale":
+                if on_stale == "raise":
+                    raise co.CboeStaleVintageError(t, "2026-12-08", "2026-12-09", "2026-12-08T15:59:59")
+                return None
+            return None                                   # 网络失败 / 403 / 空链：同一个 None 出口
+        monkeypatch.setattr(co, "_fetch_cboe_payload", fake)
+        return calls
+
+    def test_stale_files_leave_the_breaker_closed(self, monkeypatch):
+        from data_pipeline import CBOESource
+        calls = self._wire(monkeypatch, "stale")
+        src = CBOESource()
+        for t in ("ABBV", "COST", "CRM", "JNJ", "NEE"):
+            assert src.fetch(t) is None, "陈旧仍交给下一个源"
+        assert calls == ["raise"] * 5, "必须显式要求区分陈旧，否则与网络失败同一个出口"
+        assert src.breaker.allow_request() is True and src.breaker._consecutive_failures == 0
+
+    def test_positive_control_real_failures_still_trip_it(self, monkeypatch):
+        from data_pipeline import CBOESource
+        self._wire(monkeypatch, "down")
+        src = CBOESource()
+        for t in ("ABBV", "COST", "CRM"):
+            assert src.fetch(t) is None
+        assert src.breaker.allow_request() is False, "网络失败连撞 3 次照样熔断"

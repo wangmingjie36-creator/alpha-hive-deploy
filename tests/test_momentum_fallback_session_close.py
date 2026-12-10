@@ -175,7 +175,7 @@ def _fetch_via_cboe(ticker):
 class TestCboeSourceEndToEnd:
     def test_scan_after_close_uses_same_day_window(self, db, yf_down, monkeypatch):
         monkeypatch.setattr(co, "_fetch_cboe_payload",
-                            lambda t, timeout=15: _payload(D_CLOSE, "2026-10-09T15:59:58", current=36.9))
+                            lambda t, timeout=15, **_k: _payload(D_CLOSE, "2026-10-09T15:59:58", current=36.9))
         monkeypatch.setattr(co, "_et_now", lambda: SCAN_ET)
         d = _fetch_via_cboe("VZ")
         assert d["price"] == D_CLOSE and d["price_source"] == "cboe_close"
@@ -186,7 +186,7 @@ class TestCboeSourceEndToEnd:
     def test_source_itself_only_carries_the_close(self, db, yf_down, monkeypatch):
         """v0.45.473：CBOESource 只报自己取到的——momentum 留 None，核实过的当场收盘随数据带出去。"""
         monkeypatch.setattr(co, "_fetch_cboe_payload",
-                            lambda t, timeout=15: _payload(D_CLOSE, "2026-10-09T15:59:58", current=36.9))
+                            lambda t, timeout=15, **_k: _payload(D_CLOSE, "2026-10-09T15:59:58", current=36.9))
         monkeypatch.setattr(co, "_et_now", lambda: SCAN_ET)
         d = dp.CBOESource().fetch("VZ")
         assert d.momentum_5d is None and d.momentum_source == "unavailable"
@@ -196,7 +196,7 @@ class TestCboeSourceEndToEnd:
     def test_intraday_scan_keeps_previous_close_window(self, db, yf_down, monkeypatch):
         """盘中跑：当天没收盘，盘中价不许进；窗口末端是上一场（与 yfinance 丢掉成形中那根同口径）。"""
         monkeypatch.setattr(co, "_fetch_cboe_payload",
-                            lambda t, timeout=15: _payload(36.5, "2026-10-09T11:44:00"))
+                            lambda t, timeout=15, **_k: _payload(36.5, "2026-10-09T11:44:00"))
         monkeypatch.setattr(co, "_et_now", lambda: datetime(2026, 10, 9, 12, 0))
         d = _fetch_via_cboe("VZ")
         assert d["price_source"] == "cboe_intraday"
@@ -219,7 +219,7 @@ class TestCboeSourceEndToEnd:
         monkeypatch.setattr(dp, "_exchange_now", lambda: None)
         monkeypatch.setattr(dp, "_fill_volume_from_twelvedata", lambda t, out: out)
         monkeypatch.setattr(co, "_fetch_cboe_payload",
-                            lambda t, timeout=15: _payload(D_CLOSE, "2026-10-09T15:59:58"))
+                            lambda t, timeout=15, **_k: _payload(D_CLOSE, "2026-10-09T15:59:58"))
         monkeypatch.setattr(co, "_et_now", lambda: SCAN_ET)
         d = _fetch_via_cboe("VZ")
         assert (d["momentum_5d"], d["momentum_as_of"], d["momentum_source"]) == (SAME_DAY, D, "price_index")
@@ -229,7 +229,7 @@ class TestCboeSourceEndToEnd:
     def test_yfinance_success_untouched(self, db, monkeypatch):
         """yfinance 有值时回落不跑：标签仍是 5d_real、没有 as_of。"""
         monkeypatch.setattr(co, "_fetch_cboe_payload",
-                            lambda t, timeout=15: _payload(D_CLOSE, "2026-10-09T15:59:58"))
+                            lambda t, timeout=15, **_k: _payload(D_CLOSE, "2026-10-09T15:59:58"))
         monkeypatch.setattr(co, "_et_now", lambda: SCAN_ET)
         monkeypatch.setattr(dp, "_fetch_history_metrics",
                             lambda t: {"momentum_5d": -9.16, "momentum_source": "yfinance",

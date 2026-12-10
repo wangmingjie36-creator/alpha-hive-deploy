@@ -149,9 +149,11 @@ export function levelsSourceText(src) {
   return `水平来源：${String(src).startsWith("cboe_") ? "CBOE " : ""}${name}`;
 }
 
-// 水平与报价不是同一份数据时的那句话。报价只取 CBOE，水平可能来自 Yahoo 备用链
-export function payloadMismatchNote(levelsSrc) {
-  return String(levelsSrc || "").startsWith("yfinance_")
+// 水平与报价不是同一份数据时的那句话。水平可能来自 Yahoo 备用链；报价 v0.45.862 起可能来自纳斯达克备用源（quoteSrc）
+export function payloadMismatchNote(levelsSrc, quoteSrc) {
+  const lv = String(levelsSrc || "").startsWith("yfinance_") ? "Yahoo 备用链" : "CBOE 文件";
+  if (quoteSrc === "nasdaq") return `注意：水平用的是${lv}，报价来自纳斯达克备用源，两者不是同一份数据。`;
+  return lv === "Yahoo 备用链"
     ? "注意：水平用的是 Yahoo 备用链，报价来自 CBOE 文件，两者不是同一份数据。"
     : "注意：水平与报价来自不同时刻的两份 CBOE 文件。";
 }
