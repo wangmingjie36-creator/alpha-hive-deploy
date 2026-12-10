@@ -471,6 +471,8 @@ class AlphaBotService:
         self._nt_cache: Dict[tuple, tuple] = {}
         self._nt_fail: Dict[tuple, tuple] = {}
         self._nt_lock = threading.Lock()
+        self._nt_etf = set(NT.MARKET)          # 纳斯达克按 ETF 问的代码（v0.45.864；认错了换类再问一次，并记住）
+        self._nt_nq_unknown: set = set()       # 纳斯达克两类都认不出的代码：重启前不再问
         # 「资金」子页（v0.45.795）：`flow_stock_fn(标的, known_market=) -> (逐日行, meta)`（东方财富）、
         # `flow_etf_fn(代码表) -> ({代码: 净值历史}, meta)`（道富）。缺省接线规则同 `sector_*`（注入了日线而没给它们 ⇒ 不取，
         # 免得测试出网；演示 ⇒ 不取）。只在内存：`_flow_stock = {标的: (取到的时刻, 逐日行, meta, 美东时刻文本)}`、
@@ -1495,8 +1497,32 @@ class AlphaBotService:
                 else:
                     gate, g_age, g_fail = None, None, k_fail
             down = [n for n, v in (("hyperliquid", hl), ("gate", gate)) if v is None]
+            # 交易所夜盘（v0.45.864）：只在隔夜时段、且已过今晚 21:00 才问纳斯达克（一个请求；ETF 第一次多一个）
+            exchange, nq_age, nq_fail = None, None, None
+            if session == "overnight":
+                start = NT.exchange_overnight_start(now_dt)
+                exchange = {"start_ts": int(start.timestamp()), "now_ts": int(now_dt.timestamp()),
+                            "open_et": start.strftime("%Y-%m-%d %H:%M")}
+                if not contracts_on:
+                    exchange["state"], nq_fail = "nasdaq_down", no_fetcher
+                elif now_dt < start:
+                    exchange["state"] = "not_open_yet"
+                else:
+                    def nq_fetch():
+                        book, meta = NT.fetch_nasdaq(tickers, self._nt_etf, http, skip=self._nt_nq_unknown)
+                        for t, row in (book or {}).items():          # 记住哪些是 ETF，下次一个请求问全
+                            (self._nt_etf.add if row["asset_class"] == "etf" else self._nt_etf.discard)(t)
+                        if book:                                     # 两类都认不出的：这个进程里不再问（取数整个失败时不记）
+                            self._nt_nq_unknown.update(meta.get("unknown") or ())
+                        return ({"book": book, "unknown": meta.get("unknown") or [], "missing": meta.get("missing") or []}
+                                if book else None), meta
+                    got, nq_age, nq_fail = self._nt_cached(("nasdaq", tuple(tickers)), NT.RULES["nasdaq_ttl_sec"], nq_fetch, refresh)
+                    if got:
+                        exchange.update(state="ok", book=got["book"], unknown=got["unknown"], missing=got["missing"])
+                    else:
+                        exchange["state"] = "nasdaq_down"
             rows = NT.build_rows(tickers, quotes, hl, gate, session=session, today=today, day_info=day_info,
-                                 focus=focus, down=down)
+                                 focus=focus, down=down, exchange=exchange)
             chart = None
             if symbol and not sel:
                 chart = {"symbol": str(symbol)[:12], "points": [], "reason": "bad_symbol", "reason_zh": NT.REASONS["bad_symbol"]}
@@ -1517,10 +1543,16 @@ class AlphaBotService:
                 else:
                     sbars, _a, s_fail = self._nt_cached(("sbars", sel), NT.RULES["bars_ttl_sec"], lambda: bfn(sel), refresh)
                 pts = NT.chart_points(sbars or [], cbars or [], start_ts, day_info)
+                night_info, ni_fail = None, None
+                if (exchange or {}).get("state") == "ok":
+                    ac = "etf" if sel in self._nt_etf else "stocks"     # 成交量只对选中那只另问一次（批量接口里的量不是这个口径）
+                    night_info, _a, ni_fail = self._nt_cached(("nasdaq_info", sel, ac), NT.RULES["nasdaq_ttl_sec"],
+                                                              lambda: NT.fetch_nasdaq_info(sel, ac, http), refresh)
                 chart = {"symbol": sel, "points": pts, "close": (row or {}).get("close"), "close_date": (row or {}).get("close_date"),
                          "source": c.get("source"), "source_zh": c.get("source_zh"),
                          "contract_reason_zh": None if c.get("available") else c.get("reason_zh"),
                          "contract_failed": c_fail, "stock_failed": s_fail,
+                         "night_volume": (night_info or {}).get("volume"), "night_volume_failed": ni_fail,
                          "n_stock": sum(1 for p in pts if p["stock"] is not None),
                          "n_contract": sum(1 for p in pts if p["contract"] is not None),
                          "reason": None if pts else "no_bars", "reason_zh": None if pts else NT.REASONS["no_bars"]}
@@ -1535,7 +1567,13 @@ class AlphaBotService:
                         "date_et": today, "next": nxt, "calendar": memo[now_dt.date()][2]},
             "rows": rows, "chart": chart,
             "n_with_contract": sum(1 for r in rows if r["contract"]["available"]),
+            "exchange": None if exchange is None else {
+                "state": exchange["state"], "open_et": exchange["open_et"],
+                "n_traded": sum(1 for r in rows if (r.get("night") or {}).get("available")),
+                "n_missing": len(exchange.get("missing") or ()), "n_unknown": len(exchange.get("unknown") or ())},
             "sources": {"yahoo": {"age_sec": q_age, "failed": q_fail, "n": len(quotes or {})},
+                        "nasdaq": {"age_sec": nq_age, "failed": nq_fail,
+                                   "n": len((exchange or {}).get("book") or {})},
                         "hyperliquid": {"age_sec": hl_age, "failed": hl_fail, "n": len(hl or {})},
                         "gate": {"age_sec": g_age, "failed": g_fail, "n": len(gate or {})}}})
 

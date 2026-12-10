@@ -1,5 +1,5 @@
-// 夜盘（v0.45.859）：正式交易时段之外的价——盘前 / 盘后的真实股票报价（Yahoo），加上隔夜与周末的「美股合约」参考价
-// （Hyperliquid xyz 市场 / Gate 合约）。数都由 /api/night 算好（口径见帮助页 #/help/night 与 alphabot/night.py），这里只排版。
+// 夜盘（v0.45.859）：正式交易时段之外的价——盘前 / 盘后的真实股票报价（Yahoo）、交易所夜盘 21:00–04:00 的真实成交
+// （纳斯达克网站，v0.45.864），加上隔夜与周末的「美股合约」参考价（Hyperliquid xyz 市场 / Gate 合约）。数都由 /api/night 算好（口径见帮助页 #/help/night 与 alphabot/night.py），这里只排版。
 // 续刷：每 `refresh_sec` 秒问一次本机服务；真正打不打外站由服务端的缓存与失败冷却决定。
 import { api, h, num, isNum, panel, pref, setPref, fill, loading, timeAgo, signedPct, helpLink, table, usdShort } from "../lib.js";
 import { lines, release } from "../charts.js";
@@ -8,7 +8,7 @@ export const PREF_KEY = "night.symbol";
 const tone = (v) => (isNum(v) ? (v > 0 ? "up" : v < 0 ? "down" : "") : "");
 const took = (age) => (isNum(age) ? `取于 ${timeAgo(age)}` : "没取到");     // 没有年龄 = 这次没取到、也没有上一份，不写「刚刚」
 const SESSION_NOTE = {
-  overnight: "现在是隔夜时段：Yahoo 没有个股报价，下面的「合约参考价」是这时唯一的参考——它不是股价。",
+  overnight: "现在是隔夜时段：美东 21:00–04:00 交易所有夜盘，「交易所夜盘」那一列是真实的股票成交（纳斯达克口径，量很小，看成交时刻）；「合约参考价」只作对照——它不是股价。",
   closed: "现在休市：没有任何股票成交，下面的「合约参考价」是这时唯一的参考——它不是股价，周末没有股价可贴，可能偏离。",
   pre: "现在是盘前：真实的股票报价看「盘前 / 盘后」那一列；合约参考价只作对照。",
   post: "现在是盘后：真实的股票报价看「盘前 / 盘后」那一列；合约参考价只作对照。",
@@ -63,7 +63,7 @@ export async function renderNight(app, symbol, routeAlive) {
 
   function head() {
     return h("div", { class: "page-head" },
-      h("div", {}, h("h1", {}, "夜盘", h("span", { class: "sub" }, "盘前 · 盘后 · 隔夜与周末的合约参考价")), helpLink("night")),
+      h("div", {}, h("h1", {}, "夜盘", h("span", { class: "sub" }, "盘前 · 盘后 · 交易所夜盘 · 隔夜与周末的合约参考价")), helpLink("night")),
       h("div", { class: "controls" },
         h("button", { class: "btn", type: "button", disabled: busy, onclick: () => load(true, true) }, busy ? "刷新中…" : "刷新")));
   }
@@ -78,6 +78,15 @@ export async function renderNight(app, symbol, routeAlive) {
     return h("span", { title: `${e.kind_zh}最近一笔 ${e.time_et} ET` }, h("b", { class: "num" }, num(e.price, 2)), " ",
       h("span", { class: `num ${tone(e.pct)}` }, signedPct(e.pct, 2)),
       h("span", { class: "sub" }, ` ${e.kind_zh} ${String(e.time_et).slice(5)}`));
+  }
+
+  function nightCell(x) {
+    const n = x.night;
+    if (!n) return h("span", { class: "muted" }, "—");
+    if (!n.available) return h("span", { class: "muted" }, n.reason_zh);
+    return h("span", { title: `纳斯达克 NLS Plus 口径的最近一笔，成交于 ${n.time_et} ET` }, h("b", { class: "num" }, num(n.price, 2)), " ",
+      h("span", { class: `num ${tone(n.pct_close)}` }, signedPct(n.pct_close, 2)),
+      h("span", { class: "sub" }, ` ${String(n.time_et).slice(11)}${n.age_min >= 30 ? `（${num(n.age_min, 0)} 分钟前）` : ""}`));
   }
 
   function contractCell(x) {
@@ -109,16 +118,17 @@ export async function renderNight(app, symbol, routeAlive) {
       return;
     }
     const scrollY = window.scrollY;
-    const s = r.session, live = s.key === "regular", src = r.sources;
+    const s = r.session, live = s.key === "regular", src = r.sources, ex = r.exchange;
     const sessPanel = panel(null, {},
       h("p", {}, "现在：", h("b", {}, s.label), `（美东 ${s.now_et}）`,
         s.next ? ` · 下一段：${s.next.label}，美东 ${s.next.at_et} 开始` : "",
         s.calendar !== "is_trading_day" ? " · 交易日历不可用，只按工作日判" : ""),
-      h("p", { class: "callout" }, SESSION_NOTE[s.key]));
+      h("p", { class: "callout" }, SESSION_NOTE[s.key]),
+      ex?.state === "not_open_yet" ? h("p", { class: "small muted" }, `交易所夜盘美东 ${ex.open_et.slice(11)} 开（20:00–21:00 交易所停一小时），开了以后这里才有真实的股票成交。`) : null);
 
     const warns = [
       r._error ? `刚才这次刷新没成功（${r._error}），显示的是上一份。` : null,
-      ...[["yahoo", "Yahoo 股票报价"], ["hyperliquid", "Hyperliquid 合约行情"], ["gate", "Gate 合约行情"]].map(([k, zh]) => {
+      ...[["yahoo", "Yahoo 股票报价"], ["nasdaq", "交易所夜盘（纳斯达克）"], ["hyperliquid", "Hyperliquid 合约行情"], ["gate", "Gate 合约行情"]].map(([k, zh]) => {
         const f = src[k]?.failed;
         if (!f) return null;
         return isNum(src[k].age_sec) ? `${zh}刷新失败（${f.reason_zh || f.reason}），显示的是 ${timeAgo(src[k].age_sec)}取到的那一份。`
@@ -132,6 +142,7 @@ export async function renderNight(app, symbol, routeAlive) {
         ? h("span", {}, h("span", { class: "num" }, num(x.close, 2)), h("span", { class: "sub" }, ` ${String(x.close_date || "").slice(5)}`))
         : h("span", { class: "muted" }, x.quote_reason_zh || "—")) },
       { label: live ? "正股现价（Yahoo）" : "盘前 / 盘后最近一笔（Yahoo，对正式收盘）", cls: "r", render: stockCell },
+      ex ? { label: "交易所夜盘最近一笔（纳斯达克，对正式收盘）", cls: "r", render: nightCell } : null,
       { label: "合约参考价", cls: "r", render: contractCell },
       live ? { label: "合约偏离现价", cls: "r", render: (x) => pctCell(x, "pct_live") }
         : { label: "合约对正式收盘", cls: "r", render: (x) => pctCell(x, "pct_close") },
@@ -140,8 +151,11 @@ export async function renderNight(app, symbol, routeAlive) {
       { label: "另一家", cls: "r", render: otherCell },
     ].filter(Boolean);
     const sub = [`${r.rows.length} 只里 ${r.n_with_contract} 只有可用的合约`,
+      ex?.state === "ok" ? `${ex.n_traded} 只今晚有交易所成交（${took(src.nasdaq?.age_sec)}）` : null,
+      ex?.n_missing ? `纳斯达克这次有 ${ex.n_missing} 只没给` : null,
+      ex?.n_unknown ? `${ex.n_unknown} 只纳斯达克认不出` : null,
       `股票报价${took(src.yahoo.age_sec)}`, `合约${took(src.hyperliquid.age_sec ?? src.gate.age_sec)}`,
-      `每 ${num(r.refresh_sec, 0)} 秒自动刷新`].join(" · ");
+      `每 ${num(r.refresh_sec, 0)} 秒自动刷新`].filter(Boolean).join(" · ");
     const tbl = table(cols, r.rows, { onRow: (x) => { if (x.ticker !== symbol) location.hash = `#/night/${encodeURIComponent(x.ticker)}`; },
       rowClass: (x) => (x.ticker === symbol ? "sel" : "") });
 
@@ -161,9 +175,13 @@ export async function renderNight(app, symbol, routeAlive) {
           ch.contract_failed ? `合约走势没取到（${ch.contract_failed.reason_zh || ch.contract_failed.reason}）。` : null,
           ch.contract_reason_zh ? `这只没有可用的合约：${ch.contract_reason_zh}。` : null,
         ].filter(Boolean);
+        const nightNote = isNum(ch.night_volume)
+          ? `今晚纳斯达克 NLS Plus 口径的累计成交量约 ${num(ch.night_volume, 0)} 股（从哪一刻开始累计没核实；正股平时一天常是几百万到几亿股）。`
+          : ch.night_volume_failed ? `今晚的交易所成交量没取到（${ch.night_volume_failed.reason_zh || ch.night_volume_failed.reason}）。` : null;
         chartPanel = panel(title, { sub: `${r.rules.chart_interval_min} 分钟收盘价 · 美东时间 · 最后一根可能还没收完` }, el,
-          h("p", { class: "small muted" }, "实线 = 真实的股票成交（盘前 04:00 到盘后 20:00）；虚线 = 合约参考价（7×24 小时）。实线断开的地方是隔夜、周末或休市，那时只有合约在走。",
+          h("p", { class: "small muted" }, "实线 = 真实的股票成交（盘前 04:00 到盘后 20:00，Yahoo——它没有交易所夜盘，夜盘的最近一笔看上面表里那一列）；虚线 = 合约参考价（7×24 小时）。实线断开的地方是隔夜、周末或休市。",
             isNum(ch.close) ? `横虚线 = ${ch.close_date} 正式收盘 ${num(ch.close, 2)}。` : ""),
+          nightNote ? h("p", { class: "small muted" }, nightNote) : null,
           notes.map((n) => h("p", { class: "callout warn" }, n)));
         requestAnimationFrame(() => {
           if (!el.isConnected || !series.length) return;

@@ -12,6 +12,15 @@
 · **Gate 的 USDT 合约**（`api.gateio.ws/api/v4/futures/usdt/{tickers,contracts}`）：扫描名单 30 只里它有 24 只是股票合约、Hyperliquid 有 14 只。
   ⚠️ **不能按名字认**：`CVX_USDT`（0.83）与 `T_USDT`（0.003）是同名的加密币，不是雪佛龙与 AT&T ⇒ 只认 `contract_type == "stocks"`
   且在交易、没在下架的；`NVDAX_USDT` 那种是停在 226 的死合约。两个接口都**不带最后成交时刻**，所以「死没死」只能靠 24 小时成交额判。
+· **交易所夜盘**（v0.45.864，`api.nasdaq.com/api/quote/watchlist`，一个请求取全名单）：2026-12-06 周日 21:00 起，Nasdaq / NYSE Arca /
+  Cboe EDGX / MEMX / 24X 五家交易所开了美东 21:00–04:00 的夜盘（Reuters 12-07、Databento 11-16；21:00 后的成交算下一个交易日）。
+  Yahoo 报价接口拿不到（12-10 美东 00:28 实测 `marketState` = `PREPRE`、没有隔夜字段）；纳斯达克网站的接口给得出**带成交时刻**的最近一笔
+  （12-10 00:39 实测 SPY / QQQ / JPM / AMC / XOM 都有，纽交所上市的也有）。口径照实说：
+  ⚠️ 这是纳斯达克的 **NLS Plus** 口径（它自己的页面这么标），**不是全市场汇总**——别的交易所的夜盘成交未必都在里面（待验证）；
+  ⚠️ 成交很稀：12-10 凌晨 JPM 一夜才约 4,300 股，00:18 一笔 311.88、00:40 一笔 314.85，一笔就差 1%；
+  ⚠️ 批量接口里 `lastTradeTimestampDateTime` 是**取数那一刻**、不是成交时刻（所有票同一个值）⇒ 只认 `lastTradeTimestamp` 那串字；
+  `volume` / `openingPrice` / `previousClosePrice` 也对不上别的口径（NVDA 开盘 203.58），一概不读。成交量只对选中那只另问 `info` 接口。
+  只在「隔夜」时段、且已过 21:00 才去问；最近一笔早于今晚 21:00 的（盘后那笔、或还没人成交）不算夜盘成交。
 
 口径
 ----
@@ -29,6 +38,8 @@ from __future__ import annotations
 
 import json
 import math
+import re
+import urllib.parse
 import urllib.request
 from datetime import date, datetime, time as dtime, timedelta
 from typing import Callable, Dict, Iterable, List, Optional, Tuple
@@ -42,6 +53,14 @@ QUOTE_URL = "https://query1.finance.yahoo.com/v7/finance/quote"
 HL_URL = "https://api.hyperliquid.xyz/info"
 HL_DEX = "xyz"
 GATE_BASE = "https://api.gateio.ws/api/v4/futures/usdt"
+NASDAQ_WATCHLIST_URL = "https://api.nasdaq.com/api/quote/watchlist"
+NASDAQ_INFO_URL = "https://api.nasdaq.com/api/quote/{t}/info"
+#: 纳斯达克的接口要浏览器 User-Agent（同 `nasdaq_options`）；另两家对它无所谓
+#: 纳斯达克的两类代码：按「是不是 ETF」取下标
+ASSET_CLASSES = ("stocks", "etf")
+#: 纳斯达克 watchlist 一个请求最多回几只（12-10 实测：问 30 只回前 20 只，其余不报错地丢掉）
+NASDAQ_BATCH = 20
+UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36"
 
 #: 大盘两只，固定排在最前（Gate 有它们的合约；Hyperliquid 上是指数合约 SP500 / XYZ100，口径不同，不拿来顶替）
 MARKET: Tuple[str, ...] = ("SPY", "QQQ")
@@ -70,6 +89,8 @@ RULES = {
     "disagree_pct": 1.0,             # 两家相差超过这个 ⇒ 标出来
     "corroborate_pct": 3.0,          # Hyperliquid 名单外的名字：与 Gate 同名股票合约相差在这以内才认是同一只
                                      # （2026-12-06 晚两家都有的 95 只实测最大相差 1.89%；这个数是选的、没检验过）
+    "nasdaq_ttl_sec": 60,            # 交易所夜盘最近一笔（纳斯达克，一个请求取全；第一次多一个请求认 ETF）
+    "exchange_overnight_open_et": "21:00",   # 交易所夜盘 21:00–04:00（20:00–21:00 交易所停一小时）
     "pre_open_et": "04:00",
     "regular_open_et": "09:30",
     "post_close_et": "20:00",
@@ -92,6 +113,11 @@ REASONS = {
     "source_down": "合约行情没取到",
     "no_bars": "没取到走势",
     "bad_symbol": "代码写法认不出",
+    "not_open_yet": "交易所夜盘美东 21:00 才开（20:00–21:00 交易所停一小时）",
+    "no_overnight_trade": "今晚 21:00 以来还没有交易所成交（纳斯达克给的最近一笔早于今晚开盘）",
+    "nasdaq_unknown": "纳斯达克认不出这个代码",
+    "nasdaq_missing": "纳斯达克这次没给这只（没说原因）",
+    "nasdaq_down": "交易所夜盘（纳斯达克）这次没取到",
 }
 
 SESSIONS = {
@@ -106,7 +132,9 @@ CAVEATS = (
     "合约价不是股价：它是平台上自己成交出来的，靠套利贴着股价；周末和隔夜没有股价可贴，可能偏离，开盘时不一定兑现。",
     "合约成交很小：英伟达合约一整个周末约成交 170 万股，平时正股一天三亿多股。成交额小的行标了灰，别当真。",
     "涨跌都对「上一个正式收盘价」算。平台和新闻里的涨幅常对的是 24 小时前或周末低位，数字会大很多。",
-    "盘前 / 盘后的股票报价来自 Yahoo，成交稀、价差大，一笔小单就能成一个价。隔夜（美东 20:00–04:00）与周末 Yahoo 没有个股报价（只在 2026-12-06 晚测过一次）。",
+    "盘前 / 盘后的股票报价来自 Yahoo，成交稀、价差大，一笔小单就能成一个价。隔夜（美东 20:00–04:00）与周末 Yahoo 没有个股报价（2026-12-06、12-10 两晚实测）。",
+    "交易所夜盘（美东 21:00–04:00，2026-12-06 起五家交易所开）是真实的股票成交，取自纳斯达克网站，口径是它的 NLS Plus、不是全市场汇总；"
+    "量极小（一夜几千股的票常见），一笔就能差 1%，看它旁边的成交时刻。",
     "只看行情：这些平台对美国用户有交易限制，这里只读公开行情、只做展示，不涉及交易。",
 )
 DISCLAIMER = "合约参考价来自 Hyperliquid（xyz 市场）与 Gate 的公开行情，不是股票报价；只展示，不进评分、不进账本，不是交易建议。"
@@ -197,6 +225,14 @@ def next_change(now: datetime, day_info: DayInfo) -> Optional[dict]:
             if key != cur:
                 return {"key": key, "label": SESSIONS[key], "at_et": at.strftime("%Y-%m-%d %H:%M")}
     return None
+
+
+def exchange_overnight_start(now: datetime) -> datetime:
+    """这一夜交易所夜盘的开盘时刻（美东 21:00）：20:00 以后 ⇒ 今天 21:00（可能还没到），04:00 以前 ⇒ 昨天 21:00。
+    只在 `session_at` 判为「隔夜」时用。"""
+    now = now.astimezone(ET)
+    d = now.date() if now.time() >= _t("post_close_et") else now.date() - timedelta(days=1)
+    return datetime.combine(d, _t("exchange_overnight_open_et"), tzinfo=ET)
 
 
 def prev_trading_day(d: date, day_info: DayInfo) -> Optional[str]:
@@ -291,7 +327,7 @@ HttpJson = Callable[[str, Optional[dict]], object]
 
 
 def http_json(url: str, body: Optional[dict] = None, timeout: float = 20.0):
-    headers = {"User-Agent": "Mozilla/5.0", "Accept": "application/json"}
+    headers = {"User-Agent": UA, "Accept": "application/json"}
     data = None
     if body is not None:
         headers["Content-Type"] = "application/json"
@@ -368,6 +404,134 @@ def fetch_gate(kinds: Dict[str, bool], http: Optional[HttpJson] = None) -> Tuple
     return _safe(lambda: http(GATE_BASE + "/tickers", None), lambda js: parse_gate(js, kinds))
 
 
+# ── 交易所夜盘（纳斯达克网站）──────────────────────────────────────────────
+
+_NQ_TIME = re.compile(r"^([A-Z][a-z]{2}) (\d{1,2}), (\d{4}) (\d{1,2}):(\d{2}) (AM|PM) ET$")
+_NQ_MONTHS = {m: i for i, m in enumerate(("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"), 1)}
+_NQ_BAD = re.compile(r"bad symbol\.\s*([A-Z0-9.\-]+)\s*$", re.IGNORECASE)
+
+
+def nasdaq_symbol(ticker: str) -> str:
+    """名单里的写法 → 纳斯达克的写法（`BRK-B` → `BRK.B`；12-10 实测 `BRK-B` 回「Symbol not exists」）。"""
+    return ticker.upper().replace("-", ".")
+
+
+def parse_nasdaq_time(s) -> Optional[int]:
+    """「Dec 10, 2026 12:40 AM ET」→ epoch 秒（只到分钟）。别的写法（只有日期、「Closed at …」）一律 None，不猜。"""
+    m = _NQ_TIME.match(str(s or "").strip())
+    if not m or m.group(1) not in _NQ_MONTHS:
+        return None
+    mon, day, year, hh, mm, ap = m.groups()
+    try:
+        at = datetime(int(year), _NQ_MONTHS[mon], int(day), int(hh) % 12 + (12 if ap == "PM" else 0), int(mm), tzinfo=ET)
+    except ValueError:
+        return None
+    return int(at.timestamp())
+
+
+def parse_nasdaq_watchlist(js) -> Optional[dict]:
+    """watchlist → `{"rows": {纳斯达克代码: {price, ts}}, "unknown": [认不出的代码]}`。格式不对 ⇒ None。
+
+    只读 `lastSalePrice` 与 `lastTradeTimestamp`（成交时刻那串字）；`lastTradeTimestampDateTime` 是取数那一刻，不读。"""
+    if not isinstance(js, dict) or not isinstance(js.get("status"), dict):
+        return None
+    data = js.get("data")
+    if data is not None and not isinstance(data, list):
+        return None
+    rows = {}
+    for r in data or []:
+        if not isinstance(r, dict) or not r.get("symbol"):
+            continue
+        rows[str(r["symbol"]).upper()] = {"price": _num(str(r.get("lastSalePrice") or "").replace("$", "").replace(",", "")),
+                                          "ts": parse_nasdaq_time(r.get("lastTradeTimestamp"))}
+    unknown = []
+    for b in js["status"].get("bCodeMessage") or []:
+        m = _NQ_BAD.search(str((b or {}).get("errorMessage") or "")) if isinstance(b, dict) else None
+        if m:
+            unknown.append(m.group(1).upper())
+    return {"rows": rows, "unknown": unknown}
+
+
+def watchlist_url(pairs: Iterable[Tuple[str, str]]) -> str:
+    return NASDAQ_WATCHLIST_URL + "?" + "&".join("symbol=" + urllib.parse.quote(f"{s.lower()}|{c}", safe="|.")
+                                                 for s, c in pairs)
+
+
+def fetch_nasdaq(tickers: Iterable[str], etf: Iterable[str] = (), http: Optional[HttpJson] = None,
+                 skip: Iterable[str] = ()) -> Tuple[Optional[dict], dict]:
+    """名单里每只的纳斯达克最近一笔：`({代码: {price, ts, asset_class}}, meta)`。永不抛。
+
+    · 一个请求最多 `NASDAQ_BATCH` 只（12-10 实测问 30 只只回前 20 只，多的**悄悄丢掉、不报错**）⇒ 分批问。
+    · 先按 `etf` 里的当 ETF、其余当股票；纳斯达克**明说**认不出的（`bCodeMessage`），换另一类再问一次（ETF 按股票问会被拒）。
+      两次都明说认不出的记在 `meta["unknown"]`，调用方把它们传回 `skip`，以后就不再问。
+    · 既没给数、也没说认不出的（被悄悄丢掉的）记在 `meta["missing"]`，**不当认不出**、下次照问。
+    · 任何一批没取到 ⇒ 整份算没取到（不拿半份冒充全份）。"""
+    http, etf, skip = http or http_json, set(etf), set(skip)
+    syms = {nasdaq_symbol(t): t for t in dict.fromkeys(tickers) if t not in skip}
+    out: Dict[str, dict] = {}
+    missing: List[str] = []
+    todo = [(s, ASSET_CLASSES[syms[s] in etf]) for s in syms]
+    for _attempt in range(2):
+        retry = []
+        for i in range(0, len(todo), NASDAQ_BATCH):
+            chunk = todo[i:i + NASDAQ_BATCH]
+            got, meta = _safe(lambda: http(watchlist_url(chunk), None), parse_nasdaq_watchlist)
+            if got is None:
+                return None, meta
+            cls, bad = dict(chunk), set(got["unknown"])
+            for s, row in got["rows"].items():
+                if s in cls:
+                    out[syms[s]] = {**row, "asset_class": cls[s]}
+            for s, c in chunk:
+                if syms[s] in out:
+                    continue
+                if s in bad:
+                    retry.append((s, ASSET_CLASSES[c == "stocks"]))      # 换另一类
+                else:
+                    missing.append(syms[s])
+        todo = retry
+        if not todo:
+            break
+    unknown = [syms[s] for s, _c in todo] + [t for t in dict.fromkeys(tickers) if t in skip]
+    meta = {"reason": None, "unknown": unknown, "missing": list(dict.fromkeys(missing))}
+    if not out:
+        return None, {**meta, "reason": "empty"}
+    return out, meta
+
+
+def parse_nasdaq_info(js) -> Optional[dict]:
+    """info → `{price, ts, volume}`。`volume` 是纳斯达克 NLS Plus 口径的累计量（从哪一刻累计没核实，页面照写）。"""
+    data = (js or {}).get("data") if isinstance(js, dict) else None
+    p = (data or {}).get("primaryData") if isinstance(data, dict) else None
+    if not isinstance(p, dict):
+        return None
+    clean = lambda v: str(v or "").replace("$", "").replace(",", "")   # noqa: E731
+    return {"price": _num(clean(p.get("lastSalePrice"))), "ts": parse_nasdaq_time(p.get("lastTradeTimestamp")),
+            "volume": _num(clean(p.get("volume")), positive=False), "status": data.get("marketStatus")}
+
+
+def fetch_nasdaq_info(ticker: str, asset_class: str, http: Optional[HttpJson] = None) -> Tuple[Optional[dict], dict]:
+    http = http or http_json
+    url = NASDAQ_INFO_URL.format(t=urllib.parse.quote(nasdaq_symbol(ticker), safe=".")) + f"?assetclass={asset_class}"
+    return _safe(lambda: http(url, None), parse_nasdaq_info)
+
+
+def overnight_view(row: Optional[dict], start_ts: int, now_ts: int, close: Optional[float], ext: Optional[dict],
+                   unknown: bool = False, missing: bool = False) -> dict:
+    """这只票今晚的交易所夜盘最近一笔。最近一笔早于今晚 21:00（盘后那笔 / 还没人成交）⇒ 不算，写原因。"""
+    if unknown:
+        return {"available": False, "reason": "nasdaq_unknown", "reason_zh": REASONS["nasdaq_unknown"]}
+    if missing and not row:
+        return {"available": False, "reason": "nasdaq_missing", "reason_zh": REASONS["nasdaq_missing"]}
+    if not row or row.get("price") is None or row.get("ts") is None:
+        return {"available": False, "reason": "no_overnight_trade", "reason_zh": REASONS["no_overnight_trade"]}
+    ts = int(row["ts"])
+    if ts < start_ts or ts > now_ts + 120:        # 时刻只到分钟；比此刻还晚两分钟以上的不认
+        return {"available": False, "reason": "no_overnight_trade", "reason_zh": REASONS["no_overnight_trade"]}
+    return {"available": True, "price": row["price"], "time_et": et_str(ts), "age_min": max(0, (now_ts - ts) // 60),
+            "pct_close": pct(row["price"], close), "pct_ext": pct(row["price"], (ext or {}).get("price"))}
+
+
 def contract_key(ticker: str) -> str:
     """名单里的写法 → 合约名里的写法。带点 / 横线的（`BRK-B`）两家都没有，原样返回就是查不到。"""
     return ticker.upper()
@@ -418,27 +582,47 @@ def contract_view(ticker: str, hl: Optional[dict], gate: Optional[dict], ref: Op
 
 
 def build_rows(tickers: Iterable[str], quotes: Optional[Dict[str, dict]], hl: Optional[dict], gate: Optional[dict], *,
-               session: str, today: str, day_info: DayInfo, focus: Iterable[str] = (), down: Iterable[str] = ()) -> List[dict]:
-    """一只票一行。排序：大盘两只在前，其余按「最能代表此刻的那个涨跌」的绝对值从大到小，没有数的在最后。"""
+               session: str, today: str, day_info: DayInfo, focus: Iterable[str] = (), down: Iterable[str] = (),
+               exchange: Optional[dict] = None) -> List[dict]:
+    """一只票一行。排序：大盘两只在前，其余按「最能代表此刻的那个涨跌」的绝对值从大到小，没有数的在最后。
+
+    `exchange`（只在隔夜时段给）：`{state: ok | not_open_yet | nasdaq_down, book, unknown, missing, start_ts, now_ts}`——
+    交易所夜盘最近一笔（纳斯达克）。有今晚的成交 ⇒ 它就是这一行的主涨跌（真实股票成交，排在合约参考价前面）。"""
     focus_set, rows = set(focus), []
     for t in dict.fromkeys(tickers):
         q = (quotes or {}).get(t.upper())
         base = base_close(q, session, today, day_info)
         ext = ext_quote(q, base)
         close = base.get("close")
-        ref = base.get("live_price") or (ext or {}).get("price") or close
+        night = None
+        if exchange is not None:
+            st = exchange.get("state")
+            if st in ("not_open_yet", "nasdaq_down"):
+                night = {"available": False, "reason": st, "reason_zh": REASONS[st]}
+            else:
+                night = overnight_view((exchange.get("book") or {}).get(t), exchange["start_ts"], exchange["now_ts"], close, ext,
+                                       unknown=t in set(exchange.get("unknown") or ()),
+                                       missing=t in set(exchange.get("missing") or ()))
+        ref = base.get("live_price") or ((night or {}).get("price") if (night or {}).get("available") else None) \
+            or (ext or {}).get("price") or close
         c = contract_view(t, hl, gate, ref, down)
         if c["available"]:
             c["pct_close"] = pct(c["price"], close)
             c["pct_ext"] = pct(c["price"], ext["price"]) if ext else None
             c["pct_live"] = pct(c["price"], base.get("live_price"))
+            c["pct_night"] = pct(c["price"], night["price"]) if (night or {}).get("available") else None
         live_pct = pct(base.get("live_price"), close)
-        head = live_pct if base.get("live") else (c.get("pct_close") if c["available"] else (ext or {}).get("pct"))
+        if base.get("live"):
+            head = live_pct
+        elif (night or {}).get("available"):
+            head = night["pct_close"]
+        else:
+            head = c.get("pct_close") if c["available"] else (ext or {}).get("pct")
         rows.append({"ticker": t, "name": (q or {}).get("name"), "market": t in MARKET, "focus": t in focus_set,
                      "close": close, "close_date": base.get("close_date"), "live": bool(base.get("live")),
                      "live_price": base.get("live_price"), "live_pct": live_pct,
                      "quote_reason": base.get("reason"), "quote_reason_zh": REASONS.get(base.get("reason")),
-                     "ext": ext, "contract": c, "headline_pct": head})
+                     "ext": ext, "night": night, "contract": c, "headline_pct": head})
     order = {t: i for i, t in enumerate(MARKET)}
     rows.sort(key=lambda r: (0, order[r["ticker"]], 0.0) if r["market"]
               else (1, 0, -abs(r["headline_pct"])) if r["headline_pct"] is not None else (2, 0, 0.0))

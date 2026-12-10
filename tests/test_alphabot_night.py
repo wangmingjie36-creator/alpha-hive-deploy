@@ -329,6 +329,117 @@ class TestRows:
             assert banned not in code, banned
 
 
+class TestExchangeOvernight:
+    """交易所夜盘（v0.45.864，纳斯达克网站）。2026-12-06 周日 21:00 起五家交易所开 21:00–04:00 夜盘；
+    12-10 美东 00:39 实测：Yahoo 仍无隔夜字段，纳斯达克给得出带成交时刻的最近一笔。"""
+
+    def test_parse_time_only_the_minute_form(self):
+        assert NT.parse_nasdaq_time("Dec 10, 2026 12:40 AM ET") == _ts("2026-12-10 00:40")
+        assert NT.parse_nasdaq_time("Dec 9, 2026 9:05 PM ET") == _ts("2026-12-09 21:05")
+        assert NT.parse_nasdaq_time("Dec 9, 2026 12:00 PM ET") == _ts("2026-12-09 12:00")
+        for bad in ("Closed at Dec 9, 2026 4:00 PM ET", "Dec 9, 2026", "", None, "Foo 9, 2026 1:00 AM ET", "Feb 30, 2026 1:00 AM ET"):
+            assert NT.parse_nasdaq_time(bad) is None, bad
+
+    def test_watchlist_reads_trade_time_not_fetch_time(self):
+        js = nq_watchlist("x?symbol=nvda|stocks&symbol=qqq|stocks",
+                          {"NVDA": ("$1,132.50", "Dec 10, 2026 12:42 AM ET", "stocks"), "QQQ": ("$1", "Dec 10, 2026 12:42 AM ET", "etf")})
+        got = NT.parse_nasdaq_watchlist(js)
+        assert got["rows"] == {"NVDA": {"price": 1132.5, "ts": _ts("2026-12-10 00:42")}}     # 不是 2099 那个取数时刻
+        assert got["unknown"] == ["QQQ"]
+        assert NT.parse_nasdaq_watchlist({"data": None, "status": {"bCodeMessage": None}}) == {"rows": {}, "unknown": []}
+        for bad in (None, [], {"data": []}, {"data": "x", "status": {}}):
+            assert NT.parse_nasdaq_watchlist(bad) is None, bad
+
+    def test_never_reads_the_misleading_batch_fields(self):
+        code = inspect.getsource(NT).split('"""', 2)[2]
+        for banned in ('"lastTradeTimestampDateTime"', '"openingPrice"', '"previousClosePrice"', '"netChange"'):
+            assert banned not in code, banned
+
+    def test_symbols_and_class_retry(self):
+        calls = []
+        book = {"SPY": ("$730", "Dec 6, 2026 9:58 PM ET", "etf"), "BRK.B": ("$571.23", "Dec 6, 2026 9:59 PM ET", "stocks")}
+
+        def http(url, body):
+            calls.append(url)
+            return nq_watchlist(url, book)
+        out, meta = NT.fetch_nasdaq(["SPY", "BRK-B", "ZZZ"], etf=(), http=http)
+        assert out["SPY"]["asset_class"] == "etf" and out["BRK-B"]["price"] == 571.23 and meta["unknown"] == ["ZZZ"]
+        assert len(calls) == 2 and "brk.b|stocks" in calls[0] and "spy|etf" in calls[1] and "brk.b" not in calls[1]
+        calls.clear()
+        out, meta = NT.fetch_nasdaq(["SPY", "BRK-B", "ZZZ"], etf={"SPY"}, http=http, skip={"ZZZ"})
+        assert len(calls) == 1 and "zzz" not in calls[0] and meta["unknown"] == ["ZZZ"] and set(out) == {"SPY", "BRK-B"}
+
+    def test_batches_of_twenty_and_silent_drops_are_not_unknown(self):
+        """12-10 实测：问 30 只只回前 20 只、不报错。被丢掉的不许当「认不出」（会被记住、再也不问）。"""
+        tickers = [f"T{i:02d}" for i in range(30)]
+        book = {t: ("$10", "Dec 6, 2026 9:58 PM ET", "stocks") for t in tickers}
+        calls = []
+
+        def http(url, body):
+            calls.append(url)
+            return nq_watchlist(url, book)
+        out, meta = NT.fetch_nasdaq(tickers, http=http)
+        assert len(calls) == 2 and len(out) == 30 and meta["unknown"] == [] and meta["missing"] == []
+
+        def truncating(url, body):                           # 假如上限变小了：多的被悄悄丢掉
+            from urllib.parse import parse_qs, urlsplit
+            pairs = parse_qs(urlsplit(url).query)["symbol"][:15]
+            return nq_watchlist(NT.NASDAQ_WATCHLIST_URL + "?" + "&".join(f"symbol={x}" for x in pairs), book)
+        out, meta = NT.fetch_nasdaq(tickers, http=truncating)
+        assert len(out) == 25 and meta["unknown"] == [] and meta["missing"] == [f"T{i:02d}" for i in range(15, 20)]   # 第二批只有 10 只
+        v = NT.overnight_view(None, 0, 1, 1.0, None, missing=True)
+        assert v["reason"] == "nasdaq_missing"
+
+    def test_one_batch_down_means_all_down(self):
+        n = {"i": 0}
+
+        def flaky(url, body):
+            n["i"] += 1
+            if n["i"] == 2:
+                raise TimeoutError("x")
+            return nq_watchlist(url, {})
+        assert NT.fetch_nasdaq([f"T{i:02d}" for i in range(30)], http=flaky)[0] is None     # 不拿半份冒充全份
+
+    def test_fetch_never_raises(self):
+        def boom(url, body):
+            raise TimeoutError("x")
+        assert NT.fetch_nasdaq(["NVDA"], http=boom)[1]["reason"] == "fetch_error"
+        assert NT.fetch_nasdaq(["NVDA"], http=lambda u, b: "<html>")[1]["reason"] == "bad_format"
+        assert NT.fetch_nasdaq(["ZZZ"], http=lambda u, b: nq_watchlist(u, {}))[0] is None
+        assert NT.fetch_nasdaq_info("NVDA", "stocks", http=boom)[1]["reason"] == "fetch_error"
+
+    def test_overnight_start(self):
+        assert NT.exchange_overnight_start(_et("2026-12-09 20:30")) == _et("2026-12-09 21:00")     # 还没开
+        assert NT.exchange_overnight_start(_et("2026-12-09 23:00")) == _et("2026-12-09 21:00")
+        assert NT.exchange_overnight_start(_et("2026-12-10 00:39")) == _et("2026-12-09 21:00")
+
+    def test_view_only_counts_trades_since_tonights_open(self):
+        start, now = _ts("2026-12-09 21:00"), _ts("2026-12-10 00:40")
+        v = NT.overnight_view({"price": 311.88, "ts": _ts("2026-12-10 00:18")}, start, now, 312.69, {"price": 312.0})
+        assert v["available"] and v["pct_close"] == pytest.approx(-0.259, abs=1e-3) and v["age_min"] == 22
+        assert v["time_et"] == "2026-12-10 00:18" and v["pct_ext"] == pytest.approx(-0.038, abs=1e-3)
+        post = NT.overnight_view({"price": 312.0, "ts": _ts("2026-12-09 19:59")}, start, now, 312.69, None)
+        assert not post["available"] and post["reason"] == "no_overnight_trade"            # 盘后那笔不是夜盘成交
+        future = NT.overnight_view({"price": 312.0, "ts": now + 600}, start, now, 312.69, None)
+        assert not future["available"]
+        assert NT.overnight_view(None, start, now, 1.0, None, unknown=True)["reason"] == "nasdaq_unknown"
+
+    def test_row_headline_prefers_the_exchange_trade_over_the_contract(self):
+        t = _ts("2026-12-04 16:00")
+        q = {"NVDA": yq(138.81, 150.0, t, post=133.63, post_t=_ts("2026-12-04 19:59"))}
+        ex = {"state": "ok", "book": {"NVDA": {"price": 140.1, "ts": _ts("2026-12-06 22:01")}}, "unknown": [],
+              "start_ts": _ts("2026-12-06 21:00"), "now_ts": _ts("2026-12-06 22:06")}
+        row = NT.build_rows(["NVDA"], q, {"NVDA": {"price": 142.6, "vol_usd": 1.7e8}}, None, session="overnight",
+                            today="2026-12-06", day_info=day_info, exchange=ex)[0]
+        assert row["night"]["pct_close"] == pytest.approx(0.929, abs=1e-3) and row["headline_pct"] == row["night"]["pct_close"]
+        assert row["contract"]["pct_close"] == pytest.approx(2.731, abs=1e-3)          # 合约对正式收盘照算，只是不当主涨跌
+        assert row["contract"]["pct_night"] == pytest.approx(1.785, abs=1e-3)
+        down = NT.build_rows(["NVDA"], q, {}, None, session="overnight", today="2026-12-06", day_info=day_info,
+                             exchange={**ex, "state": "nasdaq_down"})[0]
+        assert down["night"]["reason"] == "nasdaq_down" and down["headline_pct"] == pytest.approx(-3.732, abs=1e-3)
+        assert NT.build_rows(["NVDA"], q, {}, None, session="closed", today="2026-12-05", day_info=day_info)[0]["night"] is None
+
+
 class TestBars:
     def test_parse(self):
         assert NT.parse_hl_bars([{"t": 1796612400000, "c": "137.74"}, {"t": 1796611500000, "c": "137.4"}, {"t": None, "c": "1"},
@@ -361,7 +472,8 @@ class TestRegistry:
         src = mod + svc
         used = set(re.findall(r'"reason":\s*"([a-z_]+)"', src)) | set(re.findall(r'\bwhy = "([a-z_]+)"', src)) \
             | set(re.findall(r'REASONS\["([a-z_]+)"\]', src)) | set(re.findall(r'\("([a-z_]+)" if down', src)) \
-            | set(re.findall(r'else "([a-z_]+)"\)', src)) | set(re.findall(r'or "([a-z_]+)"\n', src))
+            | set(re.findall(r'else "([a-z_]+)"\)', src)) | set(re.findall(r'or "([a-z_]+)"\n', src)) \
+            | set(re.findall(r'exchange\["state"\](?:, \w+)? = "([a-z_]+)"', src))     # 交易所夜盘的状态即原因码（v0.45.864）
         assert used and used <= set(NT.REASONS), used - set(NT.REASONS)
         assert set(NT.REASONS) <= used, set(NT.REASONS) - used
 
@@ -385,7 +497,7 @@ class TestRegistry:
     def test_only_public_read_endpoints(self):
         src = inspect.getsource(NT)
         hosts = set(re.findall(r'https://([a-z0-9.]+)', src))
-        assert hosts == {"query1.finance.yahoo.com", "api.hyperliquid.xyz", "api.gateio.ws"}, hosts
+        assert hosts == {"query1.finance.yahoo.com", "api.hyperliquid.xyz", "api.gateio.ws", "api.nasdaq.com"}, hosts   # 纳斯达克：v0.45.864 交易所夜盘
         for banned in ("api_key", "apikey", "Authorization", "secret", "/exchange", "/orders", "private"):
             assert banned not in src, banned                                       # 只读行情：没有账号、没有下单接口
 
@@ -422,6 +534,12 @@ class Harness:
         self.fail = set()
         self.state = "CLOSED"
         self.nvda_hl = 142.6
+        self.nasdaq_urls = []
+        # 纳斯达克：{代码: (价, 时刻串, 类别)}；SPY / QQQ 是 ETF（按股票问会被拒）
+        self.nasdaq_book = {"NVDA": ("$140.10", "Dec 6, 2026 10:01 PM ET", "stocks"),
+                            "SPY": ("$730.00", "Dec 6, 2026 9:58 PM ET", "etf"),
+                            "QQQ": ("$656.00", "Dec 4, 2026 7:59 PM ET", "etf"),       # 最近一笔是周五盘后 ⇒ 不算夜盘
+                            "MU": ("$720.00", "Dec 6, 2026 9:30 PM ET", "stocks")}
 
     def quotes(self, syms):
         self.quote_calls.append(list(syms))
@@ -436,10 +554,20 @@ class Harness:
 
     def http(self, url, body):
         kind = ("hl_bars" if body and body.get("type") == "candleSnapshot" else "hl" if body else
+                "nasdaq" if "api.nasdaq.com/api/quote/watchlist" in url else
+                "nasdaq_info" if "api.nasdaq.com/api/quote/" in url else
                 "kinds" if url.endswith("/contracts") else "gate" if url.endswith("/tickers") else "gate_bars")
         self.http_calls.append(kind)
         if kind in self.fail or kind.split("_")[0] in self.fail:
             raise TimeoutError("down")
+        if kind == "nasdaq":
+            self.nasdaq_urls.append(url)
+            return nq_watchlist(url, self.nasdaq_book)
+        if kind == "nasdaq_info":
+            self.nasdaq_urls.append(url)
+            return {"data": {"marketStatus": "Global Trading Session", "primaryData": {
+                "lastSalePrice": "$140.10", "lastTradeTimestamp": "Dec 6, 2026 10:01 PM ET", "volume": "1,234,567.5"}},
+                "status": {"rCode": 200}}
         if kind == "hl":
             return hl_js([("xyz:NVDA", self.nvda_hl, 1.7e8), ("xyz:MU", 719.36, 5e7), ("flx:NVDA", 197.0, 0.0)])
         if kind == "kinds":
@@ -458,6 +586,11 @@ class Harness:
             return [{"t": (now - 900 * i) * 1000, "c": str(137.0 + i * 0.01)} for i in range(8)]
         return [{"t": now - 900 * i, "c": str(655.0 + i * 0.01)} for i in range(8)]
 
+    @property
+    def contract_calls(self):
+        """合约那两家的请求（纳斯达克的另算，见 `test_request_budget`）。"""
+        return [k for k in self.http_calls if not k.startswith("nasdaq")]
+
     def bars(self, sym):
         self.bar_calls.append(sym)
         if "bars" in self.fail:
@@ -469,6 +602,22 @@ class Harness:
         return AlphaBotService(bars_fn=lambda t: {"available": True, "source": "demo", "bars": syn.demo_bars(t, "2026-09-01")},
                                state_dir=self.dir, clock=lambda: self.t, now_fn=lambda: self.now,
                                night_quotes_fn=self.quotes, night_http_fn=self.http, night_bars_fn=self.bars, **kw)
+
+
+def nq_watchlist(url, book):
+    """假纳斯达克 watchlist：类别问对了才给数，问错的写进 bCodeMessage（同 12-10 实测的形状）。"""
+    from urllib.parse import parse_qs, urlsplit
+    data, bad = [], []
+    pairs = parse_qs(urlsplit(url).query)["symbol"]
+    for pair in pairs[:20]:                                  # 实测：超过 20 只的悄悄丢掉、不报错
+        sym, cls = pair.split("|")
+        row = book.get(sym.upper())
+        if row and row[2] == cls:
+            data.append({"symbol": sym.upper(), "lastSalePrice": row[0], "lastTradeTimestamp": row[1],
+                         "lastTradeTimestampDateTime": "2099-01-01T00:00:00-05:00", "volume": "999", "assetClass": cls.upper()})
+        else:
+            bad.append({"code": 1011, "errorMessage": f"Symbol not exists or bad symbol. {sym.upper()}"})
+    return {"data": data or None, "message": None, "status": {"rCode": 200, "bCodeMessage": bad or None}}
 
 
 def by_ticker(r):
@@ -500,18 +649,64 @@ class TestService:
         hz = Harness(tmp_path)
         svc = hz.svc()
         svc.night("NVDA")
-        assert len(hz.quote_calls) == 1 and hz.http_calls == ["hl", "kinds", "gate", "hl_bars"] and hz.bar_calls == ["NVDA"]
+        # 隔夜且过了 21:00：名单 32 只 ⇒ 纳斯达克第一次两批（一批最多 20 只），认不出的换另一类再问两批；
+        # 选中那只的成交量另一个
+        assert len(hz.quote_calls) == 1 and hz.bar_calls == ["NVDA"]
+        assert hz.http_calls == ["hl", "kinds", "gate"] + ["nasdaq"] * 4 + ["hl_bars", "nasdaq_info"], hz.http_calls
         svc.night("NVDA")
-        assert len(hz.quote_calls) == 1 and len(hz.http_calls) == 4       # 都在缓存里
+        assert len(hz.quote_calls) == 1 and len(hz.http_calls) == 9       # 都在缓存里
         hz.t += 31
         svc.night("NVDA")
-        assert hz.http_calls[4:] == ["hl", "gate"] and len(hz.quote_calls) == 1   # 合约 30 秒；隔夜的股票报价 15 分钟；合约类别不重认
+        assert hz.http_calls[9:] == ["hl", "gate"] and len(hz.quote_calls) == 1   # 合约 30 秒；隔夜的股票报价 15 分钟；合约类别不重认
+        hz.t += 30
+        svc.night("NVDA")
+        # 纳斯达克 60 秒；ETF 已记住、两类都认不出的不再问 ⇒ 剩下的一批问全
+        assert hz.http_calls[11:] == ["hl", "gate", "nasdaq", "nasdaq_info"]
         hz.t += 301
         svc.night("NVDA")
-        assert hz.http_calls[6:] == ["hl", "gate", "hl_bars"] and hz.bar_calls == ["NVDA", "NVDA"]
+        assert hz.http_calls[15:] == ["hl", "gate", "nasdaq", "hl_bars", "nasdaq_info"] and hz.bar_calls == ["NVDA", "NVDA"]
         hz.t += 900
         svc.night("NVDA")
         assert len(hz.quote_calls) == 2
+
+    def test_exchange_overnight_on_a_sunday_night(self, tmp_path):
+        hz = Harness(tmp_path)
+        r = hz.svc().night("NVDA")
+        ex, rows = r["exchange"], by_ticker(r)
+        assert ex == {"state": "ok", "open_et": "2026-12-06 21:00", "n_traded": 3, "n_missing": 0, "n_unknown": 28}
+        assert rows["NVDA"]["night"]["price"] == 140.1 and rows["NVDA"]["headline_pct"] == rows["NVDA"]["night"]["pct_close"]
+        assert rows["SPY"]["night"]["available"]                                    # ETF 换类再问后认出来了
+        assert rows["QQQ"]["night"]["reason"] == "no_overnight_trade"               # 最近一笔是周五盘后
+        assert rows["CVX"]["night"]["reason"] == "nasdaq_unknown"
+        assert r["chart"]["night_volume"] == pytest.approx(1234567.5) and r["chart"]["night_volume_failed"] is None
+        assert r["sources"]["nasdaq"]["n"] == 4 and r["sources"]["nasdaq"]["failed"] is None
+        assert any("assetclass=stocks" in u for u in hz.nasdaq_urls if "/info" in u)
+
+    def test_exchange_not_asked_before_nine_or_outside_the_night(self, tmp_path):
+        for now, want in (("2026-12-07 20:30", "not_open_yet"), ("2026-12-07 05:00", None), ("2026-12-05 12:00", None)):
+            hz = Harness(tmp_path, now=now)
+            r = hz.svc().night("NVDA")
+            assert not [k for k in hz.http_calls if k.startswith("nasdaq")], now
+            assert (r["exchange"] or {}).get("state") == want, now
+            if want:
+                assert by_ticker(r)["NVDA"]["night"]["reason"] == "not_open_yet"
+            else:
+                assert by_ticker(r)["NVDA"]["night"] is None
+
+    def test_exchange_down_is_said_and_cooled(self, tmp_path):
+        hz = Harness(tmp_path)
+        hz.fail = {"nasdaq"}
+        svc = hz.svc()
+        r = svc.night("NVDA")
+        assert r["available"] and r["exchange"]["state"] == "nasdaq_down"
+        assert r["sources"]["nasdaq"]["failed"]["reason"] == "fetch_error"
+        assert by_ticker(r)["NVDA"]["night"]["reason"] == "nasdaq_down"
+        assert by_ticker(r)["NVDA"]["contract"]["available"]                        # 合约照给
+        assert "nasdaq_info" not in hz.http_calls                                   # 没取到名单就不另问成交量
+        n = hz.http_calls.count("nasdaq")
+        hz.t += 60
+        svc.night("NVDA", refresh=True)
+        assert hz.http_calls.count("nasdaq") == n                                   # 冷却期内「刷新」也不发
 
     def test_live_sessions_refresh_stock_quotes_every_minute(self, tmp_path):
         hz = Harness(tmp_path, now="2026-12-07 05:00")
@@ -532,10 +727,10 @@ class TestService:
         svc.night()
         hz.t += 5
         svc.night(refresh=True)                                             # 不足 15 秒：刷新也不重取
-        assert hz.http_calls == ["hl", "kinds", "gate"]
+        assert hz.contract_calls == ["hl", "kinds", "gate"]
         hz.t += 15
         svc.night(refresh=True)
-        assert hz.http_calls[3:] == ["hl", "gate"] and len(hz.quote_calls) == 2
+        assert hz.contract_calls[3:] == ["hl", "gate"] and len(hz.quote_calls) == 2
         hz.fail = {"hl"}
         hz.t += 31
         r = svc.night()
@@ -543,10 +738,10 @@ class TestService:
         assert f["reason"] == "fetch_error" and f["reason_zh"] and f["retry_after_sec"] == 120
         assert r["sources"]["hyperliquid"]["age_sec"] == 31                 # 沿用旧的一份，并写出它多旧
         assert by_ticker(r)["NVDA"]["contract"]["source"] == "hyperliquid"
-        n = hz.http_calls.count("hl")
+        n = hz.contract_calls.count("hl")
         hz.t += 60
         svc.night(refresh=True)
-        assert hz.http_calls.count("hl") == n                               # 冷却期内「刷新」也不发
+        assert hz.contract_calls.count("hl") == n                               # 冷却期内「刷新」也不发
         hz.fail = set()
         hz.t += 61
         assert svc.night()["sources"]["hyperliquid"]["failed"] is None
