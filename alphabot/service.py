@@ -472,7 +472,7 @@ class AlphaBotService:
         self._nt_fail: Dict[tuple, tuple] = {}
         self._nt_lock = threading.Lock()
         self._nt_etf = set(NT.MARKET)          # 纳斯达克按 ETF 问的代码（v0.45.864；认错了换类再问一次，并记住）
-        self._nt_nq_unknown: set = set()       # 纳斯达克两类都认不出的代码：重启前不再问
+        self._nt_nq_unknown: Dict[str, float] = {}   # 纳斯达克两类都认不出的代码 → 记下的时刻（`nasdaq_unknown_ttl_sec` 内不再问）
         # 「资金」子页（v0.45.795）：`flow_stock_fn(标的, known_market=) -> (逐日行, meta)`（东方财富）、
         # `flow_etf_fn(代码表) -> ({代码: 净值历史}, meta)`（道富）。缺省接线规则同 `sector_*`（注入了日线而没给它们 ⇒ 不取，
         # 免得测试出网；演示 ⇒ 不取）。只在内存：`_flow_stock = {标的: (取到的时刻, 逐日行, meta, 美东时刻文本)}`、
@@ -1448,8 +1448,9 @@ class AlphaBotService:
         return (ent[1] if ent else None), (round(now - ent[0], 0) if ent else None), failed
 
     def night(self, symbol=None, refresh: bool = False) -> dict:
-        """「夜盘」页：名单里每只票的上一个正式收盘、最近一笔盘前 / 盘后成交（Yahoo）、隔夜与周末的合约参考价
-        （Hyperliquid xyz / Gate），外加选中那只的走势。口径见 `alphabot.night`。只展示，不进评分，不落盘。"""
+        """「夜盘」页：名单里每只票的上一个正式收盘、最近一笔盘前 / 盘后成交（Yahoo）、交易所夜盘 21:00–04:00 的最近一笔
+        （纳斯达克，v0.45.864）、隔夜与周末的合约参考价（Hyperliquid xyz / Gate），外加选中那只的走势。口径见 `alphabot.night`。
+        只展示，不进评分，不落盘。"""
         base = {"rules": NT.public_rules(), "disclaimer": NT.DISCLAIMER, "caveats": list(NT.CAVEATS),
                 "reasons": dict(NT.REASONS), "refresh_sec": NT.RULES["refresh_sec"]}
         if self.demo:
@@ -1508,16 +1509,24 @@ class AlphaBotService:
                 elif now_dt < start:
                     exchange["state"] = "not_open_yet"
                 else:
+                    clk = self.clock()
+                    for t in [t for t, at in self._nt_nq_unknown.items() if clk - at >= NT.RULES["nasdaq_unknown_ttl_sec"]]:
+                        del self._nt_nq_unknown[t]                   # 过期：重认一次
+
                     def nq_fetch():
-                        book, meta = NT.fetch_nasdaq(tickers, self._nt_etf, http, skip=self._nt_nq_unknown)
+                        book, meta = NT.fetch_nasdaq(tickers, self._nt_etf, http, skip=set(self._nt_nq_unknown))
                         for t, row in (book or {}).items():          # 记住哪些是 ETF，下次一个请求问全
                             (self._nt_etf.add if row["asset_class"] == "etf" else self._nt_etf.discard)(t)
-                        if book:                                     # 两类都认不出的：这个进程里不再问（取数整个失败时不记）
-                            self._nt_nq_unknown.update(meta.get("unknown") or ())
+                        if book:                                     # 两类都认不出的：一阵子不再问（取数整个失败时不记）
+                            for t in meta.get("unknown") or ():
+                                self._nt_nq_unknown.setdefault(t, clk)
                         return ({"book": book, "unknown": meta.get("unknown") or [], "missing": meta.get("missing") or []}
                                 if book else None), meta
                     got, nq_age, nq_fail = self._nt_cached(("nasdaq", tuple(tickers)), NT.RULES["nasdaq_ttl_sec"], nq_fetch, refresh)
-                    if got:
+                    # 这次没取到、手上那份又是今晚开盘之前取的（上一夜留在缓存里的）⇒ 算没取到；否则每行会把「没取到」
+                    # 误写成「今晚还没有成交」。今晚取的旧份照用，页面另写它多旧。
+                    before_open = nq_age is not None and nq_age > (now_dt - start).total_seconds()
+                    if got and not (nq_fail and before_open):
                         exchange.update(state="ok", book=got["book"], unknown=got["unknown"], missing=got["missing"])
                     else:
                         exchange["state"] = "nasdaq_down"
@@ -1544,7 +1553,7 @@ class AlphaBotService:
                     sbars, _a, s_fail = self._nt_cached(("sbars", sel), NT.RULES["bars_ttl_sec"], lambda: bfn(sel), refresh)
                 pts = NT.chart_points(sbars or [], cbars or [], start_ts, day_info)
                 night_info, ni_fail = None, None
-                if (exchange or {}).get("state") == "ok":
+                if (exchange or {}).get("state") == "ok" and sel not in (exchange.get("unknown") or ()):
                     ac = "etf" if sel in self._nt_etf else "stocks"     # 成交量只对选中那只另问一次（批量接口里的量不是这个口径）
                     night_info, _a, ni_fail = self._nt_cached(("nasdaq_info", sel, ac), NT.RULES["nasdaq_ttl_sec"],
                                                               lambda: NT.fetch_nasdaq_info(sel, ac, http), refresh)

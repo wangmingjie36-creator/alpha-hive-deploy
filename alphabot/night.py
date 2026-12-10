@@ -2,7 +2,7 @@
 
 用户 2026-12-06 要的：先让设计夜盘板块，再问「能不能接入 7×24 小时平台的数据源跟踪美股的代币和合约」，看过实测后说「Build it」。
 
-三个来源（2026-12-06 实测，全部公开、免登录、只读）
+四个来源（2026-12-06 / 12-10 实测，全部公开、免登录、只读）
 ----------------------------------------------------
 · **Yahoo 报价**（`v7/finance/quote`，一个请求取全名单）：`regularMarketPrice` + `preMarket*` / `postMarket*`。
   盘前 04:00–09:30、盘后 16:00–20:00（美东）有真实股票报价。⚠️ **隔夜（20:00–04:00）与周末没有**：12-06（周日）美东 21:59 实测
@@ -12,7 +12,7 @@
 · **Gate 的 USDT 合约**（`api.gateio.ws/api/v4/futures/usdt/{tickers,contracts}`）：扫描名单 30 只里它有 24 只是股票合约、Hyperliquid 有 14 只。
   ⚠️ **不能按名字认**：`CVX_USDT`（0.83）与 `T_USDT`（0.003）是同名的加密币，不是雪佛龙与 AT&T ⇒ 只认 `contract_type == "stocks"`
   且在交易、没在下架的；`NVDAX_USDT` 那种是停在 226 的死合约。两个接口都**不带最后成交时刻**，所以「死没死」只能靠 24 小时成交额判。
-· **交易所夜盘**（v0.45.864，`api.nasdaq.com/api/quote/watchlist`，一个请求取全名单）：2026-12-06 周日 21:00 起，Nasdaq / NYSE Arca /
+· **交易所夜盘**（v0.45.864，`api.nasdaq.com/api/quote/watchlist`，每 20 只一个请求——多的会被悄悄丢掉）：2026-12-06 周日 21:00 起，Nasdaq / NYSE Arca /
   Cboe EDGX / MEMX / 24X 五家交易所开了美东 21:00–04:00 的夜盘（Reuters 12-07、Databento 11-16；21:00 后的成交算下一个交易日）。
   Yahoo 报价接口拿不到（12-10 美东 00:28 实测 `marketState` = `PREPRE`、没有隔夜字段）；纳斯达克网站的接口给得出**带成交时刻**的最近一笔
   （12-10 00:39 实测 SPY / QQQ / JPM / AMC / XOM 都有，纽交所上市的也有）。口径照实说：
@@ -55,11 +55,11 @@ HL_DEX = "xyz"
 GATE_BASE = "https://api.gateio.ws/api/v4/futures/usdt"
 NASDAQ_WATCHLIST_URL = "https://api.nasdaq.com/api/quote/watchlist"
 NASDAQ_INFO_URL = "https://api.nasdaq.com/api/quote/{t}/info"
-#: 纳斯达克的接口要浏览器 User-Agent（同 `nasdaq_options`）；另两家对它无所谓
 #: 纳斯达克的两类代码：按「是不是 ETF」取下标
 ASSET_CLASSES = ("stocks", "etf")
 #: 纳斯达克 watchlist 一个请求最多回几只（12-10 实测：问 30 只回前 20 只，其余不报错地丢掉）
 NASDAQ_BATCH = 20
+#: 纳斯达克的接口要浏览器 User-Agent（同 `nasdaq_options`）；另两家对它无所谓
 UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36"
 
 #: 大盘两只，固定排在最前（Gate 有它们的合约；Hyperliquid 上是指数合约 SP500 / XYZ100，口径不同，不拿来顶替）
@@ -89,7 +89,8 @@ RULES = {
     "disagree_pct": 1.0,             # 两家相差超过这个 ⇒ 标出来
     "corroborate_pct": 3.0,          # Hyperliquid 名单外的名字：与 Gate 同名股票合约相差在这以内才认是同一只
                                      # （2026-12-06 晚两家都有的 95 只实测最大相差 1.89%；这个数是选的、没检验过）
-    "nasdaq_ttl_sec": 60,            # 交易所夜盘最近一笔（纳斯达克，一个请求取全；第一次多一个请求认 ETF）
+    "nasdaq_ttl_sec": 60,            # 交易所夜盘最近一笔（纳斯达克，每 20 只一个请求；第一次另把认不出的换类再问）
+    "nasdaq_unknown_ttl_sec": 21600, # 两类都认不出的代码：六小时内不再问（之后重认一次，免得纳斯达克偶发的一次拒绝把一只票藏一整夜）
     "exchange_overnight_open_et": "21:00",   # 交易所夜盘 21:00–04:00（20:00–21:00 交易所停一小时）
     "pre_open_et": "04:00",
     "regular_open_et": "09:30",
@@ -137,7 +138,8 @@ CAVEATS = (
     "量极小（一夜几千股的票常见），一笔就能差 1%，看它旁边的成交时刻。",
     "只看行情：这些平台对美国用户有交易限制，这里只读公开行情、只做展示，不涉及交易。",
 )
-DISCLAIMER = "合约参考价来自 Hyperliquid（xyz 市场）与 Gate 的公开行情，不是股票报价；只展示，不进评分、不进账本，不是交易建议。"
+DISCLAIMER = ("合约参考价来自 Hyperliquid（xyz 市场）与 Gate 的公开行情，不是股票报价；交易所夜盘成交取自纳斯达克网站（NLS Plus 口径，不是全市场汇总）。"
+              "只展示，不进评分、不进账本，不是交易建议。")
 
 
 def _num(x, positive: bool = True) -> Optional[float]:

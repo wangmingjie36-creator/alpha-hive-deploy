@@ -99,7 +99,7 @@ export async function renderNight(app, symbol, routeAlive) {
   function pctCell(x, key) {
     const c = x.contract;
     if (!c.available || !isNum(c[key])) return h("span", { class: "muted" }, "—");
-    return h(key === "pct_ext" ? "span" : "b", { class: `num ${c.thin ? "muted" : tone(c[key])}` }, signedPct(c[key], 2));
+    return h(key === "pct_ext" || key === "pct_night" ? "span" : "b", { class: `num ${c.thin ? "muted" : tone(c[key])}` }, signedPct(c[key], 2));
   }
 
   function otherCell(x) {
@@ -147,6 +147,7 @@ export async function renderNight(app, symbol, routeAlive) {
       live ? { label: "合约偏离现价", cls: "r", render: (x) => pctCell(x, "pct_live") }
         : { label: "合约对正式收盘", cls: "r", render: (x) => pctCell(x, "pct_close") },
       live ? null : { label: "合约对盘前 / 盘后最近一笔", cls: "r", render: (x) => pctCell(x, "pct_ext") },
+      ex?.state === "ok" ? { label: "合约对交易所夜盘成交", cls: "r", render: (x) => pctCell(x, "pct_night") } : null,
       { label: "合约 24 小时成交额", cls: "r", render: (x) => (x.contract.available ? h("span", { class: x.contract.thin ? "muted" : "" }, usdShort(x.contract.vol_usd)) : h("span", { class: "muted" }, "—")) },
       { label: "另一家", cls: "r", render: otherCell },
     ].filter(Boolean);

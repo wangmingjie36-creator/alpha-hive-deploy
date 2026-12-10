@@ -708,6 +708,46 @@ class TestService:
         svc.night("NVDA", refresh=True)
         assert hz.http_calls.count("nasdaq") == n                                   # 冷却期内「刷新」也不发
 
+    def test_last_nights_book_is_not_passed_off_as_tonight(self, tmp_path):
+        """二次检查补：缓存里是上一夜的那份、今晚这次又没取到 ⇒ 整列「没取到」，不许每行写成「今晚还没有成交」。"""
+        hz = Harness(tmp_path, now="2026-12-06 23:00")
+        svc = hz.svc()
+        assert by_ticker(svc.night())["NVDA"]["night"]["available"]
+        hz.now, hz.t = _et("2026-12-07 21:30"), hz.t + 22.5 * 3600     # 第二天晚上：缓存是昨晚 23:00 取的
+        hz.fail = {"nasdaq"}
+        r = svc.night()
+        assert r["exchange"]["state"] == "nasdaq_down" and by_ticker(r)["NVDA"]["night"]["reason"] == "nasdaq_down"
+        assert r["sources"]["nasdaq"]["failed"]["reason"] == "fetch_error"
+
+    def test_tonights_older_book_is_kept_when_a_refresh_fails(self, tmp_path):
+        hz = Harness(tmp_path, now="2026-12-06 22:06")
+        svc = hz.svc()
+        svc.night()
+        hz.now, hz.t = _et("2026-12-06 22:10"), hz.t + 240
+        hz.fail = {"nasdaq"}
+        r = svc.night()
+        assert r["exchange"]["state"] == "ok" and by_ticker(r)["NVDA"]["night"]["price"] == 140.1
+        assert r["sources"]["nasdaq"]["failed"] and r["sources"]["nasdaq"]["age_sec"] == 240   # 页面写「刷新失败，显示 4 分钟前那份」
+
+    def test_unknown_symbols_are_retried_after_a_while(self, tmp_path):
+        hz = Harness(tmp_path)
+        svc = hz.svc()
+        svc.night()
+        first = hz.nasdaq_urls[-1]
+        assert "cvx|" in "".join(hz.nasdaq_urls)
+        hz.t += 61
+        svc.night()
+        assert "cvx|" not in hz.nasdaq_urls[-1]                                # 认不出的：一阵子不再问
+        hz.t += NT.RULES["nasdaq_unknown_ttl_sec"]
+        n = len(hz.nasdaq_urls)
+        svc.night()
+        assert any("cvx|" in u for u in hz.nasdaq_urls[n:]), first               # 过了期限重认一次
+
+    def test_no_volume_request_for_a_symbol_nasdaq_does_not_know(self, tmp_path):
+        hz = Harness(tmp_path)
+        r = hz.svc().night("CVX")
+        assert "nasdaq_info" not in hz.http_calls and r["chart"]["night_volume_failed"] is None
+
     def test_live_sessions_refresh_stock_quotes_every_minute(self, tmp_path):
         hz = Harness(tmp_path, now="2026-12-07 05:00")
         svc = hz.svc()
