@@ -726,7 +726,7 @@ class TestProductionFetchPath:
     def test_real_parser_feeds_premium(self, monkeypatch):
         seen = self._wire(monkeypatch)
         svc = self._prod_svc()
-        assert svc._premium_fetch() is R.LG._default_fetch                  # 生产走的就是卖权页那一个
+        # v0.45.862 起溢价页经 `_chain_fetch(invalidate=False)`：CBOE 正常时仍是卖权页那一个取数函数（下面的 payload 调用为证）
         r = svc.premium("NVDA")
         assert r["data_available"], r.get("reason")
         assert r["chain"]["as_of"] == AS_OF and r["rows"]
@@ -1243,3 +1243,54 @@ class TestRefreshPullsAFreshChain:
 
     def test_http(self):
         assert _client(_svc()).get("/api/premium/NVDA?refresh=1").status_code == 200
+
+
+class TestYahooFallbackEndToEnd:
+    """v0.45.862（用户 2026-12-09 定 A2）：CBOE 陈旧时溢价页走 Yahoo 备用链。
+
+    谁会红：Yahoo 形状的链（没有交易所 Δ / Greeks、没有 iv30）在溢价页算不出 / 崩 / 页头不知道来源；
+    标的页 + 溢价子页一次打开把 Yahoo 拉两遍（陈旧 CBOE 不进进程缓存，没有复用就是十来个请求 × 2）；
+    自动刷新（refresh=1）却复用了旧链。"""
+
+    def _wire(self, monkeypatch):
+        from alphabot import yf_chain as Y
+        calls = []
+        monkeypatch.setattr(R, "_invalidate_cached_payload", lambda t: None)
+        monkeypatch.setattr(R.LG, "_default_fetch", lambda t, *, as_of=None: (None, "stale_vintage"))
+
+        def yf(t, as_of=None, **k):
+            calls.append(t)
+            raw = syn.demo_payload(t, AS_OF)
+            for c in raw["contracts"]:
+                for g in ("delta", "gamma", "vega", "theta", "theo"):
+                    c[g] = None
+            raw.update(iv30=None, underlying_price_source="yfinance_intraday", data_source="yfinance")
+            return raw, None
+        monkeypatch.setattr(Y, "fetch_yf_raw_contracts", yf)
+        return calls
+
+    def _svc(self, tmp_path):
+        return AlphaBotService(state_dir=tmp_path / "st", ledger_dir=tmp_path / "led", now_fn=lambda: NOW,
+                               bars_fn=lambda t: _bars(_trading_bars("2026-10-08", 120)),
+                               premium_root=Path("/nonexistent-premium-root"))
+
+    def test_a_yahoo_chain_ranks_and_is_pulled_once_after_live(self, tmp_path, monkeypatch):
+        calls = self._wire(monkeypatch)
+        svc = self._svc(tmp_path)
+        assert svc.live("NVDA", force=True)["data_available"] and calls == ["NVDA"]
+        r = svc.premium("NVDA")
+        assert r["data_available"], r.get("reason")
+        assert r["chain"]["underlying_price_source"] == "yfinance_intraday" and r["rows"]
+        assert calls == ["NVDA"], "live() 刚拉过的 Yahoo 链应直接复用"
+        assert svc.stats["premium_yf_reused"] == 1
+
+    def test_auto_refresh_pulls_a_fresh_yahoo_chain(self, tmp_path, monkeypatch):
+        calls = self._wire(monkeypatch)
+        svc = self._svc(tmp_path)
+        svc.live("NVDA", force=True)
+        assert svc.premium("NVDA", {"refresh": "1"})["data_available"]
+        assert calls == ["NVDA", "NVDA"] and svc.stats["premium_yf_reused"] == 0
+
+    def test_the_page_names_the_yahoo_source(self):
+        js = (ROOT / "alphabot/static/pages/premium.js").read_text(encoding="utf-8")
+        assert 'String(ch.underlying_price_source || "").startsWith("yfinance")' in js and "Yahoo 备用链" in js

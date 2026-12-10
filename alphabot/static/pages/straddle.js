@@ -9,7 +9,10 @@ const SIDE = { short: "卖跨式", long: "买跨式" };
 const LABEL = { rich: "rich（贵）", cheap: "cheap（便宜）", fair: "fair（合理）", untradeable: "不可交易" };
 const EXIT = { post_event: "财报后平仓", expiry_buffer: "到期前强平", written_off: "核销（无价）" };
 const MARK = { cboe_mid: "CBOE 中间价", stale: "冻结 mark", intrinsic: "内在价值", written_off: "核销" };
-const PX_SRC = { cboe_close: "收盘后快照", cboe_intraday: "盘中（15 分钟延迟）", cboe_stale_intraday: "收盘后仍是盘中文件", demo: "演示数据" };
+const PX_SRC = { cboe_close: "收盘后快照", cboe_intraday: "盘中（15 分钟延迟）", cboe_stale_intraday: "收盘后仍是盘中文件",
+  nasdaq_last_trade: "纳斯达克最新成交", demo: "演示数据" };
+// v0.45.862：CBOE 文件陈旧时报价改问纳斯达克（同接货页）。那份没有 IV / Greeks，收盘后不给现价
+const NASDAQ_NOTE = "这只票的 CBOE 文件陈旧，报价来自纳斯达克网站的期权链（备用源）：没有 IV 与 Greeks，收盘后不给现价；只供页面参考，账本盯市仍只认 CBOE。";
 
 const sMoney = (v, dp = 0) => (isNum(v) ? `${v > 0 ? "+" : v < 0 ? "−" : ""}$${num(Math.abs(v), dp)}` : "—");
 const tone = (v) => (isNum(v) ? (v > 0 ? "up" : v < 0 ? "down" : "") : "");
@@ -163,20 +166,22 @@ function renderLive(el, r, p, warnAt) {
   if (!r) { fill(el, h("div", { class: "small muted" }, "盘中参考：未拉取。")); return; }
   if (r.error) { fill(el, h("div", { class: "small err" }, `盘中参考拉取失败：${r.error}`)); return; }
   if (!r.available) {
-    fill(el, h("div", { class: "small muted" }, `盘中参考不可得：${r.reason_zh || r.reason || "—"}（不拿账本 mark 顶替）`), levelsLine(r.levels, r.breakeven));
+    const fb = r.quote_fallback ? `；纳斯达克备用源也没取到（${r.quote_fallback.reason || "—"}）` : "";
+    fill(el, h("div", { class: "small muted" }, `盘中参考不可得：${r.reason_zh || r.reason || "—"}${fb}（不拿账本 mark 顶替）`), levelsLine(r.levels, r.breakeven));
     return;
   }
   const when = (r.payload_last_trade_time || "").replace("T", " ").slice(0, 16);
   fill(el,
-    h("div", { class: "sd-k" }, `盘中参考 · ${PX_SRC[r.underlying_price_source] || r.underlying_price_source || "—"} · 最后成交 ${when || "—"}${r.cache_age_sec ? ` · ${Math.round(r.cache_age_sec)} 秒前` : ""}${r.demo ? " · 演示" : ""}`),
+    h("div", { class: "sd-k" }, `盘中参考 · ${r.quote_source === "nasdaq" ? "纳斯达克备用源 · " : ""}${PX_SRC[r.underlying_price_source] || r.underlying_price_source || "—"} · 最后成交 ${when || "—"}${r.cache_age_sec ? ` · ${Math.round(r.cache_age_sec)} 秒前` : ""}${r.demo ? " · 演示" : ""}`),
     h("div", { class: "sd-row" }, `现价 `, h("b", {}, num(r.underlying_price)), ` · mark（mid）`, h("b", {}, num(r.mark_mid)),
       ` → `, h("b", { class: tone(r.unrealized_mid_usd) }, `${sMoney(r.unrealized_mid_usd)}（${signedPct(r.unrealized_mid_pct)}）`),
       ` · 立即平仓（${r.exit_now_basis === "ask_only" ? "按 ask" : "付点差"}）`, h("b", { class: tone(r.exit_now_usd) }, sMoney(r.exit_now_usd))),
     quoteNote(r, p.side) ? h("div", { class: "small muted" }, quoteNote(r, p.side)) : null,
+    r.quote_source === "nasdaq" ? h("div", { class: "small muted" }, NASDAQ_NOTE) : null,
     h("div", { class: "sd-row" }, bandText(p.side, r.band)),
     greeksGrid(r.greeks, warnAt),
     levelsLine(r.levels, r.breakeven),
-    r.same_payload === false ? h("div", { class: "small muted" }, payloadMismatchNote(r.levels?.underlying_price_source)) : null);
+    r.same_payload === false ? h("div", { class: "small muted" }, payloadMismatchNote(r.levels?.underlying_price_source, r.quote_source)) : null);
 }
 
 // 账本 mark 冻结（某条腿报价不合账本口径）时，卡片上的「账本浮动盈亏」是旧价：标的在 mark 之后走了多远它都不知道。

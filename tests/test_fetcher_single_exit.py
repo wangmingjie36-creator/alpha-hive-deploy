@@ -167,7 +167,7 @@ class TestEveryExitFills:
     def test_deferred_cboe_stale_intraday_gets_fill(self, monkeypatch):
         """CBOE 盘中陈旧价被推迟、其余源全挂 ⇒ 退用它；此前直出 None。陈旧文件的 close 不是收盘 ⇒ 不传末端。"""
         fills = _Fills(monkeypatch)
-        monkeypatch.setattr(co, "_fetch_cboe_payload", lambda t, timeout=15: {
+        monkeypatch.setattr(co, "_fetch_cboe_payload", lambda t, timeout=15, **_k: {
             "symbol": "T", "close": 26.225, "current_price": 26.3, "last_trade_time": "2026-09-11T12:10:00"})
         monkeypatch.setattr(co, "_et_now", lambda: datetime(2026, 9, 11, 17, 30))
         out = _fetcher([dp.CBOESource(), _Src("yfinance", None), _Src("finnhub", None)]).fetch("T")
@@ -228,7 +228,7 @@ class TestCboeInternalBranches:
     """CBOE 胜出但 yfinance 历史不全：此前只有「yfinance 抛异常」那一支挂了回落。"""
 
     def _cboe(self, monkeypatch):
-        monkeypatch.setattr(co, "_fetch_cboe_payload", lambda t, timeout=15: {
+        monkeypatch.setattr(co, "_fetch_cboe_payload", lambda t, timeout=15, **_k: {
             "symbol": "VZ", "close": 36.24, "current_price": 36.9, "last_trade_time": "2026-10-09T15:59:58"})
         monkeypatch.setattr(co, "_et_now", lambda: datetime(2026, 10, 9, 17, 30))
         return _fetcher([dp.CBOESource()])

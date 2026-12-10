@@ -173,7 +173,7 @@ class TestPathsRegister:
         from datetime import datetime
         day = dt.date(2026, 10, 20)
         yf["frame"], yf["minute"] = _frame(day), _minute(_et(day, 15, 59))
-        monkeypatch.setattr(co, "_fetch_cboe_payload", lambda t, timeout=15: {
+        monkeypatch.setattr(co, "_fetch_cboe_payload", lambda t, timeout=15, **_k: {
             "symbol": "NVDA", "close": 120.0, "current_price": 120.5, "last_trade_time": "2026-10-20T15:59:58"})
         monkeypatch.setattr(co, "_et_now", lambda: datetime(2026, 10, 20, 17, 30))
         f = dp.MultiSourceFetcher()

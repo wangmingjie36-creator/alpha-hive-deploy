@@ -286,7 +286,7 @@ class TestCloseCorrection:
         import close_correction as cc
         results = []
         for encoding in (None, "gzip"):
-            seen = _router(monkeypatch, {"SPY.json": _BODY}, encoding)
+            seen = _router(monkeypatch, {"SPY": _BODY}, encoding)   # v0.45.863：新接口地址末段是裸符号、无 .json
             v = {}
             results.append((cc.cboe_official_closes(["SPY"], verdicts=v), v))
             assert _asks_gzip(seen[0])
@@ -295,7 +295,7 @@ class TestCloseCorrection:
 
     def test_unknown_encoding_is_fetch_failed(self, monkeypatch):
         import close_correction as cc
-        _router(monkeypatch, {"SPY.json": _BODY}, "br")
+        _router(monkeypatch, {"SPY": _BODY}, "br")
         v = {}
         assert cc.cboe_official_closes(["SPY"], verdicts=v) == {}
         assert v.get(cc._CBOE_FETCH_FAILED) == 1 and co.payload_stats()["bad_encoding"] == 1

@@ -314,6 +314,10 @@ class TestCboeClassShareSymbol:
         ("BF-B", "BF.B"),
         ("NVDA", "NVDA"),
         ("nvda", "NVDA"),
+        # v0.45.863：新接口的指数不带下划线（12-09 实测 `_SPX` / `_VIX` 404、`SPX` / `VIX` 200）
+        ("_SPX", "SPX"),
+        ("_vix", "VIX"),
+        ("_NDX", "NDX"),
     ])
     def test_symbol_mapping(self, ticker, expected):
         from cboe_options import _cboe_symbol
@@ -346,8 +350,25 @@ class TestCboeClassShareSymbol:
         c._fetch_cboe_payload("BRK-B", 5)
 
         assert seen, "未发出请求"
-        assert "BRK.B.json" in seen[0], f"URL 未用点号: {seen[0]}"
+        # v0.45.863：新接口地址没有 `.json` 后缀，符号在末段
+        assert seen[0] == "https://www-api.cboe.com/delayed_quote/api/v2/options/BRK.B", f"URL 不对: {seen[0]}"
         assert "BRK-B" not in seen[0]
+
+    def test_close_correction_uses_the_same_address(self, monkeypatch):
+        """v0.45.863：`close_correction` 的收盘印证自己发请求——必须与期权链同一个地址（旧 cdn 文件已停更）。"""
+        import cboe_options as c
+        import close_correction as cc
+
+        seen = []
+
+        def _fake_bytes(url, timeout):
+            seen.append(url)
+            return b'{"data": {}}'
+
+        monkeypatch.setattr(c, "fetch_cboe_bytes", _fake_bytes)
+        cc.cboe_official_closes(["_SPX", "BRK-B"])
+        assert seen, "close_correction 没走 fetch_cboe_bytes"
+        assert seen == [c._CBOE_URL.format("BRK.B"), c._CBOE_URL.format("SPX")], seen
 
     def test_cache_key_keeps_original_ticker(self, monkeypatch):
         """缓存键/日志/返回结构必须沿用原始 ticker，避免上下游出现第二种写法。"""

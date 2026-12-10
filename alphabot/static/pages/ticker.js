@@ -48,36 +48,12 @@ export async function renderTicker(root, t, tab, alive, force = false) {
     e.target.disabled = true; e.target.textContent = "拉取中…"; renderTicker(root, t, tab, alive, true);
   } }, "重新拉取");
 
-  // Yahoo 备用名单里「你追加的」那部分（v0.45.846，存设置）：加 / 移出后重新现拉这只票
-  const yfExtra = state.meta?.settings?.yf_fallback_extra || [];
-  const setYfExtra = async (add, btn) => {
-    const label = btn.textContent;
-    btn.disabled = true;
-    let next;
-    try {
-      // 存的是整份名单：先现读一次，在最新那份上加 / 减（另一个窗口刚加的票不被这边一分钟前的页面状态盖掉）
-      const cur = (await api("/api/settings")).yf_fallback_extra || [];
-      next = add ? [...cur.filter((x) => x !== t), t] : cur.filter((x) => x !== t);
-      await api("/api/settings", { body: { yf_fallback_extra: next } });
-    }
-    catch (e) { btn.disabled = false; alert(`没存上：${e.message}`); return; }
-    // 存上了，接着重新现拉：走 Yahoo 的那次要二三十秒，期间页面还是旧内容——按钮上说清楚在等什么
-    btn.textContent = next.includes(t) ? "已加入，正在拉 Yahoo 的链（二三十秒）…" : "已移出，重新拉取中…";
-    await refreshMeta();
-    try { await renderTicker(root, t, tab, alive, true); }
-    catch (e) { btn.disabled = false; btn.textContent = label; alert(`名单已存上，但重新拉取出错：${e.message}`); }
-  };
-  const yfRemoveBtn = yfExtra.includes(t) ? h("button", { class: "btn", type: "button",
-    title: "这只票是你加进 Yahoo 备用名单的；移出后 CBOE 陈旧时不再改拉 Yahoo",
-    onclick: (e) => setYfExtra(false, e.target) }, "移出 Yahoo 备用") : null;
-
   if (!d.data_available) {
     const plan = retry.plan(t, { limited: d.reason === "yf_rate_limited", retryAfterSec: d.retry_after_sec, alive,
       run: () => renderTicker(root, t, tab, alive, true) });
-    fill(main, h("div", { class: "page-head" }, h("h1", {}, tLabel(t)), h("div", { class: "controls" }, favBtn, yfRemoveBtn, refresh)),
+    fill(main, h("div", { class: "page-head" }, h("h1", {}, tLabel(t)), h("div", { class: "controls" }, favBtn, refresh)),
       panel(null, {}, h("div", { class: "empty" }, "这只标的现在拿不到期权链。"),
         h("p", { class: "callout warn" }, `原因：${fetchReasonText(d.reason, d.retry_after_sec)}`),
-        yfOffer(d.yf_fallback, setYfExtra),
         d.reason === "yf_rate_limited"
           ? h("p", { class: "small muted" }, RETRY_NOTE[plan])
           : h("p", { class: "small muted" }, "CBOE 延迟行情覆盖挂牌期权的美股 / ETF，指数只接了左侧「指数」里的几只（其他指数在 CBOE 上的写法没验证过）。")));
@@ -97,7 +73,7 @@ export async function renderTicker(root, t, tab, alive, force = false) {
         h("span", {}, "IV30 ", h("b", { class: "num" }, isNum(d.iv30) ? `${num(d.iv30, 1)}%` : "—")),
         h("span", {}, "OI 为前一交易日"),
         h("span", {}, `取于 ${timeAgo(d.cache_age_sec)}`))),
-    h("div", { class: "controls" }, helpLink(TAB_HELP[tab] || "levels"), favBtn, yfRemoveBtn, refresh));
+    h("div", { class: "controls" }, helpLink(TAB_HELP[tab] || "levels"), favBtn, refresh));
 
   const tabs = h("nav", { class: "tabs", "aria-label": "标的子页" },
     TABS.map(([k, label]) => h("a", { href: `#/t/${t}/${k}`, "aria-current": k === tab ? "page" : null }, label)));
@@ -105,27 +81,6 @@ export async function renderTicker(root, t, tab, alive, force = false) {
   fill(main, head, tabs, body);
   const draw = { levels, greeks, term, sell, premium, volume, flow, price }[tab] || levels;
   await draw(body, d, t, alive, force);
-}
-
-// CBOE 文件陈旧（stale_vintage）时的「这只改用 Yahoo」（v0.45.846）。给不给由服务端定（`yf_fallback`）：开盘头一阵人人陈旧，
-// 那时不给；服务端没报这个键（旧进程）⇒ 什么都不写
-const YF_WHY_NOT = {
-  opening_window: (o) => `开盘后到美东 ${o.add_after_et} 之前，CBOE 的文件还没翻到今天是常态（行情延迟约 15 分钟），每只票都这样，不用改源；过了这个时刻还这样，这里会出现「这只改用 Yahoo」。`,
-  index: () => "指数的期权链不走 Yahoo 备用源。",
-  already_listed: () => "这只票已经在 Yahoo 备用名单里：点「重新拉取」再取一次。",
-  demo: () => null,
-};
-export function yfOffer(o, setExtra) {
-  if (!o) return null;
-  if (!o.can_add) {
-    const why = (YF_WHY_NOT[o.why_not] || (() => null))(o);
-    return why ? h("p", { class: "small muted" }, why) : null;
-  }
-  return h("div", {},
-    h("p", {}, h("button", { class: "btn", type: "button", onclick: (e) => setExtra(true, e.target) }, "这只改用 Yahoo")),
-    h("p", { class: "small muted" }, "把它加进你的 Yahoo 备用名单（存在本机设置里，不用等新版本）：以后这只票的 CBOE 文件陈旧时改拉 Yahoo 的期权链，",
-      "CBOE 正常时照旧用 CBOE。注意「陈旧」包括每个交易日开盘后头二十分钟左右（那时每只票的 CBOE 文件都还没翻到今天）——加了之后这只票那一阵也会去拉 Yahoo。Yahoo 那份约延迟 15 分钟、没有交易所的 Greeks、每次十来个请求且会被限流；走 Yahoo 的时候这只票不逐分钟盯盘。",
-      "溢价子页、卖权账本、接货账本和日报不受影响，仍只认 CBOE。加错了随时点页头的「移出 Yahoo 备用」。"));
 }
 
 // 展示名：指数显示 SPX / XSP（链接与接口仍用 CBOE 文件名），其余原样。名单只取 /api/meta 的 index_labels

@@ -77,7 +77,7 @@ class TestLease:
         # NVDL / BILI 盘中现算会改走 Yahoo 的期权链（一次十来个请求）：每分钟一拍会把 Yahoo 打到限流
         s, _, shots = _svc(tmp_path)
         p = IntradayPoller(s, session_fn=LIVE)
-        assert S.YF_NO_WATCH_TICKERS == {"NVDL", "BILI"} and S.YF_NO_WATCH_TICKERS <= S.YF_FALLBACK_TICKERS
+        assert S.YF_NO_WATCH_TICKERS == {"NVDL", "BILI"}
         for t in sorted(S.YF_NO_WATCH_TICKERS):
             r = s.watch(t)
             assert r["active"] is False and r["reason"] == "yf_fallback_ticker"
@@ -111,7 +111,6 @@ class TestWatchFollowsTheActualSource:
     def test_a_listed_ticker_with_a_fresh_cboe_chain_is_watched(self, tmp_path, cboe):
         s, _, _ = _svc(tmp_path)
         IntradayPoller(s, session_fn=LIVE)
-        assert "NEE" in S.YF_FALLBACK_TICKERS, "正对照：测的得是名单里的票"
         assert s.watch("NEE")["active"] is True, "还没取过链：先放行"
         self._pull(s, "NEE")
         assert s.watch("NEE")["active"] is True
@@ -149,14 +148,13 @@ class TestWatchFollowsTheActualSource:
         assert s.watch("NEE")["active"] is True, "没人再取链：过期后放一张去探"
         assert S.YF_WATCH_HOLD_SEC >= S.DEFAULT_INTERVAL_MIN * 60, "探得比缺省轮询间隔更密就是在给 Yahoo 加压"
 
-    def test_an_unlisted_ticker_with_a_stale_file_is_still_watched(self, tmp_path, cboe):
-        # 名单外的票陈旧时不走 Yahoo，逐分钟拍不添 Yahoo 请求
+    def test_any_ticker_with_a_stale_file_stops_being_watched(self, tmp_path, cboe):
+        # v0.45.862 起任何票陈旧都走 Yahoo（名单退役）⇒ 此前「名单外照盯」的 NVDA 现在同样不盯
         s, _, _ = _svc(tmp_path)
         IntradayPoller(s, session_fn=LIVE)
         cboe["result"] = (None, "stale_vintage")
-        assert "NVDA" not in S.YF_FALLBACK_TICKERS, "正对照：测的得是名单外的票"
         self._pull(s, "NVDA")
-        assert s.watch("NVDA")["active"] is True
+        assert s.watch("NVDA")["active"] is False
 
     def test_the_poller_stops_shooting_inside_a_live_lease_once_yahoo_shows_up(self, tmp_path, cboe):
         s, _, shots = _svc(tmp_path, focus=("TSLA",))

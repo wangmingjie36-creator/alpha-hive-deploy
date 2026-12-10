@@ -3,7 +3,7 @@
 CBOE 延迟报价期权链获取器 — yfinance 限流/不可用时的真实数据降级源
 
 数据源：CBOE（芝加哥期权交易所）公开延迟报价 JSON
-    https://cdn.cboe.com/api/global/delayed_quotes/options/{TICKER}.json
+    https://www-api.cboe.com/delayed_quote/api/v2/options/{TICKER}（v0.45.863 起；见 `_CBOE_URL` 注释）
 特点：全链逐合约 OI/IV/greeks，15 分钟延迟（盘后=已结算 EOD），无 API key、无限流。
 
 产出格式与 options_analyzer.OptionsAgent.fetch_options_chain 完全一致：
@@ -36,7 +36,15 @@ except Exception:  # pragma: no cover - 叶子模块降级
     import logging
     _log = logging.getLogger("alpha_hive.cboe_options")
 
-_CBOE_URL = "https://cdn.cboe.com/api/global/delayed_quotes/options/{}.json"
+# v0.45.863：换到 cboe.com 新站自己用的接口。旧地址 `cdn.cboe.com/api/global/delayed_quotes/options/{}.json`
+# （11-19 起 307 到 cdn-api.cboe.com）11-24 起多数票停更、12-09 盘中也基本停了；cboe.com 改版成 Next.js 后页面改请求
+# `www-api.cboe.com/delayed_quote/api/v2/options/<T>`（12-09 晚浏览器网络记录里看到的）。返回结构与旧文件逐键相同
+# （success / timestamp / data{options, current_price, close, iv30, last_trade_time …}），12-09 收盘后 30/30 新鲜；
+# 旧文件那天仍新鲜的 AMZN 逐合约对过：bid / ask / OI / 成交量 2562 个全同、IV 只在第 4 位小数上差，`close` 与
+# yfinance 官方收盘逐分相同 ⇒ 同一份数据，换地址不开世代（用户 2026-12-09 选 B）。大文件（MU 1.28 万个合约）不压缩会
+# 传一半断（IncompleteRead），`_CBOE_HEADERS` 本来就请求 gzip。指数写法见 `_cboe_symbol`。
+# ⚠️ 只在收盘后实测过；盘中是否与旧文件一样 15 分钟延迟、`_generated_mid_session` 判据是否照样成立，待验证。
+_CBOE_URL = "https://www-api.cboe.com/delayed_quote/api/v2/options/{}"
 
 
 def _cboe_symbol(ticker: str) -> str:
@@ -55,8 +63,12 @@ def _cboe_symbol(ticker: str) -> str:
     传入的原始 ticker，避免上下游出现第二种写法。
     OCC 合约符号不受影响——CBOE 返回的是 `BRKB260828C00270000`，
     现有 `_OCC` 正则 `^([A-Z]+)…` 照常匹配（实测 2054/2054 全部解析成功）。
+
+    指数（v0.45.863）：项目内部写 `_SPX` / `_VIX`（旧接口的写法），新接口 `www-api.cboe.com` 要**不带下划线**
+    （12-09 实测 `SPX` / `VIX` / `NDX` / `RUT` 200，`_SPX` / `_VIX` / `_NDX` / `_RUT` 一律 404）。
     """
-    return ticker.upper().replace("-", ".")
+    sym = ticker.upper().replace("-", ".")
+    return sym[1:] if sym.startswith("_") else sym
 # OCC 合约符号：NVDA 260702 C 00200000 → 标的 / YYMMDD / C|P / 8 位行权价(×1000)
 _OCC = re.compile(r"^([A-Z]+)(\d{2})(\d{2})(\d{2})([CP])(\d{8})$")
 _BS_RISK_FREE = 0.045  # 与 options_analyzer 一致的参考无风险利率
@@ -265,7 +277,7 @@ def _response_encoding(resp) -> Optional[str]:
 
 
 def fetch_cboe_bytes(url: str, timeout: float) -> bytes:
-    """GET 一个 cdn.cboe.com 地址：请求 gzip、按 Content-Encoding 还原，返回原文字节（v0.45.692）。
+    """GET 一个 CBOE 地址（cdn.cboe.com 的 CSV / 报价，或 `_CBOE_URL` 期权链）：请求 gzip、按 Content-Encoding 还原，返回原文字节（v0.45.692）。
 
     给 `_fetch_cboe_payload` 之外的 CBOE 下载用（cboe_vix 的 VIX 历史 CSV / 延迟报价、cboe_fetcher 的
     SKEW / VVIX CSV、close_correction 的收盘印证）。`_fetch_cboe_payload` 自己那份不改走这里——它在 H1

@@ -880,8 +880,17 @@ class CBOESource:
         if not self.breaker.allow_request():
             return None
         try:
-            from cboe_options import _fetch_cboe_payload
-            payload = _fetch_cboe_payload(ticker, timeout=15)
+            from cboe_options import _fetch_cboe_payload, CboeStaleVintageError
+            try:
+                payload = _fetch_cboe_payload(ticker, timeout=15, on_stale="raise")
+            except CboeStaleVintageError as exc:
+                # v0.45.862：文件陈旧（停在上一交易日）**不记熔断失败**，与下面 STALE_INTRADAY 同一条理由——
+                # CBOE 应答正常，只是这只票的文件旧。2026-11-24 起大半票的文件不再刷新，记失败的话连撞 3 只
+                # 就熔断，把其余 CBOE 仍正常的票也一起推去挤 yfinance。返回 None 照旧交给下一个源；
+                # 陈旧仍计在 `cboe_options` 的 `_payload_stats["stale"]`（counters.cboe.stale），没被吞。
+                self.breaker.record_success()
+                _log.info("[CBOE] %s 文件陈旧（%s），交给下一个源；不记熔断失败", ticker, exc)
+                return None
             if not payload:
                 self.breaker.record_failure("no_data")
                 return None

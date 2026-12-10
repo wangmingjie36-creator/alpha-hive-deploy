@@ -11,7 +11,7 @@ CBOE 日度统计数据抓取器 — Alpha Hive 宏观分析层增强
 数据源（v0.45.241 起）：**CBOE CDN 优先，yfinance 备选**，都拿不到才落 `source='default_fallback'`。
 本地缓存 30 分钟（盘中）或 4 小时（盘后）。
   - SKEW / VVIX：`cdn.cboe.com/api/global/us_indices/daily_prices/{SKEW,VVIX}_History.csv` 最新一行
-  - P/C：`cdn.cboe.com/api/global/delayed_quotes/options/{SPY,QQQ,IWM}.json` 近 3 个到期日成交量合成
+  - P/C：`{SPY,QQQ,IWM}` 期权链（`cboe_options._CBOE_URL`，v0.45.863 起是 www-api.cboe.com 新接口）近 3 个到期日成交量合成
     （经 `cboe_options._fetch_cboe_payload`：串行化、重试、进程缓存、陈旧 CDN 文件拒收，全部复用）
   - VIX 期限结构：vixcentral VX 期货（v0.45.29，未变）
 为什么换：此前三项**只走 yfinance**，云端快照沙箱够不到 yfinance ⇒ 08-26 ~ 09-11 共 12 份
