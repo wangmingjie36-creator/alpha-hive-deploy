@@ -346,8 +346,8 @@ def cboe_official_closes(tickers: List[str],
         # 那道闸只会丢掉对得上的数据。旧代码的 `_payload_is_stale` 跳过同理已删。
         try:
             raw = co.fetch_cboe_bytes(   # v0.45.692：请求 gzip（编码不认识 ⇒ 抛 ⇒ 下面记 fetch_failed）
-                f"https://cdn.cboe.com/api/global/delayed_quotes/options/"
-                f"{co._cboe_symbol(t.upper())}.json", 15)  # noqa: SLF001
+                # v0.45.863：与 `_fetch_cboe_payload` 同一个地址（旧 cdn 文件 11-24 起停更），只此一处定义
+                co._CBOE_URL.format(co._cboe_symbol(t.upper())), 15)  # noqa: SLF001
             data = _j.loads(raw).get("data") or {}
         except Exception:  # noqa: BLE001
             data = {}

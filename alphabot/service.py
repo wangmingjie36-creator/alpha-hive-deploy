@@ -94,7 +94,8 @@ CHAIN_ARCHIVE_SUFFIX = ".chain.json.gz"
 #: CBOE 报 `stale_vintage`（文件还停在上一交易日）时改拉 yfinance（`alphabot.yf_chain`，v0.45.603）。
 #: **v0.45.862（用户 2026-12-09 定 A1）起任何票都兜底**（指数除外：`yf_chain` 没接指数），不再要「名单内」：
 #: 11-24 起 CBOE 大半票的文件停更，12-09 连 NVDA / TSLA / MSFT 这批盘中也不刷新了（30 只里只有 WMT 有当日成交），
-#: cboe.com 已改版成服务端渲染、不再读这批 JSON（恢复预期低，待验证）。此前的做法 A（v0.45.846：内置名单 +
+#: 成因是 cboe.com 改版后换了接口：**v0.45.863 起 `cboe_options._CBOE_URL` 改用新站的 `www-api.cboe.com`**（12-09 收盘后
+#: 30/30 新鲜），本兜底照旧保留、平时应极少触发；开盘头几分钟新接口是否也判陈旧待验证。此前的做法 A（v0.45.846：内置名单 +
 #: 页面「这只改用 Yahoo」按钮追加）随之退役——名单不再影响取链，按钮与设置键 `yf_fallback_extra` 都拿掉了。
 #: 开盘头二十分钟左右（CBOE 延迟文件还没翻日）每只票都判陈旧、都会去拉 Yahoo：用户同日定「全天都走，和名单票一样」，
 #: 不加开盘跳过。备用源每张链仍先过 `oi_staleness`（OI 陈旧 / 判不了整份拒收，见 `yf_chain` docstring）；
