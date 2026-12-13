@@ -28,11 +28,13 @@ export async function occ(body, d, t, routeAlive, force, round = 1) {
   const src = h("p", { class: "small muted" }, "来源：OCC（期权清算公司）公开的按账户类型成交量，照它官网 ",
     h("a", { href: R.doc_url, target: "_blank", rel: "noopener noreferrer" }, "Batch Processing 说明页 ↗"), " 的示例写法取。");
   const how = panel("怎么读", {}, h("ul", {}, (R.caveats || []).map((c) => h("li", {}, c))), src);
+  const ana = panel("怎么分析", { sub: "按顺序做；例子是 2026-11-13 ~ 12-11 的实测，只是描述、没有检验" },
+    h("ol", {}, (R.analysis || []).map((c) => h("li", {}, c))));
 
   if (!r.available) {
     const why = r.stopped?.reason_zh || r.reason_zh || r.reason || "没有数";
     fill(body, h("p", { class: "callout" }, r.disclaimer), panel(`${t} 期权成交 · 按账户类型`, {},
-      h("p", { class: "callout warn" }, `取不到：${why}${r.stopped?.detail ? `（${r.stopped.detail}）` : ""}`)), how);
+      h("p", { class: "callout warn" }, `取不到：${why}${r.stopped?.detail ? `（${r.stopped.detail}）` : ""}`)), how, ana);
     return;
   }
 
@@ -90,7 +92,7 @@ export async function occ(body, d, t, routeAlive, force, round = 1) {
       `当天没到期 ${num(be.no_expiry?.n ?? 0, 0)} 天，中位数 ${pctFmt(be.no_expiry?.median_firm_share_pct)}`,
       be.unknown ? `；${be.unknown} 天判不了（${ei.first_archive ? `期权链存档 ${ei.first_archive} 才开始有` : "这只票没有期权链存档——只有进过「盘中」关注列表的票才存"}）。` : "。"),
     table(cols, newest, { class: "flow" })),
-    how);
+    ana, how);
   columns(chartEl, { x: rows.map((x) => x.date.slice(5)), values: rows.map((x) => x.firm_share_pct), fmt: (v) => pctFmt(v), diverging: false,
     tone: rows.map((x) => (x.same_day_expiry === true ? "strong" : x.same_day_expiry === false ? "soft" : "none")) });
   if (more) await occ(body, d, t, routeAlive, false, round + 1);

@@ -362,6 +362,19 @@ class TestServiceExpiry:
         assert len(hz.calls) == n                                                   # 判到期只读本机存档
 
 
+class TestAnalysisNotes:
+    def test_analysis_reaches_page_and_help(self):
+        assert len(OV.ANALYSIS) >= 5 and OV.public_rules()["analysis"] == list(OV.ANALYSIS)
+        js = (ROOT / "alphabot" / "static" / "pages" / "occ.js").read_text(encoding="utf-8")
+        hp = (ROOT / "alphabot" / "static" / "pages" / "help.js").read_text(encoding="utf-8")
+        assert "R.analysis" in js and "o.analysis" in hp
+
+    def test_no_direction_claims(self):
+        text = "".join(OV.ANALYSIS + OV.CAVEATS)
+        for bad in ("聪明钱在买", "聪明钱在卖", "看涨信号", "看跌信号", "机构在买", "机构在卖"):
+            assert bad not in text
+
+
 class TestPaging:
     def test_default_batches_add_up_to_window(self):
         assert OV.RULES["max_requests_per_call"] * OV.RULES["page_auto_rounds"] >= OV.RULES["days"]
