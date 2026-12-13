@@ -45,6 +45,7 @@ from alphabot import price_alerts as PA
 from alphabot import sector_map as SM
 from alphabot import futures as FU
 from alphabot import darkpool as DP
+from alphabot import occ_volume as OV
 from alphabot import night as NT
 from alphabot import price_events as PE
 from alphabot import price_intraday as PI
@@ -365,7 +366,7 @@ class AlphaBotService:
                  sector_holdings_fn=None, sector_quotes_fn=None, sector_etf_fn=None,
                  flow_stock_fn=None, flow_etf_fn=None, hedge_quotes_fn=None, wheel_quote_fn=None, wheel_nasdaq_fn=None, vprofile_fn=None,
                  rs_fetch_fn=None, futures_quotes_fn=None, futures_bars_fn=None, futures_vx_fn=None,
-                 darkpool_post_fn=None, darkpool_volume_fn=None,
+                 darkpool_post_fn=None, darkpool_volume_fn=None, occ_http_fn=None, occ_sleep_fn=None,
                  night_quotes_fn=None, night_http_fn=None, night_bars_fn=None):
         self.fetch_fn = fetch_fn
         self.bars_fn = bars_fn or _default_bars
@@ -461,6 +462,16 @@ class AlphaBotService:
         self._dp_cache: Dict[tuple, tuple] = {}
         self._dp_fail: Dict[tuple, tuple] = {}
         self._dp_lock = threading.Lock()
+        # 「账户」子页（v0.45.867）：`occ_http_fn(url, 请求头, 超时) -> (状态码, 正文)`（OCC 公开批量查询）、`occ_sleep_fn(秒)`（请求间隔）。
+        # 缺省接线规则同 `darkpool_*`（注入了日线而没给它 ⇒ 不取，免得测试出网；演示 ⇒ 不取）。已完成的交易日只把三列合计存进
+        # 状态目录 `occ_volume/<代码>.json`（可再生缓存）；失败冷却与「最新已公布日」只在内存。
+        self.occ_http_fn = occ_http_fn
+        self.occ_sleep_fn = occ_sleep_fn
+        self._occ_default = bars_fn is None and not demo
+        self._occ_store: Dict[str, dict] = {}
+        self._occ_fail: Dict[str, tuple] = {}
+        self._occ_latest_pub: Optional[tuple] = None
+        self._occ_lock = threading.Lock()
         # 「夜盘」页（v0.45.859）：`night_quotes_fn(代码表) -> (报价, meta)`（Yahoo，含盘前盘后字段）、
         # `night_http_fn(url, 请求体 | None) -> JSON`（Hyperliquid / Gate 公开行情）、`night_bars_fn(代码) -> (15 分钟线, meta)`。
         # 缺省接线规则同 `futures_*`（注入了日线而没给它们 ⇒ 不取，免得测试出网；演示 ⇒ 不取）。只在内存，不落盘。
@@ -560,6 +571,7 @@ class AlphaBotService:
                       "wheel_live_failures": 0, "price_events_failures": 0, "price_events_unreadable": 0,
                       "rs_failures": 0, "futures_fetches": 0, "futures_cache_hits": 0, "futures_failures": 0,
                       "darkpool_fetches": 0, "darkpool_cache_hits": 0, "darkpool_failures": 0,
+                      "occ_fetches": 0, "occ_failures": 0, "occ_store_failures": 0,
                       "night_fetches": 0, "night_cache_hits": 0, "night_failures": 0}
 
     # ── 路径（调用时求值）
@@ -752,6 +764,7 @@ class AlphaBotService:
             "deep": DR.public_rules(),
             "volume_board": VB.public_rules() | {"raw_keep": RAW_KEEP},
             "money_flow": MF.public_rules(),
+            "occ_volume": OV.public_rules(),
             "volume_profile": dict(VP.RULES),
             "zg_decompose": ZD.public_rules(),
             # 帮助页「程序类」里给人抄的命令：进本代码目录、用运行本服务的解释器（从 .app 打开时就是 .app 记下的那个），
@@ -1865,6 +1878,139 @@ class AlphaBotService:
                             row["verdict"] = TA._cant("fetch_error", f"判定出错 {type(e).__name__}")
                 checks.append(row)
         return clean_json(out | {"checks": checks})
+
+    # ── 「账户」子页（v0.45.867）：OCC 按账户类型的每日期权成交量
+    def _occ_path(self, sym: str) -> Path:
+        return self.state_dir() / "occ_volume" / f"{sym}.json"
+
+    def _occ_load(self, sym: str) -> Tuple[dict, Optional[str]]:
+        """`({"days": {日期: 三列}, "empty": [日期]}, 读不了的说明 | None)`。可再生缓存：读不了就当没有（多补几个请求），页面照写。"""
+        if sym in self._occ_store:
+            return self._occ_store[sym], None
+        store, note = {"days": {}, "empty": []}, None
+        p = self._occ_path(sym)
+        if p.exists():
+            try:
+                d = json.loads(p.read_text(encoding="utf-8"))
+                if not (isinstance(d, dict) and isinstance(d.get("days"), dict) and isinstance(d.get("empty"), list)):
+                    raise ValueError("结构不对")
+                store = {"days": d["days"], "empty": d["empty"]}
+            except (OSError, ValueError) as e:
+                note = f"{OV.REASONS['store_unreadable']}（{type(e).__name__}）"
+                self.stats["occ_store_failures"] += 1
+                _log.warning("账户页：缓存 %s 读不了（%s），当作没有", p, e)
+        self._occ_store[sym] = store
+        return store, note
+
+    def _occ_save(self, sym: str, store: dict) -> Optional[str]:
+        from hive_logger import atomic_json_write      # 可再生缓存（丢了只是多补几个请求）⇒ 缓存写法，不是账本
+        try:
+            p = self._occ_path(sym)
+            p.parent.mkdir(parents=True, exist_ok=True)
+            atomic_json_write(p, {"symbol": sym, "days": store["days"], "empty": sorted(set(store["empty"]))})
+            return None
+        except Exception as e:  # noqa: BLE001 - 写不了不挡页面：这一次的数照样显示，页面写明下次会重取
+            self.stats["occ_store_failures"] += 1
+            _log.warning("账户页：缓存写不了（%s）", e)
+            return f"本机缓存写不了（{type(e).__name__}），下次打开会重取这些天"
+
+    def _occ_trading_days(self, today, n: int) -> list:
+        out, d = [], today
+        for _ in range(n * 3 + 15):
+            if self._is_trading_str(d.isoformat()):
+                out.append(d)
+                if len(out) >= n:
+                    break
+            d -= timedelta(days=1)
+        return sorted(out)
+
+    def occ_volume(self, ticker, refresh: bool = False) -> dict:
+        """「账户」子页：OCC 按账户类型（客户 / 自营 / 做市商）的每日期权成交量（`alphabot.occ_volume`）。
+        **只在打开本页时取**、一次最多 `max_requests_per_call` 个请求、出错即停不重试；已完成的交易日只存三列合计、不再重取。
+        只展示，不进评分。"""
+        t = norm_ticker(ticker)
+        base = {"ticker": t, "rules": OV.public_rules(), "disclaimer": OV.DISCLAIMER, "reasons": dict(OV.REASONS)}
+        off = lambda why: clean_json(base | {"available": False, "reason": why, "reason_zh": OV.REASONS[why]})  # noqa: E731
+        if t in INDEX_TICKERS:
+            return off("index")
+        sym = OV.norm_symbol(t)
+        if sym is None:
+            return off("bad_symbol")
+        if self.demo:
+            return off("demo")
+        http = self.occ_http_fn or (OV._http if self._occ_default else None)
+        if http is None:
+            return off("no_fetcher")
+        sleep = self.occ_sleep_fn or time.sleep
+        R_ = OV.RULES
+        sess = market_session(self.now_fn())
+        cands = self._occ_trading_days(datetime.fromisoformat(sess["date_et"]).date(), R_["days"])
+        with self._occ_lock:
+            store, load_note = self._occ_load(sym)
+            now = self.clock()
+            pub = self._occ_latest_pub                       # (问到的时刻, 最新已公布的日期) —— 全市场同一天，各票共用
+            pub_fresh = pub is not None and now - pub[0] < R_["pending_ttl_sec"] and not (refresh and now - pub[0] >= 60)
+            known = set(store["days"]) | set(store["empty"])
+            missing = [d for d in reversed(cands) if d.isoformat() not in known]     # 新的先问：顺便探到最新公布日
+            stopped, requests, changed, day_fail = None, 0, False, []
+            fail = self._occ_fail.get(sym)
+            if fail is not None and now < fail[0]:
+                stopped = {**fail[1], "retry_after_sec": round(fail[0] - now, 0)}
+                missing = []
+            for d in missing:
+                if pub_fresh and d.isoformat() > pub[1]:
+                    continue                                 # 还没公布：不问，留在 pending 里
+                if requests >= R_["max_requests_per_call"]:
+                    stopped = {"reason": "budget"}
+                    break
+                if requests:
+                    sleep(R_["request_gap_sec"])
+                requests += 1
+                self.stats["occ_fetches"] += 1
+                text, meta = OV.fetch_day(sym, d, http)
+                if text is None:                             # 出错：这一轮停，冷却期内这只票不再问
+                    self.stats["occ_failures"] += 1
+                    self._occ_fail[sym] = (self.clock() + R_["fail_ttl_sec"], dict(meta))
+                    stopped = {**meta, "retry_after_sec": R_["fail_ttl_sec"]}
+                    _log.warning("账户页：OCC 取 %s %s 失败（%s），这一轮停", sym, d, meta)
+                    break
+                parsed, why, detail = OV.parse_report(text, sym, d)
+                if why == "not_published":
+                    self._occ_latest_pub = pub = (self.clock(), detail or "")
+                    pub_fresh = True
+                    continue
+                if why == "empty":
+                    if not store["days"]:                    # 一天都没有过数 ⇒ 多半是代码不对 / 没有期权：别把 20 天都问一遍
+                        self._occ_fail[sym] = (self.clock() + R_["fail_ttl_sec"], {"reason": "empty"})
+                        stopped = {"reason": "empty", "retry_after_sec": R_["fail_ttl_sec"]}
+                        break
+                    store["empty"].append(d.isoformat())
+                    changed = True
+                    continue
+                if why is not None:                          # 格式 / 日期 / 代码对不上：整份不用，这一轮停
+                    self.stats["occ_failures"] += 1
+                    self._occ_fail[sym] = (self.clock() + R_["fail_ttl_sec"], {"reason": why, "detail": detail})
+                    stopped = {"reason": why, "detail": detail, "retry_after_sec": R_["fail_ttl_sec"]}
+                    day_fail.append({"date": d.isoformat(), "reason": why, "detail": detail})
+                    break
+                store["days"][d.isoformat()] = {k: parsed[k] for k in ("customer", "firm", "market_maker", "n_exchanges")}
+                changed = True
+            save_note = self._occ_save(sym, store) if changed else None
+            pub = self._occ_latest_pub
+        in_window = [c.isoformat() for c in cands]
+        rows = OV.derive([{"date": k, **store["days"][k]} for k in in_window if k in store["days"]])
+        pending = [k for k in in_window if pub is not None and k > pub[1] and k not in store["days"]]
+        still_missing = [k for k in in_window if k not in store["days"] and k not in store["empty"] and k not in pending]
+        if stopped is not None:
+            stopped["reason_zh"] = OV.REASONS.get(stopped.get("reason"), stopped.get("reason"))
+        return clean_json(base | {
+            "available": bool(rows), "symbol": sym, "session": sess, "rows": rows, "summary": OV.summary(rows),
+            "window": {"start": in_window[0] if in_window else None, "end": in_window[-1] if in_window else None,
+                       "n": len(in_window)},
+            "latest_published": pub[1] if pub else None, "pending": pending, "missing": still_missing,
+            "empty_days": [k for k in in_window if k in store["empty"]],
+            "requests": requests, "stopped": stopped, "day_failures": day_fail,
+            "notes": [x for x in (load_note, save_note) if x]})
 
     # ── 期权结构跨日对比（v0.45.759，只读）：每日扫描落盘的 `.swarm_results_<日期>.json`，不联网、不写任何东西
     _SWARM_RE = re.compile(r"^\.swarm_results_(\d{4}-\d{2}-\d{2})\.json$")

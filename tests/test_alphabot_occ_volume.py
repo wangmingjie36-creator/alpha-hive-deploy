@@ -1,0 +1,328 @@
+"""「账户」子页（v0.45.867）：OCC 按账户类型的每日期权成交量。
+
+样本取自 2026-12-11 NVDA 的真实返回（`reportFormat=volume&reportView=raw`，原样保留 `\\r\\r\\n` 行尾与首行缩进），只截了三个交易所。
+完整返回 20 个交易所合计：客户 4,628,980 / 自营 233,472 / 做市商 5,312,256（与 `reportFormat=percent` 逐交易所逐位对上）。
+
+守的是用户 12-13 定「按 OCC 教程做」时附带的限制：只在打开页面时取、一次有上限、请求间留间隔、出错即停不重试且冷却期内
+「刷新」也不破、已完成的交易日只存三列合计不再重取、User-Agent 如实不带个人信息、只有 service 引用本模块。
+"""
+from __future__ import annotations
+
+import ast
+import json
+import re
+import urllib.error
+from datetime import date, datetime
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+import pytest
+
+from alphabot import occ_volume as OV
+from alphabot import synthetic as syn
+from alphabot.service import AlphaBotService
+
+ROOT = Path(__file__).resolve().parents[1]
+ET = ZoneInfo("America/New_York")
+
+REAL_1211 = ("        H12112026      12112026\r\r\n"
+             "NVDA  NVDA  A000251505000037836000280717\r\r\n"
+             "NVDA  NVDA  B000254669000018635000416644\r\r\n"
+             "NVDA  NVDA  C000621299000021154000638267\r\r\n")
+
+
+def report(sym: str, d: date, rows) -> str:
+    out = f"        H{d:%m%d%Y}      {d:%m%d%Y}\r\r\n"
+    for exch, c, f, m in rows:
+        out += f"{sym}  {sym}  {exch}{c:09d}{f:09d}{m:09d}\r\r\n"
+    return out
+
+
+# ─────────────────────────────────────────── 解析
+class TestParse:
+    def test_real_sample(self):
+        r, why, _ = OV.parse_report(REAL_1211, "NVDA", date(2026, 12, 11))
+        assert why is None
+        assert r == {"date": "2026-12-11", "customer": 251505 + 254669 + 621299, "firm": 37836 + 18635 + 21154,
+                     "market_maker": 280717 + 416644 + 638267, "n_exchanges": 3}
+
+    def test_not_published_gives_latest_date(self):
+        r, why, detail = OV.parse_report("Report date cannot be greater than 12/11/2026\r\n", "NVDA", date(2026, 12, 12))
+        assert r is None and why == "not_published" and detail == "2026-12-11"
+
+    def test_empty_body(self):
+        assert OV.parse_report("", "ZZZZQ", date(2026, 12, 11))[1] == "empty"
+        assert OV.parse_report("  \r\n", "ZZZZQ", date(2026, 12, 11))[1] == "empty"
+
+    def test_header_only_is_empty(self):
+        assert OV.parse_report("        H12112026      12112026\r\r\n", "NVDA", date(2026, 12, 11))[1] == "empty"
+
+    def test_date_mismatch_rejects_whole(self):
+        r, why, detail = OV.parse_report(REAL_1211, "NVDA", date(2026, 12, 10))
+        assert r is None and why == "date_mismatch" and detail == "2026-12-11"
+
+    def test_symbol_mismatch_rejects_whole(self):
+        assert OV.parse_report(REAL_1211, "AAPL", date(2026, 12, 11))[1] == "symbol_mismatch"
+
+    def test_one_bad_line_rejects_whole(self):
+        bad = REAL_1211 + "NVDA  NVDA  D00016046800000130800017217\r\r\n"      # 少一位
+        r, why, _ = OV.parse_report(bad, "NVDA", date(2026, 12, 11))
+        assert r is None and why == "unparseable"
+
+    def test_duplicate_exchange_rejects_whole(self):
+        dup = REAL_1211 + "NVDA  NVDA  A000000001000000001000000001\r\r\n"
+        assert OV.parse_report(dup, "NVDA", date(2026, 12, 11))[1] == "unparseable"
+
+    def test_param_error_message(self):
+        assert OV.parse_report("Report format is invalid. \r\n", "NVDA", date(2026, 12, 11))[1] == "occ_message"
+
+
+class TestUrlAndSymbol:
+    def test_url_follows_occ_example(self):
+        u = OV.build_url("NVDA", date(2026, 12, 11))
+        assert u == ("https://marketdata.theocc.com/onn-volume-search?productKind=options&underlying=nvda&options=nvda"
+                     "&reportType=D&reportDate=20261211&reportFormat=volume&reportView=raw")
+
+    @pytest.mark.parametrize("raw,want", [("nvda", "NVDA"), (" AAPL ", "AAPL"), ("BRK.B", None), ("_SPX", None), ("", None),
+                                          ("TOOLONGX", None), ("A1", None)])
+    def test_norm_symbol(self, raw, want):
+        assert OV.norm_symbol(raw) == want
+
+    def test_user_agent_is_honest_and_personal_free(self):
+        ua = OV.USER_AGENT
+        assert "AlphaHive" in ua and "Mozilla" not in ua
+        assert not re.search(r"@|gmail|igg|wangmingjie", ua, re.I)
+
+
+class TestFetch:
+    def test_http_error_is_reported_not_raised(self):
+        def boom(url, headers, timeout):
+            raise urllib.error.HTTPError(url, 429, "x", {}, None)
+        text, meta = OV.fetch_day("NVDA", date(2026, 12, 11), boom)
+        assert text is None and meta == {"reason": "http_error", "detail": "http_429"}
+
+    def test_network_error_is_reported_not_raised(self):
+        def boom(url, headers, timeout):
+            raise TimeoutError()
+        assert OV.fetch_day("NVDA", date(2026, 12, 11), boom)[1]["reason"] == "fetch_error"
+
+    def test_sends_user_agent(self):
+        seen = {}
+
+        def http(url, headers, timeout):
+            seen.update(headers)
+            return 200, REAL_1211
+        OV.fetch_day("NVDA", date(2026, 12, 11), http)
+        assert seen == {"User-Agent": OV.USER_AGENT}
+
+
+class TestDerive:
+    def test_share_and_multiple(self):
+        days = [{"date": f"2026-11-{10 + i:02d}", "customer": 900, "firm": 100, "market_maker": 1000} for i in range(5)]
+        days.append({"date": "2026-11-20", "customer": 600, "firm": 400, "market_maker": 1000})
+        rows = OV.derive(days)
+        assert rows[0]["firm_share_pct"] == 10.0 and rows[0]["firm_vs_median"] is None     # 前序不足 5 天
+        assert rows[-1]["firm_share_pct"] == 40.0 and rows[-1]["firm_vs_median"] == 4.0
+        assert rows[-1]["total"] == 2000 and rows[-1]["median_basis_days"] == 5
+
+    def test_zero_side_is_none_not_zero(self):
+        rows = OV.derive([{"date": "2026-11-10", "customer": 0, "firm": 0, "market_maker": 5}])
+        assert rows[0]["firm_share_pct"] is None
+
+
+# ─────────────────────────────────────────── 服务层
+class Harness:
+    """2026-12-12（周六）美东 10:00：最近的交易日是 12-11（周五）；OCC 只公布到 12-11。"""
+
+    def __init__(self, tmp_path, now=datetime(2026, 12, 12, 10, 0, tzinfo=ET), latest=date(2026, 12, 11)):
+        self.dir = tmp_path / "state"
+        self.t = 1000.0
+        self.now = now
+        self.latest = latest
+        self.calls: list = []
+        self.sleeps: list = []
+        self.fail_on: set = set()
+        self.empty_syms: set = set()
+
+    def http(self, url, headers, timeout):
+        q = dict(kv.split("=") for kv in url.split("?", 1)[1].split("&"))
+        d = datetime.strptime(q["reportDate"], "%Y%m%d").date()
+        sym = q["underlying"].upper()
+        self.calls.append((sym, d))
+        if d in self.fail_on:
+            raise urllib.error.HTTPError(url, 403, "Forbidden", {}, None)
+        if d > self.latest:
+            return 200, f"Report date cannot be greater than {self.latest:%m/%d/%Y}\r\n"
+        if sym in self.empty_syms:
+            return 200, ""
+        firm = 400 if d == self.latest else 100
+        return 200, report(sym, d, [("A", 900, firm, 1000)])
+
+    def svc(self, **kw):
+        return AlphaBotService(bars_fn=lambda t: {"available": True, "source": "demo", "bars": syn.demo_bars(t, "2026-09-01")},
+                               state_dir=self.dir, clock=lambda: self.t, now_fn=lambda: self.now,
+                               **({"occ_http_fn": self.http, "occ_sleep_fn": self.sleeps.append} | kw))
+
+
+class TestService:
+    def test_first_open_backfills_window(self, tmp_path, monkeypatch):
+        monkeypatch.setitem(OV.RULES, "max_requests_per_call", 50)
+        hz = Harness(tmp_path)
+        r = hz.svc().occ_volume("nvda")
+        n = OV.RULES["days"]
+        assert r["available"] and r["symbol"] == "NVDA" and len(r["rows"]) == n
+        assert r["rows"][-1]["date"] == "2026-12-11" and r["rows"][-1]["firm_share_pct"] == pytest.approx(400 / 1300 * 100, abs=0.01)
+        assert r["rows"][-1]["firm_vs_median"] == 4.0
+        assert r["requests"] == n == len(hz.calls)
+        assert hz.calls[0][1] == date(2026, 12, 11)                    # 新的先问
+        assert len(hz.sleeps) == n - 1 and all(s == OV.RULES["request_gap_sec"] for s in hz.sleeps)
+        assert r["stopped"] is None and r["pending"] == [] and r["missing"] == []
+
+    def test_window_only_trading_days(self, tmp_path, monkeypatch):
+        monkeypatch.setitem(OV.RULES, "max_requests_per_call", 50)
+        hz = Harness(tmp_path)
+        r = hz.svc().occ_volume("NVDA")
+        ds = [row["date"] for row in r["rows"]]
+        assert "2026-11-26" not in ds                                   # 感恩节休市
+        assert all(datetime.fromisoformat(x).weekday() < 5 for x in ds)
+
+    def test_finished_days_never_refetched(self, tmp_path, monkeypatch):
+        monkeypatch.setitem(OV.RULES, "max_requests_per_call", 50)
+        hz = Harness(tmp_path)
+        hz.svc().occ_volume("NVDA")
+        hz.calls.clear()
+        r = hz.svc().occ_volume("NVDA")                                  # 新进程：从状态目录读回
+        assert hz.calls == [] and r["requests"] == 0 and len(r["rows"]) == OV.RULES["days"]
+
+    def test_store_holds_only_totals(self, tmp_path, monkeypatch):
+        monkeypatch.setitem(OV.RULES, "max_requests_per_call", 50)
+        hz = Harness(tmp_path)
+        hz.svc().occ_volume("NVDA")
+        d = json.loads((hz.dir / "occ_volume" / "NVDA.json").read_text(encoding="utf-8"))
+        assert set(d) == {"symbol", "days", "empty"}
+        assert set(next(iter(d["days"].values()))) == {"customer", "firm", "market_maker", "n_exchanges"}
+        assert "H1211" not in json.dumps(d)                              # 原始正文不落盘
+
+    def test_budget_caps_requests(self, tmp_path, monkeypatch):
+        monkeypatch.setitem(OV.RULES, "max_requests_per_call", 5)
+        hz = Harness(tmp_path)
+        r = hz.svc().occ_volume("NVDA")
+        assert r["requests"] == 5 and len(hz.calls) == 5 and r["stopped"]["reason"] == "budget"
+        assert len(r["missing"]) == OV.RULES["days"] - 5
+
+    def test_unpublished_day_is_pending_and_not_reasked(self, tmp_path):
+        hz = Harness(tmp_path, now=datetime(2026, 12, 14, 11, 0, tzinfo=ET))   # 周一盘中：12-14 还没公布
+        svc = hz.svc()
+        r = svc.occ_volume("NVDA")
+        assert r["pending"] == ["2026-12-14"] and r["latest_published"] == "2026-12-11"
+        assert r["rows"][-1]["date"] == "2026-12-11"
+        hz.calls.clear()
+        r2 = svc.occ_volume("AAPL")                                       # 最新公布日各票共用：别的票不再问 12-14
+        assert (("AAPL", date(2026, 12, 14))) not in hz.calls and r2["pending"] == ["2026-12-14"]
+
+    def test_pending_rechecked_after_ttl(self, tmp_path, monkeypatch):
+        monkeypatch.setitem(OV.RULES, "max_requests_per_call", 50)
+        hz = Harness(tmp_path, now=datetime(2026, 12, 14, 11, 0, tzinfo=ET))
+        svc = hz.svc()
+        svc.occ_volume("NVDA")
+        hz.calls.clear()
+        hz.t += OV.RULES["pending_ttl_sec"] + 1
+        hz.latest = date(2026, 12, 14)
+        r = svc.occ_volume("NVDA")
+        assert hz.calls == [("NVDA", date(2026, 12, 14))] and r["rows"][-1]["date"] == "2026-12-14" and r["pending"] == []
+
+    def test_http_error_stops_pass_and_cools_down(self, tmp_path, monkeypatch):
+        monkeypatch.setitem(OV.RULES, "max_requests_per_call", 50)
+        hz = Harness(tmp_path)
+        hz.fail_on = {date(2026, 12, 9)}
+        svc = hz.svc()
+        r = svc.occ_volume("NVDA")
+        assert hz.calls[-1] == ("NVDA", date(2026, 12, 9)) and len(hz.calls) == 3    # 11、10、9：9 出错即停，不重试
+        assert r["stopped"]["reason"] == "http_error" and r["stopped"]["detail"] == "http_403"
+        assert [x["date"] for x in r["rows"]] == ["2026-12-10", "2026-12-11"]          # 已取到的照样显示
+        hz.calls.clear()
+        hz.fail_on = set()
+        r2 = svc.occ_volume("NVDA", refresh=True)                       # 「刷新」不破冷却
+        assert hz.calls == [] and r2["stopped"]["reason"] == "http_error" and r2["stopped"]["retry_after_sec"] > 0
+        hz.t += OV.RULES["fail_ttl_sec"] + 1
+        r3 = svc.occ_volume("NVDA")
+        assert r3["stopped"] is None and len(r3["rows"]) == OV.RULES["days"]
+
+    def test_unknown_symbol_stops_after_one_request(self, tmp_path):
+        hz = Harness(tmp_path)
+        hz.empty_syms = {"ZZZZQ"}
+        r = hz.svc().occ_volume("ZZZZQ")
+        assert len(hz.calls) == 1 and not r["available"] and r["stopped"]["reason"] == "empty"
+
+    def test_bad_format_rejected_and_stops(self, tmp_path):
+        hz = Harness(tmp_path)
+        svc = hz.svc(occ_http_fn=lambda url, h, t: (200, "<html>maintenance</html>\n<p>x</p>"))
+        r = svc.occ_volume("NVDA")
+        assert not r["available"] and r["stopped"]["reason"] == "unparseable"
+        assert not (hz.dir / "occ_volume" / "NVDA.json").exists()
+
+    def test_index_demo_and_no_fetcher(self, tmp_path):
+        hz = Harness(tmp_path)
+        assert hz.svc().occ_volume("SPX")["reason"] == "index"
+        assert hz.svc().occ_volume("BRK.B")["reason"] == "bad_symbol"
+        assert AlphaBotService(demo=True, state_dir=tmp_path / "d").occ_volume("NVDA")["reason"] == "demo"
+        bare = AlphaBotService(bars_fn=lambda t: {"available": False, "bars": []}, state_dir=tmp_path / "x")
+        assert bare.occ_volume("NVDA")["reason"] == "no_fetcher"              # 注入了日线而没给取数函数 ⇒ 不出网
+
+    def test_unreadable_store_is_reported_and_refetched(self, tmp_path, monkeypatch):
+        monkeypatch.setitem(OV.RULES, "max_requests_per_call", 50)
+        hz = Harness(tmp_path)
+        p = hz.dir / "occ_volume" / "NVDA.json"
+        p.parent.mkdir(parents=True)
+        p.write_text("{坏", encoding="utf-8")
+        r = hz.svc().occ_volume("NVDA")
+        assert r["notes"] and "读不了" in r["notes"][0] and len(r["rows"]) == OV.RULES["days"]
+
+    def test_rules_in_method(self, tmp_path):
+        m = Harness(tmp_path).svc().meta_texts()
+        assert m["occ_volume"]["days"] == OV.RULES["days"] and m["occ_volume"]["doc_url"] == OV.DOC_URL
+
+
+# ─────────────────────────────────────────── 只在打开页面时取：只有 service 引用本模块
+class TestPaging:
+    def test_default_batches_add_up_to_window(self):
+        assert OV.RULES["max_requests_per_call"] * OV.RULES["page_auto_rounds"] >= OV.RULES["days"]
+
+    def test_rounds_backfill_without_refetch(self, tmp_path):
+        hz = Harness(tmp_path)
+        svc = hz.svc()
+        got = []
+        for _ in range(OV.RULES["page_auto_rounds"]):
+            r = svc.occ_volume("NVDA")
+            got.append(r["requests"])
+            if r["stopped"] is None:
+                break
+        assert sum(got) == OV.RULES["days"] == len(set(hz.calls)) and len(r["rows"]) == OV.RULES["days"]
+        assert all(n <= OV.RULES["max_requests_per_call"] for n in got)
+
+    def test_page_only_continues_on_budget(self):
+        js = (ROOT / "alphabot" / "static" / "pages" / "occ.js").read_text(encoding="utf-8")
+        assert 'r.stopped?.reason === "budget"' in js and "page_auto_rounds" in js
+        assert "setTimeout" not in js and "setInterval" not in js       # 不定时续刷
+
+
+class TestOnlyOnOpen:
+    def test_only_service_imports_occ_volume(self):
+        users = []
+        for p in sorted((ROOT / "alphabot").rglob("*.py")):
+            if p.name == "occ_volume.py":
+                continue
+            tree = ast.parse(p.read_text(encoding="utf-8"))
+            for n in ast.walk(tree):
+                if isinstance(n, ast.ImportFrom) and any(a.name == "occ_volume" for a in n.names):
+                    users.append(p.name)
+                if isinstance(n, ast.Import) and any(a.name.endswith("occ_volume") for a in n.names):
+                    users.append(p.name)
+        assert users == ["service.py"]
+
+    def test_poller_and_autostart_never_call_it(self):
+        src = (ROOT / "alphabot" / "service.py").read_text(encoding="utf-8")
+        poller = src[src.index("class IntradayPoller"):] if "class IntradayPoller" in src else ""
+        assert "occ_volume" not in poller
+        for name in ("autostart.py", "alert_watch.py", "__main__.py", "launcher.py"):
+            assert "occ" not in (ROOT / "alphabot" / name).read_text(encoding="utf-8").lower()

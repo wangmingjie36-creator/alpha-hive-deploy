@@ -1,0 +1,82 @@
+// 标的 · 账户（v0.45.867）：OCC 按账户类型（客户 / 自营 / 做市商）的每日期权成交量。
+// 数都由 /api/occ-volume 算好（口径见帮助页 #/help/occ）；本页只排版。请求量的上限、间隔、冷却都在服务端，本页不定时续刷。
+import { api, h, num, isNum, panel, table, downloadCSV, fill, loading } from "../lib.js";
+import { columns } from "../charts.js";
+
+const pctFmt = (v) => (isNum(v) ? `${num(v, 1)}%` : "—");
+const qty = (v) => (isNum(v) ? num(v, 0) : "—");
+
+export async function occ(body, d, t, routeAlive, force, round = 1) {
+  const alive = () => routeAlive() && body.isConnected;
+  if (round === 1) fill(body, loading("取 OCC 按账户类型的成交量…（第一次打开某只票要分几批补最近二十个交易日，每批约二十秒）"));
+  let r;
+  try {
+    r = await api(`/api/occ-volume/${encodeURIComponent(t)}${force && round === 1 ? "?refresh=1" : ""}`);
+  } catch (e) {
+    if (!alive()) return;
+    if (round === 1) fill(body, h("div", { class: "empty err" }, `账户页取不到：${e.message}`));
+    return;
+  }
+  if (!alive()) return;
+  // 只有「这一批到了上限、还缺」才自动续补；出错 / 冷却 / 没公布都不续（续补也只到服务端的上限，出错即停在服务端）
+  const more = r.stopped?.reason === "budget" && (r.missing || []).length && round < (r.rules?.page_auto_rounds ?? 0);
+  const R = r.rules || {};
+  const A = R.accounts || {};
+  const src = h("p", { class: "small muted" }, "来源：OCC（期权清算公司）公开的按账户类型成交量，照它官网 ",
+    h("a", { href: R.doc_url, target: "_blank", rel: "noopener noreferrer" }, "Batch Processing 说明页 ↗"), " 的示例写法取。");
+  const how = panel("怎么读", {}, h("ul", {}, (R.caveats || []).map((c) => h("li", {}, c))), src);
+
+  if (!r.available) {
+    const why = r.stopped?.reason_zh || r.reason_zh || r.reason || "没有数";
+    fill(body, h("p", { class: "callout" }, r.disclaimer), panel(`${t} 期权成交 · 按账户类型`, {},
+      h("p", { class: "callout warn" }, `取不到：${why}${r.stopped?.detail ? `（${r.stopped.detail}）` : ""}`)), how);
+    return;
+  }
+
+  const rows = r.rows || [];
+  const s = r.summary || {};
+  const last = s.latest || {};
+  const kpi = (k, v, sub) => h("div", { class: "kpi" }, h("div", { class: "k" }, k), h("div", { class: "v" }, v),
+    sub ? h("div", { class: "small muted" }, sub) : null);
+  const kpis = h("div", { class: "kpis" },
+    kpi("最新一天", last.date || "—", r.pending?.length ? `${r.pending.join("、")} OCC 还没公布` : null),
+    kpi(`${A.customer || "客户"} / ${A.firm || "自营"} / ${A.market_maker || "做市商"}`,
+      `${qty(last.customer)} / ${qty(last.firm)} / ${qty(last.market_maker)}`, "单位：张；每张成交记两次"),
+    kpi("自营占「客户 + 自营」", pctFmt(last.firm_share_pct), `近 ${num(s.n_days, 0)} 天中位数 ${pctFmt(s.median_firm_share_pct)}`),
+    kpi("自营量 ÷ 此前中位数", isNum(last.firm_vs_median) ? `${num(last.firm_vs_median, 2)} 倍` : "—",
+      last.median_basis_days ? `对比此前 ${last.median_basis_days} 天` : "前序不足，不算"));
+
+  const chartEl = h("div", { class: "chart short" });
+  const cols = [
+    { label: "日期", render: (x) => x.date, csv: (x) => x.date },
+    { label: A.customer || "客户", cls: "r", render: (x) => qty(x.customer), csv: (x) => x.customer },
+    { label: A.firm || "自营", cls: "r", render: (x) => qty(x.firm), csv: (x) => x.firm },
+    { label: A.market_maker || "做市商", cls: "r", render: (x) => qty(x.market_maker), csv: (x) => x.market_maker },
+    { label: "三列合计", cls: "r", render: (x) => qty(x.total), csv: (x) => x.total },
+    { label: "自营占比", cls: "r", render: (x) => pctFmt(x.firm_share_pct), csv: (x) => x.firm_share_pct },
+    { label: "自营 ÷ 此前中位数", cls: "r", render: (x) => (isNum(x.firm_vs_median) ? `${num(x.firm_vs_median, 2)} 倍` : "—"),
+      csv: (x) => x.firm_vs_median },
+  ];
+  const newest = [...rows].reverse();
+  const st = r.stopped;
+  const notes = [
+    st && !more ? h("p", { class: "callout warn" }, `这次没补全：${st.reason_zh}${st.detail ? `（${st.detail}）` : ""}`
+      + (isNum(st.retry_after_sec) ? `；约 ${Math.ceil(st.retry_after_sec / 60)} 分钟内不再请求` : "")) : null,
+    r.missing?.length ? h("p", { class: "small muted" }, more ? `还缺 ${r.missing.length} 天，正在接着补（第 ${round + 1} 批）…`
+      : `还缺 ${r.missing.length} 天，过一会儿点「重新拉取」再补。`) : null,
+    r.empty_days?.length ? h("p", { class: "small muted" }, `OCC 没有数的日子：${r.empty_days.join("、")}`) : null,
+    ...(r.notes || []).map((n) => h("p", { class: "small muted" }, n)),
+  ];
+  fill(body,
+    h("p", { class: "callout" }, r.disclaimer),
+    panel(`${t} 期权成交 · 按账户类型`, {
+      sub: `OCC · ${r.window?.start || ""} – ${r.window?.end || ""} · 这次发了 ${num(r.requests, 0)} 个请求`,
+      right: h("button", { class: "btn", type: "button", onclick: () => downloadCSV(`${t}_OCC账户类型_${last.date || ""}.csv`, cols, rows) }, "导出 CSV"),
+    },
+    notes, kpis,
+    h("h3", {}, "自营占「客户 + 自营」的比例（%）"), chartEl,
+    table(cols, newest, { class: "flow" })),
+    how);
+  columns(chartEl, { x: rows.map((x) => x.date.slice(5)), values: rows.map((x) => x.firm_share_pct), fmt: (v) => pctFmt(v), diverging: false });
+  if (more) await occ(body, d, t, routeAlive, false, round + 1);
+}

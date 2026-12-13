@@ -128,6 +128,8 @@ SITE_ARTIFACTS: dict = {
     'alphabot/launcher.py::save_config': ('Alpha Bot launcher.json',),
     'alphabot/macos_app.py::build_app': ('Alpha Bot.app 包（用户 Applications 目录）',),
     'alphabot/service.py::AlphaBotService.take_snapshot': ('alphabot_state/intraday/<date>/*.jsonl',),
+    # v0.45.867 「账户」子页：OCC 按账户类型成交量，已完成的交易日只存三列合计（可再生缓存）
+    'alphabot/service.py::AlphaBotService._occ_save': ('alphabot_state/occ_volume/<T>.json',),
     'alphabot/service.py::_atomic_write_json': ('alphabot_state/settings.json',),
     # v0.45.815 当日原始链存档（每张落盘快照覆盖写一次 ⇒ 一天留最后一份）
     'alphabot/service.py::_atomic_write_gzip_json': ('alphabot_state/intraday/<date>/<T>.chain.json.gz',),
@@ -299,6 +301,8 @@ ARTIFACTS: dict = {
     'alphabot_state/intraday/<date>/<T>.chain.json.gz': (FORENSIC, [],
         '当日原始期权链存档（v0.45.815）：盘中快照只存汇总值，做日间拆解（换昨天的 OI / IV 重算 Zero Gamma）时才翻；'
         '读回口 AlphaBotService.archived_chain，没有页面或定时流程读它；不自动清理（同盘中快照，用户知情）'),
+    'alphabot_state/occ_volume/<T>.json': (READ, [('alphabot/service.py::AlphaBotService._occ_path', 'occ_volume')],
+        '「账户」子页的 OCC 逐日三列合计（v0.45.867，可再生缓存）；occ_volume() 经 _occ_load 读回，已有的交易日不再向 OCC 请求'),
     'alphabot_state/settings.json': (READ, [('alphabot/service.py::AlphaBotService._settings_path', 'settings.json')],
         '唯一调用点 update_settings；消费者 settings()（server.py /settings、轮询 focus 列表）'),
     'alphabot_state/thesis_claude/<T>.json': (READ, [('alphabot/thesis_claude.py::ThesisClaude._path', 'thesis_claude')],
