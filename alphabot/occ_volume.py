@@ -34,7 +34,7 @@ import statistics
 import urllib.error
 import urllib.request
 from datetime import date
-from typing import Callable, List, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Tuple
 
 BASE_URL = "https://marketdata.theocc.com/onn-volume-search"
 #: OCC 自己的说明页（页面上给人点的来源链接）
@@ -51,6 +51,9 @@ RULES = {
     "fail_ttl_sec": 900,           # 出错后这只票多久内不再请求（「刷新」也不破）
     "pending_ttl_sec": 1800,       # 最新一天还没公布 ⇒ 多久后再问一次
     "median_min_days": 5,          # 算「自营量是近期中位数的几倍」至少要几天的前序数据
+    # v0.45.868 当天有没有到期的期权：查这一天之前最近一份 Alpha Bot 期权链存档里列出的到期日（不按星期猜）
+    "expiry_lookback_days": 14,    # 存档最多早多少个日历日还拿来用（周度合约提前几周就挂牌）
+    "type_median_min_days": 3,     # 「同类日此前中位数」至少要几天同类的前序
 }
 
 ACCOUNTS = (("customer", "客户"), ("firm", "自营"), ("market_maker", "做市商"))
@@ -164,27 +167,61 @@ def fetch_day(sym: str, day: date, http: Optional[Callable] = None) -> Tuple[Opt
 
 
 # ─────────────────────────────────────────── 派生（纯）
-def derive(days: List[dict]) -> List[dict]:
-    """按日期正序的三列合计 → 每行加：合计、自营占非做市商一侧的比例、自营量是此前（不含当天）近期中位数的几倍。"""
+def same_day_expiry(day: str, listings: Dict[str, Optional[List[str]]]) -> Tuple[Optional[bool], Optional[str]]:
+    """这一天有没有到期的期权（v0.45.868）。`listings` = {存档日: 那份期权链里列出的到期日}（读坏的为 None）。
+    用这一天**之前**最近一份存档（不超过 `expiry_lookback_days` 个日历日）；之前没有才用当天那份。
+    返回 (True / False / None, 用的存档日)：存档里的到期日最远都没到这一天、或找不到存档 ⇒ None（判不了，不按星期猜）。"""
+    d = date.fromisoformat(day)
+    ok = {a: v for a, v in listings.items() if v}
+    before = [a for a in ok if a < day and (d - date.fromisoformat(a)).days <= RULES["expiry_lookback_days"]]
+    basis = max(before) if before else (day if day in ok else None)
+    if basis is None:
+        return None, None
+    exps = ok[basis]
+    if day in exps:
+        return True, basis
+    return (False, basis) if max(exps) > day else (None, basis)
+
+
+def derive(days: List[dict], expiry: Optional[Dict[str, Optional[bool]]] = None) -> List[dict]:
+    """按日期正序的三列合计 → 每行加：合计、自营占非做市商一侧的比例、自营量是此前（不含当天）近期中位数的几倍；
+    v0.45.868 起再加当天有没有到期的期权（`expiry`，没给 / 判不了为 None）与此前同类日的自营占比中位数。"""
+    expiry = expiry or {}
     out: List[dict] = []
     prior_firm: List[float] = []
+    prior_share: Dict[bool, List[float]] = {True: [], False: []}
     for d in sorted(days, key=lambda x: x["date"]):
         c, f, mk = d["customer"], d["firm"], d["market_maker"]
         side = c + f
+        share = round(100.0 * f / side, 2) if side > 0 else None
         med = statistics.median(prior_firm) if len(prior_firm) >= RULES["median_min_days"] else None
+        kind = expiry.get(d["date"])
+        same = prior_share.get(kind, []) if kind is not None else []
+        tmed = statistics.median(same) if len(same) >= RULES["type_median_min_days"] else None
         out.append({"date": d["date"], "customer": c, "firm": f, "market_maker": mk, "total": c + f + mk,
-                    "firm_share_pct": round(100.0 * f / side, 2) if side > 0 else None,
+                    "firm_share_pct": share,
                     "firm_vs_median": round(f / med, 2) if med else None,
-                    "median_basis_days": len(prior_firm) if med else 0})
+                    "median_basis_days": len(prior_firm) if med else 0,
+                    "same_day_expiry": kind,
+                    "type_median_share_pct": round(tmed, 2) if tmed is not None else None,
+                    "type_basis_days": len(same) if tmed is not None else 0})
         prior_firm = (prior_firm + [f])[-RULES["days"]:]
+        if kind is not None and share is not None:
+            prior_share[kind] = (prior_share[kind] + [share])[-RULES["days"]:]
     return out
 
 
 def summary(rows: List[dict]) -> dict:
     shares = [r["firm_share_pct"] for r in rows if r["firm_share_pct"] is not None]
+
+    def grp(kind):
+        xs = [r["firm_share_pct"] for r in rows if r.get("same_day_expiry") is kind and r["firm_share_pct"] is not None]
+        return {"n": len(xs), "median_firm_share_pct": round(statistics.median(xs), 2) if xs else None}
     return {"latest": rows[-1] if rows else None,
             "median_firm_share_pct": round(statistics.median(shares), 2) if shares else None,
-            "n_days": len(rows)}
+            "n_days": len(rows),
+            "by_expiry": {"expiry": grp(True), "no_expiry": grp(False),
+                          "unknown": sum(1 for r in rows if r.get("same_day_expiry") is None)}}
 
 
 def public_rules() -> dict:

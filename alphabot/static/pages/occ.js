@@ -5,6 +5,9 @@ import { columns } from "../charts.js";
 
 const pctFmt = (v) => (isNum(v) ? `${num(v, 1)}%` : "—");
 const qty = (v) => (isNum(v) ? num(v, 0) : "—");
+// v0.45.868：当天有没有到期的期权（服务端查 Alpha Bot 的期权链存档；null = 判不了）
+const EXP = { true: "当天有到期", false: "当天没到期", null: "判不了" };
+const expCell = (v) => (v === true ? "有" : v === false ? "没有" : "—");
 
 export async function occ(body, d, t, routeAlive, force, round = 1) {
   const alive = () => routeAlive() && body.isConnected;
@@ -42,7 +45,10 @@ export async function occ(body, d, t, routeAlive, force, round = 1) {
     kpi("最新一天", last.date || "—", r.pending?.length ? `${r.pending.join("、")} OCC 还没公布` : null),
     kpi(`${A.customer || "客户"} / ${A.firm || "自营"} / ${A.market_maker || "做市商"}`,
       `${qty(last.customer)} / ${qty(last.firm)} / ${qty(last.market_maker)}`, "单位：张；每张成交记两次"),
-    kpi("自营占「客户 + 自营」", pctFmt(last.firm_share_pct), `近 ${num(s.n_days, 0)} 天中位数 ${pctFmt(s.median_firm_share_pct)}`),
+    kpi("自营占「客户 + 自营」", pctFmt(last.firm_share_pct), [
+      `近 ${num(s.n_days, 0)} 天中位数 ${pctFmt(s.median_firm_share_pct)}`,
+      isNum(last.type_median_share_pct) ? `；此前${EXP[String(last.same_day_expiry)]}的 ${last.type_basis_days} 天中位数 ${pctFmt(last.type_median_share_pct)}` : "",
+    ].join("")),
     kpi("自营量 ÷ 此前中位数", isNum(last.firm_vs_median) ? `${num(last.firm_vs_median, 2)} 倍` : "—",
       last.median_basis_days ? `对比此前 ${last.median_basis_days} 天` : "前序不足，不算"));
 
@@ -53,12 +59,16 @@ export async function occ(body, d, t, routeAlive, force, round = 1) {
     { label: A.firm || "自营", cls: "r", render: (x) => qty(x.firm), csv: (x) => x.firm },
     { label: A.market_maker || "做市商", cls: "r", render: (x) => qty(x.market_maker), csv: (x) => x.market_maker },
     { label: "三列合计", cls: "r", render: (x) => qty(x.total), csv: (x) => x.total },
+    { label: "当天有到期", render: (x) => expCell(x.same_day_expiry), csv: (x) => (x.same_day_expiry === null ? "" : x.same_day_expiry ? "有" : "没有") },
     { label: "自营占比", cls: "r", render: (x) => pctFmt(x.firm_share_pct), csv: (x) => x.firm_share_pct },
+    { label: "此前同类日中位数", cls: "r", render: (x) => pctFmt(x.type_median_share_pct), csv: (x) => x.type_median_share_pct },
     { label: "自营 ÷ 此前中位数", cls: "r", render: (x) => (isNum(x.firm_vs_median) ? `${num(x.firm_vs_median, 2)} 倍` : "—"),
       csv: (x) => x.firm_vs_median },
   ];
   const newest = [...rows].reverse();
   const st = r.stopped;
+  const be = s.by_expiry || {};
+  const ei = r.expiry_info || {};
   const notes = [
     st && !more ? h("p", { class: "callout warn" }, `这次没补全：${st.reason_zh}${st.detail ? `（${st.detail}）` : ""}`
       + (isNum(st.retry_after_sec) ? `；约 ${Math.ceil(st.retry_after_sec / 60)} 分钟内不再请求` : "")) : null,
@@ -75,8 +85,13 @@ export async function occ(body, d, t, routeAlive, force, round = 1) {
     },
     notes, kpis,
     h("h3", {}, "自营占「客户 + 自营」的比例（%）"), chartEl,
+    h("p", { class: "small muted" }, "亮柱 = 当天有到期的期权，灰柱 = 当天没有到期，暗柱 = 判不了。",
+      `近 ${num(s.n_days, 0)} 天里：当天有到期 ${num(be.expiry?.n ?? 0, 0)} 天，自营占比中位数 ${pctFmt(be.expiry?.median_firm_share_pct)}；`,
+      `当天没到期 ${num(be.no_expiry?.n ?? 0, 0)} 天，中位数 ${pctFmt(be.no_expiry?.median_firm_share_pct)}`,
+      be.unknown ? `；${be.unknown} 天判不了（${ei.first_archive ? `期权链存档 ${ei.first_archive} 才开始有` : "这只票没有期权链存档——只有进过「盘中」关注列表的票才存"}）。` : "。"),
     table(cols, newest, { class: "flow" })),
     how);
-  columns(chartEl, { x: rows.map((x) => x.date.slice(5)), values: rows.map((x) => x.firm_share_pct), fmt: (v) => pctFmt(v), diverging: false });
+  columns(chartEl, { x: rows.map((x) => x.date.slice(5)), values: rows.map((x) => x.firm_share_pct), fmt: (v) => pctFmt(v), diverging: false,
+    tone: rows.map((x) => (x.same_day_expiry === true ? "strong" : x.same_day_expiry === false ? "soft" : "none")) });
   if (more) await occ(body, d, t, routeAlive, false, round + 1);
 }

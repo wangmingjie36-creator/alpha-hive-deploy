@@ -284,6 +284,84 @@ class TestService:
 
 
 # ─────────────────────────────────────────── 只在打开页面时取：只有 service 引用本模块
+class TestSameDayExpiry:
+    L = {"2026-12-07": ["2026-12-07", "2026-12-09", "2026-12-11", "2026-12-14"],
+         "2026-12-09": ["2026-12-09", "2026-12-11", "2026-12-14"]}
+
+    def test_uses_latest_archive_before_the_day(self):
+        assert OV.same_day_expiry("2026-12-09", self.L) == (True, "2026-12-07")
+        assert OV.same_day_expiry("2026-12-10", self.L) == (False, "2026-12-09")
+        assert OV.same_day_expiry("2026-12-11", self.L) == (True, "2026-12-09")
+
+    def test_same_day_archive_only_as_fallback(self):
+        assert OV.same_day_expiry("2026-12-07", self.L) == (True, "2026-12-07")
+
+    def test_unknown_not_guessed(self):
+        assert OV.same_day_expiry("2026-12-04", self.L) == (None, None)            # 没有存档 ⇒ 不按星期猜
+        assert OV.same_day_expiry("2026-12-15", {"2026-12-09": ["2026-12-09", "2026-12-11"]}) == (None, "2026-12-09")  # 存档列不到那么远
+        far = {"2026-11-20": ["2026-11-20", "2027-01-15"]}
+        assert OV.same_day_expiry("2026-12-10", far)[0] is None                    # 超出 lookback
+        assert OV.same_day_expiry("2026-12-10", {"2026-12-09": None}) == (None, None)  # 读坏的存档不算
+
+    def test_derive_type_median_uses_prior_same_kind_only(self):
+        days = [{"date": f"2026-12-{d:02d}", "customer": 900, "firm": f, "market_maker": 1000}
+                for d, f in [(1, 100), (2, 10), (3, 100), (4, 10), (7, 10), (8, 100), (9, 10), (10, 100)]]
+        exp = {"2026-12-01": False, "2026-12-02": True, "2026-12-03": False, "2026-12-04": True,
+               "2026-12-07": True, "2026-12-08": False, "2026-12-09": True}       # 12-10 判不了
+        rows = {r["date"]: r for r in OV.derive(days, exp)}
+        assert rows["2026-12-07"]["type_median_share_pct"] is None              # 同类前序只有 2 天
+        assert rows["2026-12-08"]["type_basis_days"] == 0 and rows["2026-12-08"]["type_median_share_pct"] is None   # 同类前序 2 天不够
+        assert rows["2026-12-09"]["type_basis_days"] == 3 and rows["2026-12-09"]["type_median_share_pct"] == 1.1
+        assert rows["2026-12-10"]["same_day_expiry"] is None and rows["2026-12-10"]["type_median_share_pct"] is None
+        sm = OV.summary(list(rows.values()))["by_expiry"]
+        assert sm["expiry"]["n"] == 4 and sm["no_expiry"]["n"] == 3 and sm["unknown"] == 1
+        assert sm["no_expiry"]["median_firm_share_pct"] == 10.0
+
+    def test_no_flags_keeps_old_shape(self):
+        rows = OV.derive([{"date": "2026-12-01", "customer": 9, "firm": 1, "market_maker": 10}])
+        assert rows[0]["same_day_expiry"] is None and OV.summary(rows)["by_expiry"]["unknown"] == 1
+
+
+class TestServiceExpiry:
+    @staticmethod
+    def _archive(root, day, exps, raw=None):
+        import gzip, json as _j
+        p = root / "intraday" / day / "NVDA.chain.json.gz"
+        p.parent.mkdir(parents=True, exist_ok=True)
+        body = raw if raw is not None else _j.dumps({"contracts": [{"expiry": e, "cp": "C"} for e in exps]}).encode()
+        with gzip.open(p, "wb") as f:
+            f.write(body)
+
+    def test_flags_from_archives(self, tmp_path, monkeypatch):
+        monkeypatch.setitem(OV.RULES, "max_requests_per_call", 50)
+        hz = Harness(tmp_path)
+        self._archive(hz.dir, "2026-12-07", ["2026-12-07", "2026-12-09", "2026-12-11", "2026-12-14"])
+        self._archive(hz.dir, "2026-12-09", ["2026-12-09", "2026-12-11", "2026-12-14"])
+        r = hz.svc().occ_volume("NVDA")
+        by = {x["date"]: x["same_day_expiry"] for x in r["rows"]}
+        assert by["2026-12-08"] is False and by["2026-12-09"] is True and by["2026-12-10"] is False and by["2026-12-11"] is True
+        assert by["2026-12-04"] is None and by["2026-11-13"] is None                # 存档之前：判不了
+        assert r["expiry_info"]["first_archive"] == "2026-12-07" and r["summary"]["by_expiry"]["unknown"] > 0
+
+    def test_corrupt_archive_reported(self, tmp_path, monkeypatch):
+        monkeypatch.setitem(OV.RULES, "max_requests_per_call", 50)
+        hz = Harness(tmp_path)
+        self._archive(hz.dir, "2026-12-09", [], raw=b"not json")
+        r = hz.svc().occ_volume("NVDA")
+        assert any("2026-12-09" in n and "读不了" in n for n in r["notes"])
+        assert all(x["same_day_expiry"] is None for x in r["rows"])
+
+    def test_no_network_for_expiry(self, tmp_path, monkeypatch):
+        monkeypatch.setitem(OV.RULES, "max_requests_per_call", 50)
+        hz = Harness(tmp_path)
+        self._archive(hz.dir, "2026-12-09", ["2026-12-09", "2026-12-11"])
+        svc = hz.svc()
+        svc.occ_volume("NVDA")
+        n = len(hz.calls)
+        svc.occ_volume("NVDA")
+        assert len(hz.calls) == n                                                   # 判到期只读本机存档
+
+
 class TestPaging:
     def test_default_batches_add_up_to_window(self):
         assert OV.RULES["max_requests_per_call"] * OV.RULES["page_auto_rounds"] >= OV.RULES["days"]

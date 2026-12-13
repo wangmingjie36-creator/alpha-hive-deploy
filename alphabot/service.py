@@ -472,6 +472,7 @@ class AlphaBotService:
         self._occ_fail: Dict[str, tuple] = {}
         self._occ_latest_pub: Optional[tuple] = None
         self._occ_lock = threading.Lock()
+        self._occ_exp_cache: Dict[tuple, List[str]] = {}
         # 「夜盘」页（v0.45.859）：`night_quotes_fn(代码表) -> (报价, meta)`（Yahoo，含盘前盘后字段）、
         # `night_http_fn(url, 请求体 | None) -> JSON`（Hyperliquid / Gate 公开行情）、`night_bars_fn(代码) -> (15 分钟线, meta)`。
         # 缺省接线规则同 `futures_*`（注入了日线而没给它们 ⇒ 不取，免得测试出网；演示 ⇒ 不取）。只在内存，不落盘。
@@ -1998,7 +1999,8 @@ class AlphaBotService:
             save_note = self._occ_save(sym, store) if changed else None
             pub = self._occ_latest_pub
         in_window = [c.isoformat() for c in cands]
-        rows = OV.derive([{"date": k, **store["days"][k]} for k in in_window if k in store["days"]])
+        expiry, exp_info = self._occ_expiry_flags(sym, in_window)
+        rows = OV.derive([{"date": k, **store["days"][k]} for k in in_window if k in store["days"]], expiry)
         pending = [k for k in in_window if pub is not None and k > pub[1] and k not in store["days"]]
         still_missing = [k for k in in_window if k not in store["days"] and k not in store["empty"] and k not in pending]
         if stopped is not None:
@@ -2010,7 +2012,47 @@ class AlphaBotService:
             "latest_published": pub[1] if pub else None, "pending": pending, "missing": still_missing,
             "empty_days": [k for k in in_window if k in store["empty"]],
             "requests": requests, "stopped": stopped, "day_failures": day_fail,
-            "notes": [x for x in (load_note, save_note) if x]})
+            "expiry_info": exp_info,
+            "notes": [x for x in (load_note, save_note) if x] + exp_info.pop("notes")})
+
+    def _occ_expiry_listing(self, sym: str, day: str) -> Tuple[Optional[List[str]], Optional[str]]:
+        """某票某日期权链存档里列出的到期日（按文件修改时刻缓存；只读本机存档、不联网）。读坏 ⇒ (None, 原因)。"""
+        path = self._chain_archive_path(sym, day)
+        try:
+            st_ = path.stat()
+        except OSError:
+            return None, None
+        key = (str(path), st_.st_mtime_ns, st_.st_size)
+        hit = self._occ_exp_cache.get(key)
+        if hit is not None:
+            return hit, None
+        got = self.archived_chain(sym, day)
+        if not got["available"]:
+            return None, f"{day} 的期权链存档读不了（{got.get('error') or got['reason']}），这几天的「当天到期」可能判不了"
+        exps = sorted({c.get("expiry") for c in (got["raw"].get("contracts") or [])
+                       if isinstance(c, dict) and isinstance(c.get("expiry"), str) and _DATE_RE.match(c["expiry"])})
+        if not exps:
+            return None, f"{day} 的期权链存档里没有可认的到期日"
+        self._occ_exp_cache[key] = exps
+        return exps, None
+
+    def _occ_expiry_flags(self, sym: str, window: List[str]) -> Tuple[dict, dict]:
+        """v0.45.868：窗口里每天有没有到期的期权——查 Alpha Bot 自己的盘中期权链存档（只有进过盘中关注列表的票才有）。"""
+        flags, info = {}, {"basis": {}, "first_archive": None, "notes": []}
+        if not window:
+            return flags, info
+        lo = (datetime.fromisoformat(window[0]).date() - timedelta(days=OV.RULES["expiry_lookback_days"])).isoformat()
+        avail = [d for d in self.chain_archive_dates(sym) if lo <= d <= window[-1]]
+        listings = {}
+        for d in avail:
+            exps, note = self._occ_expiry_listing(sym, d)
+            listings[d] = exps
+            if note:
+                info["notes"].append(note)
+        for d in window:
+            flags[d], info["basis"][d] = OV.same_day_expiry(d, listings)
+        info["first_archive"] = min((d for d, v in listings.items() if v), default=None)
+        return flags, info
 
     # ── 期权结构跨日对比（v0.45.759，只读）：每日扫描落盘的 `.swarm_results_<日期>.json`，不联网、不写任何东西
     _SWARM_RE = re.compile(r"^\.swarm_results_(\d{4}-\d{2}-\d{2})\.json$")
