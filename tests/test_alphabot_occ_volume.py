@@ -161,7 +161,15 @@ class Harness:
     def svc(self, **kw):
         return AlphaBotService(bars_fn=lambda t: {"available": True, "source": "demo", "bars": syn.demo_bars(t, "2026-09-01")},
                                state_dir=self.dir, clock=lambda: self.t, now_fn=lambda: self.now,
-                               **({"occ_http_fn": self.http, "occ_sleep_fn": self.sleeps.append} | kw))
+                               **({"occ_http_fn": self.http, "occ_sleep_fn": self.sleeps.append,
+                                   "compare_root": self.home} | kw))
+
+    @property
+    def home(self):
+        """每日扫描记录的目录（v0.45.869 判当天到期先查它）——一律临时目录，不读真实数据根。"""
+        p = self.dir.parent / "home"
+        p.mkdir(parents=True, exist_ok=True)
+        return p
 
 
 class TestService:
@@ -360,6 +368,74 @@ class TestServiceExpiry:
         n = len(hz.calls)
         svc.occ_volume("NVDA")
         assert len(hz.calls) == n                                                   # 判到期只读本机存档
+
+
+class TestScanExpiry:
+    """v0.45.869：先查每日扫描记录（OracleBee full_chain_oi 的到期日），判不了再查期权链存档。"""
+
+    @staticmethod
+    def _scan(home, day, per, raw=None):
+        import json as _j
+        body = raw if raw is not None else _j.dumps({
+            t: {"agent_details": {"OracleBeeEcho": {"details": {"full_chain_oi": {
+                "call_exp_oi": {"100.0": {e: 10 for e in exps}}, "put_exp_oi": {"90.0": {exps[-1]: 5}}}}}}}
+            for t, exps in per.items()})
+        (home / f".swarm_results_{day}.json").write_text(body, encoding="utf-8")
+
+    def test_flags_from_scans(self, tmp_path, monkeypatch):
+        monkeypatch.setitem(OV.RULES, "max_requests_per_call", 50)
+        hz = Harness(tmp_path)
+        self._scan(hz.home, "2026-12-07", {"NVDA": ["2026-12-07", "2026-12-09", "2026-12-11", "2026-12-14"]})
+        self._scan(hz.home, "2026-12-09", {"NVDA": ["2026-12-09", "2026-12-11", "2026-12-14"]})
+        r = hz.svc().occ_volume("NVDA")
+        by = {x["date"]: x["same_day_expiry"] for x in r["rows"]}
+        assert by["2026-12-08"] is False and by["2026-12-09"] is True and by["2026-12-10"] is False and by["2026-12-11"] is True
+        assert by["2026-12-04"] is None
+        ei = r["expiry_info"]
+        assert ei["first_scan"] == "2026-12-07" and ei["source"]["2026-12-10"] == "scan" and ei["basis"]["2026-12-10"] == "2026-12-09"
+        assert ei["source"]["2026-12-04"] is None and ei["basis"]["2026-12-04"] is None
+
+    def test_scan_wins_archive_fills_gap(self, tmp_path, monkeypatch):
+        monkeypatch.setitem(OV.RULES, "max_requests_per_call", 50)
+        hz = Harness(tmp_path)
+        # 扫描记录说 12-10 没到期；存档（故意写反）说到期 ⇒ 以扫描记录为准
+        self._scan(hz.home, "2026-12-09", {"NVDA": ["2026-12-09", "2026-12-11", "2026-12-14"]})
+        TestServiceExpiry._archive(hz.dir, "2026-12-09", ["2026-12-10", "2026-12-11"])
+        # 12-02：扫描没有，存档有 ⇒ 用存档
+        TestServiceExpiry._archive(hz.dir, "2026-12-01", ["2026-12-02", "2026-12-05"])
+        r = hz.svc().occ_volume("NVDA")
+        by = {x["date"]: x["same_day_expiry"] for x in r["rows"]}
+        ei = r["expiry_info"]
+        assert by["2026-12-10"] is False and ei["source"]["2026-12-10"] == "scan"
+        assert by["2026-12-02"] is True and ei["source"]["2026-12-02"] == "archive"
+
+    def test_ticker_not_in_scan(self, tmp_path, monkeypatch):
+        monkeypatch.setitem(OV.RULES, "max_requests_per_call", 50)
+        hz = Harness(tmp_path)
+        self._scan(hz.home, "2026-12-09", {"TSLA": ["2026-12-09", "2026-12-11"]})
+        r = hz.svc().occ_volume("NVDA")
+        assert all(x["same_day_expiry"] is None for x in r["rows"])
+        assert r["expiry_info"]["first_scan"] is None and not any("读不了" in n for n in r["notes"])
+
+    def test_alias_brk(self, tmp_path):
+        hz = Harness(tmp_path)
+        self._scan(hz.home, "2026-12-09", {"BRK-B": ["2026-12-11"]})
+        assert hz.svc()._occ_scan_listing("BRK.B", "2026-12-09") == (["2026-12-11"], None)
+
+    def test_corrupt_scan_reported_and_parsed_once(self, tmp_path, monkeypatch):
+        monkeypatch.setitem(OV.RULES, "max_requests_per_call", 50)
+        hz = Harness(tmp_path)
+        self._scan(hz.home, "2026-12-08", {}, raw="{broken")
+        self._scan(hz.home, "2026-12-09", {"NVDA": ["2026-12-09", "2026-12-11", "2026-12-14"]})
+        svc = hz.svc()
+        r = svc.occ_volume("NVDA")
+        assert any("2026-12-08" in n and "扫描记录读不了" in n for n in r["notes"])
+        assert {x["date"]: x["same_day_expiry"] for x in r["rows"]}["2026-12-10"] is False
+        reads = []
+        orig = Path.read_text
+        monkeypatch.setattr(Path, "read_text", lambda self, *a, **k: (reads.append(self.name), orig(self, *a, **k))[1])
+        svc.occ_volume("NVDA")
+        assert ".swarm_results_2026-12-09.json" not in reads                       # 未改过的扫描记录不重读
 
 
 class TestAnalysisNotes:

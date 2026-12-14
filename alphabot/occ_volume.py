@@ -51,7 +51,7 @@ RULES = {
     "fail_ttl_sec": 900,           # 出错后这只票多久内不再请求（「刷新」也不破）
     "pending_ttl_sec": 1800,       # 最新一天还没公布 ⇒ 多久后再问一次
     "median_min_days": 5,          # 算「自营量是近期中位数的几倍」至少要几天的前序数据
-    # v0.45.868 当天有没有到期的期权：查这一天之前最近一份 Alpha Bot 期权链存档里列出的到期日（不按星期猜）
+    # v0.45.868 当天有没有到期的期权：查这一天之前最近一份列出到期日的记录（v0.45.869 起先每日扫描记录、再期权链存档；不按星期猜）
     "expiry_lookback_days": 14,    # 存档最多早多少个日历日还拿来用（周度合约提前几周就挂牌）
     "type_median_min_days": 3,     # 「同类日此前中位数」至少要几天同类的前序
 }
@@ -182,7 +182,7 @@ def fetch_day(sym: str, day: date, http: Optional[Callable] = None) -> Tuple[Opt
 
 # ─────────────────────────────────────────── 派生（纯）
 def same_day_expiry(day: str, listings: Dict[str, Optional[List[str]]]) -> Tuple[Optional[bool], Optional[str]]:
-    """这一天有没有到期的期权（v0.45.868）。`listings` = {存档日: 那份期权链里列出的到期日}（读坏的为 None）。
+    """这一天有没有到期的期权（v0.45.868）。`listings` = {记录日: 那份期权链里列出的到期日}（读坏的为 None；v0.45.869 起 service 先拿每日扫描记录、再拿期权链存档各调一次）。
     用这一天**之前**最近一份存档（不超过 `expiry_lookback_days` 个日历日）；之前没有才用当天那份。
     返回 (True / False / None, 用的存档日)：存档里的到期日最远都没到这一天、或找不到存档 ⇒ None（判不了，不按星期猜）。"""
     d = date.fromisoformat(day)

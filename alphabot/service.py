@@ -473,6 +473,7 @@ class AlphaBotService:
         self._occ_latest_pub: Optional[tuple] = None
         self._occ_lock = threading.Lock()
         self._occ_exp_cache: Dict[tuple, List[str]] = {}
+        self._occ_scan_exp_cache: Dict[str, tuple] = {}   # 扫描日 → ((mtime, size), {代码: 到期日表})，v0.45.869
         # 「夜盘」页（v0.45.859）：`night_quotes_fn(代码表) -> (报价, meta)`（Yahoo，含盘前盘后字段）、
         # `night_http_fn(url, 请求体 | None) -> JSON`（Hyperliquid / Gate 公开行情）、`night_bars_fn(代码) -> (15 分钟线, meta)`。
         # 缺省接线规则同 `futures_*`（注入了日线而没给它们 ⇒ 不取，免得测试出网；演示 ⇒ 不取）。只在内存，不落盘。
@@ -2036,22 +2037,81 @@ class AlphaBotService:
         self._occ_exp_cache[key] = exps
         return exps, None
 
+    def _occ_scan_listing(self, sym: str, day: str) -> Tuple[Optional[List[str]], Optional[str]]:
+        """v0.45.869：某天每日扫描记录里这只票的期权链列出的到期日——OracleBee 的 `full_chain_oi`（CBOE 全链、前 24 个到期日、
+        只留现价 0.6～1.45 倍且 OI > 0 的合约）。整份按 (mtime, size) 缓存成 {代码: 到期日表}，不反复解析约 1.7 MB 的文件。
+        文件不在 / 这只票不在名单 ⇒ (None, None)；文件读坏 ⇒ (None, 原因)。只读本机文件、不联网。"""
+        path = self._compare_home() / f".swarm_results_{day}.json"
+        try:
+            st_ = path.stat()
+        except OSError:
+            return None, None
+        key = (st_.st_mtime_ns, st_.st_size)
+        ent = self._occ_scan_exp_cache.get(day)
+        if ent is None or ent[0] != key:
+            try:
+                raw = json.loads(path.read_text(encoding="utf-8"))
+                if not isinstance(raw, dict):
+                    raise ValueError("顶层不是对象")
+            except Exception as exc:  # noqa: BLE001 - 原因原样给页面
+                _log.warning("OCC 到期日：扫描记录读不了（%s）：%s: %s", day, type(exc).__name__, exc)
+                return None, f"{day} 的每日扫描记录读不了（{type(exc).__name__}），这几天的「当天到期」可能判不了"
+            per: Dict[str, List[str]] = {}
+            for t, v in raw.items():
+                fc = (((v.get("agent_details") or {}).get("OracleBeeEcho") or {}).get("details") or {}).get("full_chain_oi") \
+                    if isinstance(v, dict) else None
+                if not isinstance(fc, dict):
+                    continue
+                exps = set()
+                for side in ("call_exp_oi", "put_exp_oi"):
+                    for by_exp in (fc.get(side) or {}).values():
+                        if isinstance(by_exp, dict):
+                            exps.update(e for e in by_exp if isinstance(e, str) and _DATE_RE.match(e))
+                if exps:
+                    per[str(t).upper()] = sorted(exps)
+            ent = (key, per)
+            self._occ_scan_exp_cache[day] = ent
+        per = ent[1]
+        for alias in (sym, sym.replace(".", "-"), sym.replace("/", "-")):   # 扫描名单写 BRK-B
+            if alias in per:
+                return per[alias], None
+        return None, None
+
     def _occ_expiry_flags(self, sym: str, window: List[str]) -> Tuple[dict, dict]:
-        """v0.45.868：窗口里每天有没有到期的期权——查 Alpha Bot 自己的盘中期权链存档（只有进过盘中关注列表的票才有）。"""
-        flags, info = {}, {"basis": {}, "first_archive": None, "notes": []}
+        """窗口里每天有没有到期的期权。v0.45.869 起先查每日扫描记录（名单内 30 只、3 月起每天都有），
+        判不了再查 Alpha Bot 自己的盘中期权链存档（v0.45.868 的做法，只有进过盘中关注列表的票才有）。
+        两边都只用这一天之前最近一份（见 `OV.same_day_expiry`），不按星期猜。"""
+        flags = {}
+        info = {"basis": {}, "source": {}, "first_scan": None, "first_archive": None, "notes": []}
         if not window:
             return flags, info
         lo = (datetime.fromisoformat(window[0]).date() - timedelta(days=OV.RULES["expiry_lookback_days"])).isoformat()
-        avail = [d for d in self.chain_archive_dates(sym) if lo <= d <= window[-1]]
-        listings = {}
-        for d in avail:
+        try:
+            scan_days = [d for d in self.compare_dates() if lo <= d <= window[-1]]
+        except OSError as exc:
+            scan_days = []
+            info["notes"].append(f"每日扫描记录的目录读不了（{type(exc).__name__}），「当天到期」只能查期权链存档")
+        scans = {}
+        for d in scan_days:
+            exps, note = self._occ_scan_listing(sym, d)
+            scans[d] = exps
+            if note:
+                info["notes"].append(note)
+        archives = {}
+        for d in [d for d in self.chain_archive_dates(sym) if lo <= d <= window[-1]]:
             exps, note = self._occ_expiry_listing(sym, d)
-            listings[d] = exps
+            archives[d] = exps
             if note:
                 info["notes"].append(note)
         for d in window:
-            flags[d], info["basis"][d] = OV.same_day_expiry(d, listings)
-        info["first_archive"] = min((d for d, v in listings.items() if v), default=None)
+            flag, basis = OV.same_day_expiry(d, scans)
+            src = "scan" if flag is not None else None
+            if flag is None:
+                flag, basis = OV.same_day_expiry(d, archives)
+                src = "archive" if flag is not None else None
+            flags[d], info["basis"][d], info["source"][d] = flag, (basis if src else None), src
+        info["first_scan"] = min((d for d, v in scans.items() if v), default=None)
+        info["first_archive"] = min((d for d, v in archives.items() if v), default=None)
         return flags, info
 
     # ── 期权结构跨日对比（v0.45.759，只读）：每日扫描落盘的 `.swarm_results_<日期>.json`，不联网、不写任何东西

@@ -6,6 +6,17 @@ import { columns } from "../charts.js";
 const pctFmt = (v) => (isNum(v) ? `${num(v, 1)}%` : "—");
 const qty = (v) => (isNum(v) ? num(v, 0) : "—");
 // v0.45.868：当天有没有到期的期权（服务端查 Alpha Bot 的期权链存档；null = 判不了）
+// v0.45.869 起服务端先查每日扫描记录、判不了再查期权链存档；每天用了哪个在 expiry_info.source（scan / archive / null）
+function unknownWhy(ei) {
+  if (!ei.first_scan && !ei.first_archive) return "这只票不在每日扫描名单里，也没有期权链存档——存档只有进过「盘中」关注列表的票才有";
+  return "那几天之前的扫描记录与期权链存档都没列到当天";
+}
+function srcNote(ei) {
+  const v = Object.values(ei.source || {});
+  const n = (k) => v.filter((x) => x === k).length;
+  const parts = [n("scan") ? `${n("scan")} 天按每日扫描记录` : "", n("archive") ? `${n("archive")} 天按期权链存档` : ""].filter(Boolean);
+  return parts.length ? ` 到期日来源：${parts.join("，")}（都只用这一天之前最近一份，不按星期猜）。` : "";
+}
 const EXP = { true: "当天有到期", false: "当天没到期", null: "判不了" };
 const expCell = (v) => (v === true ? "有" : v === false ? "没有" : "—");
 
@@ -90,7 +101,8 @@ export async function occ(body, d, t, routeAlive, force, round = 1) {
     h("p", { class: "small muted" }, "亮柱 = 当天有到期的期权，灰柱 = 当天没有到期，暗柱 = 判不了。",
       `近 ${num(s.n_days, 0)} 天里：当天有到期 ${num(be.expiry?.n ?? 0, 0)} 天，自营占比中位数 ${pctFmt(be.expiry?.median_firm_share_pct)}；`,
       `当天没到期 ${num(be.no_expiry?.n ?? 0, 0)} 天，中位数 ${pctFmt(be.no_expiry?.median_firm_share_pct)}`,
-      be.unknown ? `；${be.unknown} 天判不了（${ei.first_archive ? `期权链存档 ${ei.first_archive} 才开始有` : "这只票没有期权链存档——只有进过「盘中」关注列表的票才存"}）。` : "。"),
+      be.unknown ? `；${be.unknown} 天判不了（${unknownWhy(ei)}）。` : "。",
+      srcNote(ei)),
     table(cols, newest, { class: "flow" })),
     ana, how);
   columns(chartEl, { x: rows.map((x) => x.date.slice(5)), values: rows.map((x) => x.firm_share_pct), fmt: (v) => pctFmt(v), diverging: false,
