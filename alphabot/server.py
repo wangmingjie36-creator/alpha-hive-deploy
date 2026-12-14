@@ -201,6 +201,10 @@ def create_app(service: Optional[AlphaBotService] = None, *, poller: Optional[In
         return svc.money_flow(request.path_params["ticker"], refresh=_q(request, "refresh") == "1")
 
     @api
+    def occ_volume(request):
+        return svc.occ_volume(request.path_params["ticker"], refresh=_q(request, "refresh") == "1")
+
+    @api
     def sector_map(request):
         return svc.sector_map(refresh=_q(request, "refresh") == "1")
 
@@ -444,6 +448,7 @@ def create_app(service: Optional[AlphaBotService] = None, *, poller: Optional[In
         Route("/api/darkpool/{symbol}", darkpool),
         Route("/api/night", night),
         Route("/api/money-flow/{ticker}", money_flow),
+        Route("/api/occ-volume/{ticker}", occ_volume),
         Route("/api/method", method),
         Route("/api/intraday/{ticker}", intraday),
         Route("/api/intraday-heat/{ticker}", intraday_heat),

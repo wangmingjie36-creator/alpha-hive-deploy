@@ -80,12 +80,19 @@ class _DatetimeMeta(type):
         return issubclass(sub, _RealDatetime)
 
 
+# v0.45.872：一律「真 epoch + 偏移」再换算成墙上时间，**不在墙上时间上加偏移**。原写法 `now(tz) + _SHIFT` 对 ZoneInfo
+# 这类带夏令时的时区按墙上时间相加，拨过 DST 边界后绝对时刻差 1 小时（12-14 01:16 EST 拨 -154.5 天 ⇒ 得 13:16-04:00，
+# 应为 14:16-04:00）；本机本地时区若有夏令时，naive 的 now() / today() 同理。固定偏移时区与无夏令时的本地时区结果不变。
+def _shifted_epoch():
+    return _real_time() + _SHIFT_S
+
+
 class _ShiftedDate(_RealDate, metaclass=_DateMeta):
     __slots__ = ()  # tp_basicsize 必须与 datetime.date 相同，否则 numpy/pandas C 扩展尺寸校验后段错误
 
     @classmethod
     def today(cls):
-        return (_RealDatetime.now() + _SHIFT).date()
+        return _RealDatetime.fromtimestamp(_shifted_epoch()).date()
 
 
 class _ShiftedDatetime(_RealDatetime, metaclass=_DatetimeMeta):
@@ -93,15 +100,15 @@ class _ShiftedDatetime(_RealDatetime, metaclass=_DatetimeMeta):
 
     @classmethod
     def now(cls, tz=None):
-        return _RealDatetime.now(tz) + _SHIFT
+        return _RealDatetime.fromtimestamp(_shifted_epoch(), tz)
 
     @classmethod
     def today(cls):
-        return _RealDatetime.now() + _SHIFT
+        return _RealDatetime.fromtimestamp(_shifted_epoch())
 
     @classmethod
     def utcnow(cls):
-        return _RealDatetime.utcnow() + _SHIFT
+        return _RealDatetime.fromtimestamp(_shifted_epoch(), _dt.timezone.utc).replace(tzinfo=None)
 
 
 # ────────────────────────────────────────────────────────────── 导入钩子：第三方 / 标准库拿真类
@@ -201,7 +208,12 @@ def _patch_pandas_clock(pd):
     if PANDAS_CLOCK_PATCHED:
         return
     ts_now = pd.Timestamp.now
-    pd.Timestamp.now = classmethod(lambda cls, tz=None: ts_now(tz) + _SHIFT)
+
+    def _pd_now(cls, tz=None):     # 同上：先在 UTC 上加偏移再换时区（v0.45.872）
+        if tz is None:
+            return pd.Timestamp(_RealDatetime.fromtimestamp(_shifted_epoch()))
+        return (ts_now("UTC") + _SHIFT).tz_convert(tz)
+    pd.Timestamp.now = classmethod(_pd_now)
     PANDAS_CLOCK_PATCHED = True
     _agree("pd.Timestamp.now()", pd.Timestamp.now().to_pydatetime())
     _agree("pd.Timestamp.today()", pd.Timestamp.today().to_pydatetime())
@@ -388,7 +400,7 @@ def _self_check():
     一个钟没拨齐的 harness 跑出来的绿什么也证明不了。"""
     import tempfile
     global _expect
-    _expect = _RealDatetime.now() + _SHIFT
+    _expect = _RealDatetime.fromtimestamp(_real_time() + _SHIFT_S)
 
     class _AsClassAttr:  # 替身存成类属性、经实例调用，不能绑定 self（见 _install_replacement）
         pass

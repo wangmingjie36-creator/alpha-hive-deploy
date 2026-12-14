@@ -25,6 +25,7 @@ import site
 import subprocess
 import sys
 import textwrap
+from zoneinfo import ZoneInfo
 import time
 from pathlib import Path
 
@@ -542,7 +543,9 @@ def test_real_data_root_gate_says_inactive_when_there_is_no_data_root(tmp_path):
 
 # ───────────────── 4. Alpha Bot 盘中追加：只改措辞、不改红绿（v0.45.453） ─────────────────
 
-_ET = dt.timezone(dt.timedelta(hours=-4))
+# v0.45.871：原先写死 UTC−4（夏令时），冬令时（UTC−5）每晚美东 23:00–24:00 这里算出的是「明天」、服务按真美东写「今天」
+# ⇒ demo_source 必红。服务端用的是 America/New_York，这里跟它一致。
+_ET = ZoneInfo("America/New_York")
 
 
 def _snap(ts: dt.datetime, **extra) -> dict:
@@ -786,11 +789,12 @@ def _make_data_root_with_alphabot(path: Path) -> tuple[Path, str]:
 
 _INNER_ALPHABOT_APPEND = """
     import datetime as dt, json, os, pathlib
+    from zoneinfo import ZoneInfo
     DR = pathlib.Path(os.environ["INNER_DATA_ROOT"])
     REL = os.environ["INNER_ALPHABOT_REL"]
 
     def _append_like_alphabot():
-        et = dt.timezone(dt.timedelta(hours=-4))
+        et = ZoneInfo("America/New_York")      # v0.45.871：与外层 `_ET` 同一时区（原先写死 UTC−4，冬令时夜里跨日对不上）
         now = dt.datetime.now(et)
         day = REL.split("/")[2]
         if now.date().isoformat() != day:            # 外层建目录后跨过了美东午夜：贴着目录那天的末尾记

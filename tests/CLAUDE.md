@@ -74,7 +74,7 @@ v0.45.165 普查全仓（20 条，5 个文件）后补三条：
 会 ⇒ **被测路径读几只钟就钉几只**（`cboe_options._pdt_now`、各 `_snapshot_now`……；钉一只漏一只正是 v0.45.489 那颗）；
 没有注入接缝 ⇒ 在测试体内按真实今天算相对日期。写完跑一次可执行审计，别靠 grep 日期字面量：
 `/usr/local/bin/python3 tools/clockshift/audit.py --days 7 --days 45 -- tests/test_xxx.py`（CI 的 `clockshift.yml` 在 push 与每日定时跑全量）。
-harness 的不变式「拨整个世界、不拨一只钟」与已知漏点见 `tools/clockshift/clockshift.py` docstring；历次炸弹与教训见 auto-memory `alpha-hive-time-bomb-audit.md`。
+harness 的不变式「拨整个世界、不拨一只钟」与已知漏点见 `tools/clockshift/clockshift.py` docstring（v0.45.872 起各钟一律「真 epoch + 偏移」再换算墙上时间——别改回 `now(tz) + 偏移`，跨夏令时会差 1 小时；`--days` 收小数，可拨到某个钟点）；历次炸弹与教训见 auto-memory `alpha-hive-time-bomb-audit.md`。
 
 ## 硬检查项：这个路径指向「代码」还是「数据」？（2026-09-08 起）
 

@@ -381,15 +381,18 @@ export function candles(el, { bars, hmarks = [], bands = [], paths = [], day = "
   });
 }
 
-export function columns(el, { x, values, fmt = usdShort, diverging = true, color }) {
+export function columns(el, { x, values, fmt = usdShort, diverging = true, color, tone }) {
   const c = C();
+  // tone（可选，与 values 等长）：非发散柱按类上色——strong 亮、mid 次亮、soft 中灰、其余暗
+  // （「账户」页的主到期 / 次到期 / 没到期 / 判不了，v0.45.868 / 870；都用灰阶，琥珀色不画数据）
+  const toneColor = tone ? (p) => ({ strong: c.ink, mid: c.ink2, soft: c.ink3 }[tone[p.dataIndex]] || c.lineStrong) : null;
   return mount(el, {
     grid: { left: 72, right: 20, top: 16, bottom: 56 },
     tooltip: { trigger: "axis", formatter: axisTip((v) => fmt(v)), axisPointer: { type: "shadow", shadowStyle: { color: c.sunk, opacity: 0.6 } } },
     xAxis: { type: "category", data: x, axisLabel: { rotate: x.length > 8 ? 35 : 0 } },
     yAxis: { type: "value", axisLabel: { formatter: (v) => fmt(v) } },
     series: [{ type: "bar", data: values, barMaxWidth: 28,
-      itemStyle: { borderRadius: [3, 3, 0, 0], color: diverging ? (p) => (p.value >= 0 ? c.pos : c.neg) : (color || c.ink2) } }],
+      itemStyle: { borderRadius: [3, 3, 0, 0], color: diverging ? (p) => (p.value >= 0 ? c.pos : c.neg) : (toneColor || color || c.ink2) } }],
   });
 }
 
