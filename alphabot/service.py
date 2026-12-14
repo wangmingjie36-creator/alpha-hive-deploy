@@ -472,8 +472,8 @@ class AlphaBotService:
         self._occ_fail: Dict[str, tuple] = {}
         self._occ_latest_pub: Optional[tuple] = None
         self._occ_lock = threading.Lock()
-        self._occ_exp_cache: Dict[tuple, List[str]] = {}
-        self._occ_scan_exp_cache: Dict[str, tuple] = {}   # 扫描日 → ((mtime, size), {代码: 到期日表})，v0.45.869
+        self._occ_exp_cache: Dict[tuple, Dict[str, Optional[float]]] = {}
+        self._occ_scan_exp_cache: Dict[str, tuple] = {}   # 扫描日 → ((mtime, size), {代码: {到期日: OI 合计}})，v0.45.869 / 870
         # 「夜盘」页（v0.45.859）：`night_quotes_fn(代码表) -> (报价, meta)`（Yahoo，含盘前盘后字段）、
         # `night_http_fn(url, 请求体 | None) -> JSON`（Hyperliquid / Gate 公开行情）、`night_bars_fn(代码) -> (15 分钟线, meta)`。
         # 缺省接线规则同 `futures_*`（注入了日线而没给它们 ⇒ 不取，免得测试出网；演示 ⇒ 不取）。只在内存，不落盘。
@@ -2001,7 +2001,7 @@ class AlphaBotService:
             pub = self._occ_latest_pub
         in_window = [c.isoformat() for c in cands]
         expiry, exp_info = self._occ_expiry_flags(sym, in_window)
-        rows = OV.derive([{"date": k, **store["days"][k]} for k in in_window if k in store["days"]], expiry)
+        rows = OV.derive([{"date": k, **store["days"][k]} for k in in_window if k in store["days"]], expiry, exp_info["tier"])
         pending = [k for k in in_window if pub is not None and k > pub[1] and k not in store["days"]]
         still_missing = [k for k in in_window if k not in store["days"] and k not in store["empty"] and k not in pending]
         if stopped is not None:
@@ -2017,7 +2017,12 @@ class AlphaBotService:
             "notes": [x for x in (load_note, save_note) if x] + exp_info.pop("notes")})
 
     def _occ_expiry_listing(self, sym: str, day: str) -> Tuple[Optional[List[str]], Optional[str]]:
-        """某票某日期权链存档里列出的到期日（按文件修改时刻缓存；只读本机存档、不联网）。读坏 ⇒ (None, 原因)。"""
+        """某票某日期权链存档里列出的到期日（升序）。读坏 ⇒ (None, 原因)。"""
+        oi, note = self._occ_archive_oi(sym, day)
+        return (sorted(oi) if oi else None), note
+
+    def _occ_archive_oi(self, sym: str, day: str) -> Tuple[Optional[Dict[str, Optional[float]]], Optional[str]]:
+        """某票某日期权链存档的 {到期日: 这批合约 OI 合计}（一批全没有 OI ⇒ None）。按文件修改时刻缓存；只读本机存档、不联网。"""
         path = self._chain_archive_path(sym, day)
         try:
             st_ = path.stat()
@@ -2030,14 +2035,25 @@ class AlphaBotService:
         got = self.archived_chain(sym, day)
         if not got["available"]:
             return None, f"{day} 的期权链存档读不了（{got.get('error') or got['reason']}），这几天的「当天到期」可能判不了"
-        exps = sorted({c.get("expiry") for c in (got["raw"].get("contracts") or [])
-                       if isinstance(c, dict) and isinstance(c.get("expiry"), str) and _DATE_RE.match(c["expiry"])})
+        exps: Dict[str, Optional[float]] = {}
+        for c in (got["raw"].get("contracts") or []):
+            if not (isinstance(c, dict) and isinstance(c.get("expiry"), str) and _DATE_RE.match(c["expiry"])):
+                continue
+            v = c.get("oi")
+            num = float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and v == v else None
+            prev = exps.get(c["expiry"])
+            exps[c["expiry"]] = (prev or 0.0) + num if num is not None else prev
         if not exps:
             return None, f"{day} 的期权链存档里没有可认的到期日"
         self._occ_exp_cache[key] = exps
         return exps, None
 
     def _occ_scan_listing(self, sym: str, day: str) -> Tuple[Optional[List[str]], Optional[str]]:
+        """某天每日扫描记录里这只票列出的到期日（升序）；见 `_occ_scan_oi`。"""
+        oi, note = self._occ_scan_oi(sym, day)
+        return (sorted(oi) if oi else None), note
+
+    def _occ_scan_oi(self, sym: str, day: str) -> Tuple[Optional[Dict[str, float]], Optional[str]]:
         """v0.45.869：某天每日扫描记录里这只票的期权链列出的到期日——OracleBee 的 `full_chain_oi`（CBOE 全链、前 24 个到期日、
         只留现价 0.6～1.45 倍且 OI > 0 的合约）。整份按 (mtime, size) 缓存成 {代码: 到期日表}，不反复解析约 1.7 MB 的文件。
         文件不在 / 这只票不在名单 ⇒ (None, None)；文件读坏 ⇒ (None, 原因)。只读本机文件、不联网。"""
@@ -2056,19 +2072,23 @@ class AlphaBotService:
             except Exception as exc:  # noqa: BLE001 - 原因原样给页面
                 _log.warning("OCC 到期日：扫描记录读不了（%s）：%s: %s", day, type(exc).__name__, exc)
                 return None, f"{day} 的每日扫描记录读不了（{type(exc).__name__}），这几天的「当天到期」可能判不了"
-            per: Dict[str, List[str]] = {}
+            per: Dict[str, Dict[str, float]] = {}
             for t, v in raw.items():
                 fc = (((v.get("agent_details") or {}).get("OracleBeeEcho") or {}).get("details") or {}).get("full_chain_oi") \
                     if isinstance(v, dict) else None
                 if not isinstance(fc, dict):
                     continue
-                exps = set()
+                exps: Dict[str, float] = {}
                 for side in ("call_exp_oi", "put_exp_oi"):
                     for by_exp in (fc.get(side) or {}).values():
-                        if isinstance(by_exp, dict):
-                            exps.update(e for e in by_exp if isinstance(e, str) and _DATE_RE.match(e))
+                        if not isinstance(by_exp, dict):
+                            continue
+                        for e, oi in by_exp.items():
+                            if isinstance(e, str) and _DATE_RE.match(e):
+                                ok = isinstance(oi, (int, float)) and not isinstance(oi, bool)
+                                exps[e] = exps.get(e, 0.0) + (float(oi) if ok else 0.0)
                 if exps:
-                    per[str(t).upper()] = sorted(exps)
+                    per[str(t).upper()] = exps
             ent = (key, per)
             self._occ_scan_exp_cache[day] = ent
         per = ent[1]
@@ -2082,7 +2102,7 @@ class AlphaBotService:
         判不了再查 Alpha Bot 自己的盘中期权链存档（v0.45.868 的做法，只有进过盘中关注列表的票才有）。
         两边都只用这一天之前最近一份（见 `OV.same_day_expiry`），不按星期猜。"""
         flags = {}
-        info = {"basis": {}, "source": {}, "first_scan": None, "first_archive": None, "notes": []}
+        info = {"basis": {}, "source": {}, "tier": {}, "first_scan": None, "first_archive": None, "notes": []}
         if not window:
             return flags, info
         lo = (datetime.fromisoformat(window[0]).date() - timedelta(days=OV.RULES["expiry_lookback_days"])).isoformat()
@@ -2093,23 +2113,25 @@ class AlphaBotService:
             info["notes"].append(f"每日扫描记录的目录读不了（{type(exc).__name__}），「当天到期」只能查期权链存档")
         scans = {}
         for d in scan_days:
-            exps, note = self._occ_scan_listing(sym, d)
+            exps, note = self._occ_scan_oi(sym, d)
             scans[d] = exps
             if note:
                 info["notes"].append(note)
         archives = {}
         for d in [d for d in self.chain_archive_dates(sym) if lo <= d <= window[-1]]:
-            exps, note = self._occ_expiry_listing(sym, d)
+            exps, note = self._occ_archive_oi(sym, d)
             archives[d] = exps
             if note:
                 info["notes"].append(note)
         for d in window:
-            flag, basis = OV.same_day_expiry(d, scans)
+            flag, basis = OV.same_day_expiry(d, scans)        # 到期表是 {到期日: OI}，same_day_expiry 只看键
             src = "scan" if flag is not None else None
             if flag is None:
                 flag, basis = OV.same_day_expiry(d, archives)
                 src = "archive" if flag is not None else None
             flags[d], info["basis"][d], info["source"][d] = flag, (basis if src else None), src
+            # v0.45.870 主 / 次到期：用判到期的**同一份**记录（不跨来源拿 OI）
+            info["tier"][d] = OV.expiry_tier(d, (scans if src == "scan" else archives).get(basis)) if flag else None
         info["first_scan"] = min((d for d, v in scans.items() if v), default=None)
         info["first_archive"] = min((d for d, v in archives.items() if v), default=None)
         return flags, info

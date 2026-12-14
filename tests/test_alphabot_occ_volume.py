@@ -12,7 +12,7 @@ import ast
 import json
 import re
 import urllib.error
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -436,6 +436,87 @@ class TestScanExpiry:
         monkeypatch.setattr(Path, "read_text", lambda self, *a, **k: (reads.append(self.name), orig(self, *a, **k))[1])
         svc.occ_volume("NVDA")
         assert ".swarm_results_2026-12-09.json" not in reads                       # 未改过的扫描记录不重读
+
+
+class TestExpiryTier:
+    """v0.45.870：有到期的日子再分主到期（同一周里这份记录 OI 最大那批）/ 次到期。"""
+
+    def test_major_minor(self):
+        # 周五（12-04）的前一份记录：周一 12-07、周三 12-09、周五 12-11
+        oi = {"2026-12-07": 60.0, "2026-12-09": 100.0, "2026-12-11": 300.0, "2026-12-18": 900.0}
+        assert OV.expiry_tier("2026-12-07", oi) == "minor"
+        assert OV.expiry_tier("2026-12-09", oi) == "minor"
+        assert OV.expiry_tier("2026-12-11", oi) == "major"          # 下一周的月度那批更大，但不在同一周
+
+    def test_friday_major_because_basis_is_day_before(self):
+        # 钉住隐含前提：周五的依据是周四的记录，本周周一 / 三已到期、不在表里 ⇒ 周五只剩它 = 主
+        thu = {"2026-12-11": 50.0, "2026-12-14": 80.0}
+        assert OV.expiry_tier("2026-12-11", thu) == "major"
+
+    def test_thursday_week_not_weekday_guess(self):
+        # 12-25 休市：那周周四 12-24 收尾。前一天的记录里本周只剩 12-24 ⇒ 主（不按「周五才是主」猜）
+        assert OV.expiry_tier("2026-12-24", {"2026-12-24": 40.0, "2026-12-28": 10.0, "2026-12-31": 90.0}) == "major"
+        # 若同周还挂着更大的一批（例如周一的记录看本周三 / 四），周三就是次
+        assert OV.expiry_tier("2026-12-23", {"2026-12-23": 30.0, "2026-12-24": 40.0}) == "minor"
+
+    def test_tie_and_unknown(self):
+        assert OV.expiry_tier("2026-12-09", {"2026-12-09": 5.0, "2026-12-11": 5.0}) == "major"
+        assert OV.expiry_tier("2026-12-09", {"2026-12-09": None, "2026-12-11": 5.0}) is None   # OI 读不出不猜
+        assert OV.expiry_tier("2026-12-09", {"2026-12-09": 5.0, "2026-12-11": None}) is None
+        assert OV.expiry_tier("2026-12-10", {"2026-12-09": 5.0}) is None
+        assert OV.expiry_tier("2026-12-09", None) is None
+
+    def test_derive_three_classes(self):
+        days, expiry, tiers = [], {}, {}
+        # 主到期占比 4%，次到期 1%，没到期 2%，各 4 天；另一天有到期但主次不明
+        plan = [("major", 40), ("minor", 10), ("none", 20)] * 4 + [("expiry", 99)]
+        for i, (k, firm) in enumerate(plan):
+            d = (date(2026, 9, 1) + timedelta(days=i)).isoformat()
+            days.append({"date": d, "customer": 1000 - firm, "firm": firm, "market_maker": 1000})
+            expiry[d] = k != "none"
+            if k in ("major", "minor"):
+                tiers[d] = k
+        rows = OV.derive(days, expiry, tiers)
+        last_major = [r for r in rows if r["type_key"] == "major"][-1]
+        assert last_major["type_basis_days"] == 3 and last_major["type_median_share_pct"] == 4.0    # 只和主到期比
+        last_minor = [r for r in rows if r["type_key"] == "minor"][-1]
+        assert last_minor["type_median_share_pct"] == 1.0
+        odd = rows[-1]
+        assert odd["type_key"] == "expiry" and odd["expiry_tier"] is None and odd["type_median_share_pct"] is None
+        sm = OV.summary(rows)["by_expiry"]
+        assert sm["major"] == {"n": 4, "median_firm_share_pct": 4.0} and sm["minor"]["median_firm_share_pct"] == 1.0
+        assert sm["tier_unknown"] == 1 and sm["expiry"]["n"] == 9 and sm["no_expiry"]["n"] == 4      # 原有键不变
+
+    def test_service_tier_uses_same_record(self, tmp_path, monkeypatch):
+        import json as _j
+        monkeypatch.setitem(OV.RULES, "max_requests_per_call", 50)
+        hz = Harness(tmp_path)
+
+        def scan(day, oi):
+            body = {"NVDA": {"agent_details": {"OracleBeeEcho": {"details": {"full_chain_oi": {
+                "call_exp_oi": {"100.0": oi}, "put_exp_oi": {"90.0": {e: 1 for e in oi}}}}}}}}
+            (hz.home / f".swarm_results_{day}.json").write_text(_j.dumps(body), encoding="utf-8")
+        scan("2026-12-04", {"2026-12-07": 50, "2026-12-09": 80, "2026-12-11": 400})
+        scan("2026-12-08", {"2026-12-09": 80, "2026-12-11": 400})
+        scan("2026-12-10", {"2026-12-11": 400, "2026-12-14": 60})
+        # 存档故意写反：存档里 12-09 那批最大 ⇒ 若误用存档的 OI，12-09 会被判成主
+        TestServiceExpiry._archive(hz.dir, "2026-12-08", ["2026-12-09"])
+        r = hz.svc().occ_volume("NVDA")
+        by = {x["date"]: x for x in r["rows"]}
+        assert by["2026-12-07"]["expiry_tier"] == "minor" and by["2026-12-09"]["expiry_tier"] == "minor"
+        assert by["2026-12-11"]["expiry_tier"] == "major" and by["2026-12-10"]["expiry_tier"] is None
+        assert r["expiry_info"]["tier"]["2026-12-11"] == "major"
+
+    def test_archive_oi_sum_and_none(self, tmp_path):
+        import gzip, json as _j
+        hz = Harness(tmp_path)
+        p = hz.dir / "intraday" / "2026-12-08" / "NVDA.chain.json.gz"
+        p.parent.mkdir(parents=True, exist_ok=True)
+        cs = [{"expiry": "2026-12-09", "oi": 3.0}, {"expiry": "2026-12-09", "oi": 4}, {"expiry": "2026-12-11", "oi": None}]
+        with gzip.open(p, "wb") as f:
+            f.write(_j.dumps({"contracts": cs}).encode())
+        oi, note = hz.svc()._occ_archive_oi("NVDA", "2026-12-08")
+        assert note is None and oi == {"2026-12-09": 7.0, "2026-12-11": None}
 
 
 class TestAnalysisNotes:

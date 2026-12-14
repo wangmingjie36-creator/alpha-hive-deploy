@@ -91,7 +91,8 @@ CAVEATS = (
 #: 怎么分析（v0.45.868，用户 12-13 要求「备注这些指标该怎么看」）：按顺序做；例子来自 2026-11-13 ~ 12-11 六只票的实测，只是描述、没有检验
 ANALYSIS = (
     "只跟这只票自己的过去比，别跨票比高低：各票自营占比的常态差很多（同一段 20 天的中位数：TSLA 1.4%、AAPL 2.0%、META 2.8%、NVDA 3.8%、AMZN 4.5%）。",
-    "先排日历，再谈异常：当天有没有到期的期权（看「此前同类日中位数」，NVDA 没到期的日子中位数 7.0%、有到期 3.5%；TSLA 几乎没差别）、"
+    "先排日历，再谈异常：当天是主到期、次到期还是没到期（看「此前同类日中位数」；11-13 ~ 12-11 实测：NVDA 主 3.2% / 次 3.5% / 没到期 7.0%，"
+    "客户在没到期的日子少了、自营没少；TSLA 主 3.7% / 次 1.3% / 没到期 1.2%，是主到期那天自营量多了两三倍——两只票的原因不同）、"
     "月度到期日（每月第三个周五）和它前一天、财报前后、半天交易日、CPI / FOMC / 非农这类宏观日。",
     "分清是分子还是分母在动：占比高，先看「自营 ÷ 此前中位数」——倍数也高才是自营真的多做了；倍数平常、占比却高，多半只是客户那天成交少。",
     "看是不是好几只票同一天一起高：一起高 ⇒ 更像全市场的原因（到期、宏观数据、指数调整），不是这只票自己的消息"
@@ -197,45 +198,82 @@ def same_day_expiry(day: str, listings: Dict[str, Optional[List[str]]]) -> Tuple
     return (False, basis) if max(exps) > day else (None, basis)
 
 
-def derive(days: List[dict], expiry: Optional[Dict[str, Optional[bool]]] = None) -> List[dict]:
+def expiry_tier(day: str, oi_by_exp: Optional[Dict[str, Optional[float]]]) -> Optional[str]:
+    """当天到期的那批是「主到期」还是「次到期」（v0.45.870）。`oi_by_exp` = 判当天到期**用的同一份**记录里 {到期日: OI 合计}。
+    主 = 同一周（ISO 周，只用来圈比较范围、不用来定类）里这份记录列出的到期批次中 OI 最大的那批（并列也算主）；其余为次。
+    ⚠️ 这一判法靠 `same_day_expiry` 用**前一天**的记录：周五的依据是周四的记录，那时本周周一 / 三的批次已经到期、不在里面，
+    周五「本周只剩它」才是主——改 basis 的选法会悄悄改掉分类（测试钉住）。节假日挪到周四收尾的周同理：周四那批是主。
+    当天不在表里、自己或同周任一批的 OI 读不出 ⇒ None（有到期、主次判不了），不猜。只在同一份记录内相对比较：
+    扫描记录只收部分行权价、存档是整条链，两边的 OI 绝对值不可比。"""
+    if not oi_by_exp or day not in oi_by_exp:
+        return None
+    wk = date.fromisoformat(day).isocalendar()[:2]
+    same = {e: v for e, v in oi_by_exp.items() if date.fromisoformat(e).isocalendar()[:2] == wk}
+    if any(not isinstance(v, (int, float)) for v in same.values()):
+        return None
+    return "major" if same[day] >= max(same.values()) else "minor"
+
+
+def type_key(kind: Optional[bool], tier: Optional[str]) -> Optional[str]:
+    """同类日分组：没到期 / 主到期 / 次到期 / 有到期但主次判不了（单独一类，不混进主或次）。判不了有没有到期 ⇒ None。"""
+    if kind is None:
+        return None
+    if kind is False:
+        return "none"
+    return tier if tier in ("major", "minor") else "expiry"
+
+
+def derive(days: List[dict], expiry: Optional[Dict[str, Optional[bool]]] = None,
+           tiers: Optional[Dict[str, Optional[str]]] = None) -> List[dict]:
     """按日期正序的三列合计 → 每行加：合计、自营占非做市商一侧的比例、自营量是此前（不含当天）近期中位数的几倍；
     v0.45.868 起再加当天有没有到期的期权（`expiry`，没给 / 判不了为 None）与此前同类日的自营占比中位数。"""
-    expiry = expiry or {}
+    expiry, tiers = expiry or {}, tiers or {}
     out: List[dict] = []
     prior_firm: List[float] = []
-    prior_share: Dict[bool, List[float]] = {True: [], False: []}
+    prior_share: Dict[str, List[float]] = {}
     for d in sorted(days, key=lambda x: x["date"]):
         c, f, mk = d["customer"], d["firm"], d["market_maker"]
         side = c + f
         share = round(100.0 * f / side, 2) if side > 0 else None
         med = statistics.median(prior_firm) if len(prior_firm) >= RULES["median_min_days"] else None
         kind = expiry.get(d["date"])
-        same = prior_share.get(kind, []) if kind is not None else []
+        tier = tiers.get(d["date"]) if kind else None
+        key = type_key(kind, tier)
+        same = prior_share.get(key, []) if key is not None else []
         tmed = statistics.median(same) if len(same) >= RULES["type_median_min_days"] else None
         out.append({"date": d["date"], "customer": c, "firm": f, "market_maker": mk, "total": c + f + mk,
                     "firm_share_pct": share,
                     "firm_vs_median": round(f / med, 2) if med else None,
                     "median_basis_days": len(prior_firm) if med else 0,
                     "same_day_expiry": kind,
+                    "expiry_tier": tier, "type_key": key,
                     "type_median_share_pct": round(tmed, 2) if tmed is not None else None,
                     "type_basis_days": len(same) if tmed is not None else 0})
         prior_firm = (prior_firm + [f])[-RULES["days"]:]
-        if kind is not None and share is not None:
-            prior_share[kind] = (prior_share[kind] + [share])[-RULES["days"]:]
+        if key is not None and share is not None:
+            prior_share[key] = (prior_share.get(key, []) + [share])[-RULES["days"]:]
     return out
 
 
 def summary(rows: List[dict]) -> dict:
     shares = [r["firm_share_pct"] for r in rows if r["firm_share_pct"] is not None]
 
-    def grp(kind):
-        xs = [r["firm_share_pct"] for r in rows if r.get("same_day_expiry") is kind and r["firm_share_pct"] is not None]
+    def med(xs):
         return {"n": len(xs), "median_firm_share_pct": round(statistics.median(xs), 2) if xs else None}
+
+    def grp(kind):
+        return med([r["firm_share_pct"] for r in rows if r.get("same_day_expiry") is kind and r["firm_share_pct"] is not None])
+
+    def by_key(k):
+        return med([r["firm_share_pct"] for r in rows if r.get("type_key") == k and r["firm_share_pct"] is not None])
     return {"latest": rows[-1] if rows else None,
             "median_firm_share_pct": round(statistics.median(shares), 2) if shares else None,
             "n_days": len(rows),
             "by_expiry": {"expiry": grp(True), "no_expiry": grp(False),
-                          "unknown": sum(1 for r in rows if r.get("same_day_expiry") is None)}}
+                          "unknown": sum(1 for r in rows if r.get("same_day_expiry") is None),
+                          # v0.45.870：「有到期」再分主 / 次；`tier_unknown` = 有到期但主次判不了的天数
+                          "major": by_key("major"), "minor": by_key("minor"),
+                          "tier_unknown": sum(1 for r in rows if r.get("type_key") == "expiry")}}
 
 
 def public_rules() -> dict:

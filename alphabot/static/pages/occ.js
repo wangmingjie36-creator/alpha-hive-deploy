@@ -17,8 +17,22 @@ function srcNote(ei) {
   const parts = [n("scan") ? `${n("scan")} 天按每日扫描记录` : "", n("archive") ? `${n("archive")} 天按期权链存档` : ""].filter(Boolean);
   return parts.length ? ` 到期日来源：${parts.join("，")}（都只用这一天之前最近一份，不按星期猜）。` : "";
 }
-const EXP = { true: "当天有到期", false: "当天没到期", null: "判不了" };
-const expCell = (v) => (v === true ? "有" : v === false ? "没有" : "—");
+// v0.45.870：有到期再分主 / 次（服务端按同一份记录里「同一周 OI 最大那批」判；type_key = major / minor / none / expiry（主次不明）/ null）
+const EXP = { major: "主到期日", minor: "次到期日", none: "没到期的日子", expiry: "有到期但主次判不了的日子", null: "判不了" };
+const expCell = (x) => ({ major: "主到期", minor: "次到期", none: "没有", expiry: "有（主次判不了）" }[x.type_key] || "—");
+const TONE = { major: "strong", minor: "mid", none: "soft" };
+
+// 柱色图例与分组中位数：某类一天都没有（只在周五到期的票没有次到期）就不提它
+function legend(be) {
+  const parts = [["major", "亮柱 = 主到期"], ["minor", "次亮 = 次到期"], ["no_expiry", "灰柱 = 没到期"]]
+    .filter(([k]) => (be[k]?.n ?? 0) > 0).map(([, t]) => t);
+  return `${parts.join("，")}${parts.length ? "，" : ""}暗柱 = 判不了。`;
+}
+function groups(be) {
+  return [["major", "主到期"], ["minor", "次到期"], ["no_expiry", "没到期"]]
+    .filter(([k]) => (be[k]?.n ?? 0) > 0)
+    .map(([k, t]) => `${t} ${num(be[k].n, 0)} 天 ${pctFmt(be[k].median_firm_share_pct)}`).join("，") || "—";
+}
 
 export async function occ(body, d, t, routeAlive, force, round = 1) {
   const alive = () => routeAlive() && body.isConnected;
@@ -60,7 +74,8 @@ export async function occ(body, d, t, routeAlive, force, round = 1) {
       `${qty(last.customer)} / ${qty(last.firm)} / ${qty(last.market_maker)}`, "单位：张；每张成交记两次"),
     kpi("自营占「客户 + 自营」", pctFmt(last.firm_share_pct), [
       `近 ${num(s.n_days, 0)} 天中位数 ${pctFmt(s.median_firm_share_pct)}`,
-      isNum(last.type_median_share_pct) ? `；此前${EXP[String(last.same_day_expiry)]}的 ${last.type_basis_days} 天中位数 ${pctFmt(last.type_median_share_pct)}` : "",
+      isNum(last.type_median_share_pct) ? `；此前${EXP[String(last.type_key)]}的 ${last.type_basis_days} 天中位数 ${pctFmt(last.type_median_share_pct)}`
+        : last.type_key ? `；这一天是${EXP[last.type_key]}，此前同类不足 ${R.type_median_min_days ?? "—"} 天、不比` : "",
     ].join("")),
     kpi("自营量 ÷ 此前中位数", isNum(last.firm_vs_median) ? `${num(last.firm_vs_median, 2)} 倍` : "—",
       last.median_basis_days ? `对比此前 ${last.median_basis_days} 天` : "前序不足，不算"));
@@ -72,7 +87,7 @@ export async function occ(body, d, t, routeAlive, force, round = 1) {
     { label: A.firm || "自营", cls: "r", render: (x) => qty(x.firm), csv: (x) => x.firm },
     { label: A.market_maker || "做市商", cls: "r", render: (x) => qty(x.market_maker), csv: (x) => x.market_maker },
     { label: "三列合计", cls: "r", render: (x) => qty(x.total), csv: (x) => x.total },
-    { label: "当天有到期", render: (x) => expCell(x.same_day_expiry), csv: (x) => (x.same_day_expiry === null ? "" : x.same_day_expiry ? "有" : "没有") },
+    { label: "当天到期", render: (x) => expCell(x), csv: (x) => (x.type_key ? expCell(x) : "") },
     { label: "自营占比", cls: "r", render: (x) => pctFmt(x.firm_share_pct), csv: (x) => x.firm_share_pct },
     { label: "此前同类日中位数", cls: "r", render: (x) => pctFmt(x.type_median_share_pct), csv: (x) => x.type_median_share_pct },
     { label: "自营 ÷ 此前中位数", cls: "r", render: (x) => (isNum(x.firm_vs_median) ? `${num(x.firm_vs_median, 2)} 倍` : "—"),
@@ -98,14 +113,16 @@ export async function occ(body, d, t, routeAlive, force, round = 1) {
     },
     notes, kpis,
     h("h3", {}, "自营占「客户 + 自营」的比例（%）"), chartEl,
-    h("p", { class: "small muted" }, "亮柱 = 当天有到期的期权，灰柱 = 当天没有到期，暗柱 = 判不了。",
-      `近 ${num(s.n_days, 0)} 天里：当天有到期 ${num(be.expiry?.n ?? 0, 0)} 天，自营占比中位数 ${pctFmt(be.expiry?.median_firm_share_pct)}；`,
-      `当天没到期 ${num(be.no_expiry?.n ?? 0, 0)} 天，中位数 ${pctFmt(be.no_expiry?.median_firm_share_pct)}`,
-      be.unknown ? `；${be.unknown} 天判不了（${unknownWhy(ei)}）。` : "。",
+    h("p", { class: "small muted" }, legend(be),
+      `近 ${num(s.n_days, 0)} 天的自营占比中位数：`, groups(be),
+      be.tier_unknown ? `；另有 ${be.tier_unknown} 天有到期但主次判不了（那份记录里 OI 读不出）` : "",
+      be.unknown ? `；${be.unknown} 天判不了有没有到期（${unknownWhy(ei)}）。` : "。",
       srcNote(ei)),
+    h("p", { class: "small muted" }, "主到期 = 那一周里未平仓最多的那批到期（通常是周五的标准周度 / 月度；节假日那周可能是周四），",
+      "次到期 = 同一周里另外加挂的周度（如周一、周三）。按前一天记录里的未平仓比出来，不按星期猜。"),
     table(cols, newest, { class: "flow" })),
     ana, how);
   columns(chartEl, { x: rows.map((x) => x.date.slice(5)), values: rows.map((x) => x.firm_share_pct), fmt: (v) => pctFmt(v), diverging: false,
-    tone: rows.map((x) => (x.same_day_expiry === true ? "strong" : x.same_day_expiry === false ? "soft" : "none")) });
+    tone: rows.map((x) => TONE[x.type_key] || "none") });
   if (more) await occ(body, d, t, routeAlive, false, round + 1);
 }
