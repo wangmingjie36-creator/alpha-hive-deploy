@@ -208,3 +208,21 @@ class TestAudit:
         bad, counts = audit.parse(out)
         assert bad == {"tests/a.py::T::t[x-1]", "tests/b.py::u"}
         assert counts == {"failed": 1, "passed": 9, "deselected": 2, "error": 1}
+
+
+@pytest.mark.parametrize("days", [-180, -120, -60, 60, 120, 180])
+def test_aware_now_follows_epoch_across_dst(days):
+    """v0.45.872：带夏令时的时区（ZoneInfo）拨钟后的 now(tz) 必须等于「拨过的 epoch」换算到该时区——
+    旧写法 `真 now(tz) + 偏移` 按墙上时间相加，拨过 DST 边界后差 1 小时。±60/120/180 天里不论今天是哪天都至少有一个跨过 DST。
+    pandas 的 `Timestamp.now(tz)` 同一条不变式。变红的变异：把 `_ShiftedDatetime.now` 改回 `_RealDatetime.now(tz) + _SHIFT`。"""
+    code = ("import datetime as dt, time\nfrom zoneinfo import ZoneInfo\nimport pandas as pd\n"
+            "tz = ZoneInfo('America/New_York')\n"
+            "a = dt.datetime.now(tz); e = dt.datetime.fromtimestamp(time.time(), tz)\n"
+            "p = pd.Timestamp.now('America/New_York').to_pydatetime()\n"
+            "n = dt.datetime.now(); en = dt.datetime.fromtimestamp(time.time())\n"
+            "assert abs((a - e).total_seconds()) < 5, (a, e)\n"
+            "assert abs((p - e).total_seconds()) < 5, (p, e)\n"
+            "assert abs((n - en).total_seconds()) < 5, (n, en)\n")
+    env = {**os.environ, "CLOCK_SHIFT_DAYS": str(days), "PYTHONPATH": str(HERE)}
+    r = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr[-2000:]
