@@ -392,9 +392,30 @@ def parse_denials(text: str, root: str, canary: str | None = None) -> list[dict]
     return out
 
 
+#: 进程钟与系统真钟差不到这么多秒 ⇒ 当作没拨（两次取钟之间的微秒差不该挪动 `--start` 的那一秒）。
+CLOCK_OFFSET_MIN_S = 0.5
+
+
+def clock_offset() -> float:
+    """进程钟 − 系统真钟（秒）。平时是 0；拨钟 harness（`tools/clockshift`）下是拨的量。
+
+    统一日志按**系统真钟**记时刻，而本模块与闸记的会话开始、测试时间线都按进程钟（`time.time()` /
+    `datetime.now()`）——拨钟时两者差几个月，`log show --start` 往回拨就扫几个月日志（-154 天实测超时 60 秒），
+    往前拨就落在未来、一条拒绝也查不到（±7 天实测自检红，v0.45.873）。`CLOCK_REALTIME` 拨钟 harness 不改，
+    拿它当真钟；harness 哪天连它也拨了，`tests/test_write_sandbox.py` 的拨钟测试会红。"""
+    off = time.time() - time.clock_gettime(time.CLOCK_REALTIME)
+    return off if abs(off) >= CLOCK_OFFSET_MIN_S else 0.0
+
+
 def log_command(st: dict, since: datetime.datetime | None = None) -> list[str]:
-    """缺省查会话开始至今；`since` 给自检用（只要自己刚触发的那几条——整套末尾查全会话窗约 4 秒一次，太贵）。"""
-    start = (since or st["started_local"]).strftime("%Y-%m-%d %H:%M:%S")
+    """缺省查会话开始至今；`since` 给自检用（只要自己刚触发的那几条——整套末尾查全会话窗约 4 秒一次，太贵）。
+
+    `started_local` / `since` 都是进程钟下的时刻 ⇒ 换回系统真钟再交给 `log`（见 `clock_offset`）。"""
+    start = since or st["started_local"]
+    off = clock_offset()
+    if off:   # 经 epoch 换：在墙上时间上直接减会跨夏令时差 1 小时（v0.45.872 拨钟 harness 同一个坑）
+        start = datetime.datetime.fromtimestamp(start.timestamp() - off)
+    start = start.strftime("%Y-%m-%d %H:%M:%S")
     return [LOG, "show", "--start", start, "--predicate", 'sender == "Sandbox"', "--style", "compact"]
 
 
@@ -465,10 +486,11 @@ def covers(st: dict | None, path) -> bool:
 
 
 def ts_epoch(ts: str | None) -> float | None:
-    """统一日志的本地时刻字符串 → epoch（给 `_root_data_guard.locate` 定位是哪条测试）。"""
+    """统一日志的本地时刻字符串 → **进程钟下的** epoch（给 `denials` 剔会话开始前的、`_root_data_guard.locate`
+    定位是哪条测试——两边比的都是进程钟记的时刻；日志是系统真钟，差一个 `clock_offset`）。"""
     if not ts:
         return None
     try:
-        return datetime.datetime.strptime(ts[:26], "%Y-%m-%d %H:%M:%S.%f").timestamp()
+        return datetime.datetime.strptime(ts[:26], "%Y-%m-%d %H:%M:%S.%f").timestamp() + clock_offset()
     except ValueError:
         return None

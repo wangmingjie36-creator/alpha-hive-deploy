@@ -43,6 +43,13 @@ LOG_TEXT = "\n".join([
 
 class TestPureLogic:
 
+    @pytest.fixture(autouse=True)
+    def _process_clock_is_real(self, monkeypatch):
+        """本类的夹具把进程钟与日志钟写成同一天：拨钟审计下把进程钟钉回真钟（`clock_offset` = 0），
+        否则修好的换算会把夹具日期挪走（v0.45.873）。要拨的那条自己再改 `time.time`。"""
+        import time as _t
+        monkeypatch.setattr(WS.time, "time", lambda: _t.clock_gettime(_t.CLOCK_REALTIME))
+
     def test_profile_denies_writes_under_each_path(self):
         p = WS.profile([ROOT, CANARY, '/tmp/we"ird\\path'])
         assert p.startswith("(version 1)(allow default)")
@@ -80,6 +87,30 @@ class TestPureLogic:
         cmd = WS.log_command(st)
         assert cmd[0] == "/usr/bin/log", "zsh 里 `log` 是内建命令——一律全路径"
         assert cmd[1:4] == ["show", "--start", "2026-10-21 02:10:52"]
+
+    @pytest.mark.parametrize("days", [-154.5, -7, 7, 45])
+    def test_shifted_process_clock_queries_log_in_real_time(self, monkeypatch, days):
+        """拨钟（进程钟 ≠ 系统真钟）时：`--start` 换回真钟，日志时刻换成进程钟（v0.45.873）。
+        修前往回拨 154 天 `log show` 扫 5 个月日志、超时 60 秒；往前拨 7 天查询窗落在未来、自检红。"""
+        import datetime as _dt
+        import time as _t
+        shift = days * 86400
+        real = _t.clock_gettime(_t.CLOCK_REALTIME)
+        monkeypatch.setattr(WS.time, "time", lambda: _t.clock_gettime(_t.CLOCK_REALTIME) + shift)
+        assert abs(WS.clock_offset() - shift) < 1
+        started_local = _dt.datetime.fromtimestamp(real + shift)      # 进程钟记下的会话开始
+        start = _dt.datetime.strptime(WS.log_command({"started_local": started_local})[3], "%Y-%m-%d %H:%M:%S")
+        assert abs(start.timestamp() - real) < 2, f"--start 应是真钟的现在，得到 {start}"
+        log_ts = _dt.datetime.fromtimestamp(real).strftime("%Y-%m-%d %H:%M:%S.%f")[:23]
+        assert abs(WS.ts_epoch(log_ts) - (real + shift)) < 1, "日志时刻要换到进程钟，才能和会话开始 / 时间线比"
+        t0 = real + shift - 5                                          # 会话 5 秒前开始，日志里一条刚发生的拒绝
+        line = f"{log_ts} E  kernel[0:1] (Sandbox) Sandbox: Python(8083) deny(1) file-write-create {ROOT}/a.json"
+        found, err = WS.denials({"started_local": started_local, "started_epoch": t0, "root": ROOT, "canary": CANARY},
+                                ask=lambda c: {"rc": 0, "stdout": line, "stderr": ""})
+        assert err is None and [d["path"] for d in found] == [f"{ROOT}/a.json"], "拨钟下本会话的拒绝不能被当成会话前的剔掉"
+
+    def test_unshifted_clock_offset_is_exactly_zero(self):
+        assert WS.clock_offset() == 0.0, "没拨钟时不许挪 `--start`（两次取钟的微秒差不算）"
 
 
 class TestGuardDecision:
