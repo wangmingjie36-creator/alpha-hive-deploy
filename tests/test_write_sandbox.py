@@ -5,7 +5,7 @@
 2. 闸的判定（`conftest._guard_by_write_sandbox`，任何平台都跑）：有拒绝 ⇒ 红并定位；查不了 ⇒ 红；只有外部变化 ⇒ 不红只说明；
    继承外层沙箱的内层会话不查日志。
 3. 本机实测（macOS + 本机有真实数据根时）：沙箱**必须**生效（不许静默退回指纹闸）；子进程写金丝雀被内核拒；
-   查日志助手真看得见本会话的拒绝（否则会话末尾的「没有拒绝」是瞎的）。
+   日志助手的实时流真看得见本会话的拒绝（否则会话末尾的「没有拒绝」是瞎的）。
    ⚠️ 已在沙箱里的进程不能再套一层 ⇒「写真实数据根会被拒」只能靠同一份规则里的金丝雀证明——永远不往生产目录真写。
    端到端（假数据根：吞掉的写被报红并定位到测试、沙箱外写入只说明）在新进程里手工跑过，记录在 CHANGELOG v0.45.573。
 """
@@ -65,52 +65,77 @@ class TestPureLogic:
         ]
         assert got[0]["ts"] == "2026-10-21 02:46:27.864" and WS.ts_epoch(got[0]["ts"]) is not None
 
-    def test_query_failure_is_an_error_not_an_empty_list(self):
-        st = {"started_local": __import__("datetime").datetime(2026, 10, 21, 2, 0), "root": ROOT, "canary": CANARY}
-        found, err = WS.denials(st, ask=lambda c: {"rc": 64, "stdout": "", "stderr": "log: Cannot run while sandboxed"})
-        assert found == [] and "Cannot run while sandboxed" in err
-        found, err = WS.denials({**st, "helper": None})
-        assert found == [] and "没有查日志助手" in err
-        found, err = WS.denials(st, ask=lambda c: {"rc": 0, "stdout": LOG_TEXT, "stderr": ""})
-        assert err is None and len(found) == 3
-
-    def test_denials_before_session_start_are_dropped(self):
-        """`--start` 只到秒：同一秒里、本会话开始之前的拒绝（上一个会话的）不能算到本会话头上（v0.45.577）。"""
-        import datetime as _dt
-        t0 = _dt.datetime(2026, 10, 21, 2, 46, 27, 917000).timestamp()      # 减去 LOG_TS_LAG 后落在 .864 与 .870 之间
-        st = {"started_local": _dt.datetime(2026, 10, 21, 2, 46, 27), "started_epoch": t0, "root": ROOT, "canary": CANARY}
-        found, err = WS.denials(st, ask=lambda c: {"rc": 0, "stdout": LOG_TEXT, "stderr": ""})
-        assert err is None and [d["path"] for d in found] == [f"{ROOT}/cache/x y.json", ROOT]
-
-    def test_log_command_uses_full_path_and_session_start(self):
-        st = {"started_local": __import__("datetime").datetime(2026, 10, 21, 2, 10, 52)}
-        cmd = WS.log_command(st)
-        assert cmd[0] == "/usr/bin/log", "zsh 里 `log` 是内建命令——一律全路径"
-        assert cmd[1:4] == ["show", "--start", "2026-10-21 02:10:52"]
+    def test_stream_command_filters_by_path_and_never_queries_the_store(self):
+        cmd = WS.stream_command('/tmp/we"ird', CANARY)
+        assert cmd[:2] == ["/usr/bin/log", "stream"], "zsh 里 `log` 是内建命令——一律全路径；`log show` 查的库会丢内核消息（v0.45.874）"
+        assert '"/tmp/we\\"ird"' in cmd[-1] and f'"{CANARY}"' in cmd[-1] and 'sender == "Sandbox"' in cmd[-1]
 
     @pytest.mark.parametrize("days", [-154.5, -7, 7, 45])
-    def test_shifted_process_clock_queries_log_in_real_time(self, monkeypatch, days):
-        """拨钟（进程钟 ≠ 系统真钟）时：`--start` 换回真钟，日志时刻换成进程钟（v0.45.873）。
-        修前往回拨 154 天 `log show` 扫 5 个月日志、超时 60 秒；往前拨 7 天查询窗落在未来、自检红。"""
+    def test_shifted_process_clock_maps_log_time_to_process_clock(self, monkeypatch, days):
+        """拨钟（进程钟 ≠ 系统真钟）时：日志时刻换成进程钟，才能和测试时间线比（v0.45.873）。"""
         import datetime as _dt
         import time as _t
         shift = days * 86400
         real = _t.clock_gettime(_t.CLOCK_REALTIME)
         monkeypatch.setattr(WS.time, "time", lambda: _t.clock_gettime(_t.CLOCK_REALTIME) + shift)
         assert abs(WS.clock_offset() - shift) < 1
-        started_local = _dt.datetime.fromtimestamp(real + shift)      # 进程钟记下的会话开始
-        start = _dt.datetime.strptime(WS.log_command({"started_local": started_local})[3], "%Y-%m-%d %H:%M:%S")
-        assert abs(start.timestamp() - real) < 2, f"--start 应是真钟的现在，得到 {start}"
         log_ts = _dt.datetime.fromtimestamp(real).strftime("%Y-%m-%d %H:%M:%S.%f")[:23]
-        assert abs(WS.ts_epoch(log_ts) - (real + shift)) < 1, "日志时刻要换到进程钟，才能和会话开始 / 时间线比"
-        t0 = real + shift - 5                                          # 会话 5 秒前开始，日志里一条刚发生的拒绝
-        line = f"{log_ts} E  kernel[0:1] (Sandbox) Sandbox: Python(8083) deny(1) file-write-create {ROOT}/a.json"
-        found, err = WS.denials({"started_local": started_local, "started_epoch": t0, "root": ROOT, "canary": CANARY},
-                                ask=lambda c: {"rc": 0, "stdout": line, "stderr": ""})
-        assert err is None and [d["path"] for d in found] == [f"{ROOT}/a.json"], "拨钟下本会话的拒绝不能被当成会话前的剔掉"
+        assert abs(WS.ts_epoch(log_ts) - (real + shift)) < 1
 
     def test_unshifted_clock_offset_is_exactly_zero(self):
-        assert WS.clock_offset() == 0.0, "没拨钟时不许挪 `--start`（两次取钟的微秒差不算）"
+        assert WS.clock_offset() == 0.0, "没拨钟时不许挪定位（两次取钟的微秒差不算）"
+
+
+class _FakeStream:
+    """代替助手 + 日志流：`deliver` 决定哨兵的拒绝进不进流。"""
+
+    def __init__(self, monkeypatch, *, text="", deliver=lambda via_sh: True, alive=True):
+        self.text, self.alive, self.sent = text, alive, []
+
+        def trigger(path, via_sh=False):
+            self.sent.append(path)
+            if deliver(via_sh):
+                self.text += f"\n2026-10-21 02:50:00.000 E  kernel[0:9] (Sandbox) Sandbox: Python(1) deny(1) file-write-create {path}"
+        monkeypatch.setattr(WS, "_trigger", trigger)
+        monkeypatch.setattr(WS, "_ask_helper", lambda h, req: {"alive": self.alive, "text": self.text, "error": ""})
+        monkeypatch.setattr(WS, "END_WAIT_S", 0.1)
+        self.st = {"root": ROOT, "canary": CANARY, "helper": object()}
+
+
+class TestStreamProof:
+    """v0.45.874：实时流断了和「没有拒绝」长得一样——哨兵等不到就必须报出来。"""
+
+    def test_sentinel_arrives_and_denials_are_returned(self, monkeypatch):
+        f = _FakeStream(monkeypatch, text=LOG_TEXT)
+        found, err = WS.denials(f.st)
+        assert err is None and len(found) == 3 and f.sent and "sentinel-end" in f.sent[0]
+        assert f.st["stream_lost"] == []
+
+    def test_no_helper_is_an_error(self):
+        found, err = WS.denials({"root": ROOT, "canary": CANARY, "helper": None})
+        assert found == [] and "没有日志助手" in err
+
+    def test_dead_stream_is_an_error_but_keeps_what_it_saw(self, monkeypatch):
+        f = _FakeStream(monkeypatch, text=LOG_TEXT, alive=False)
+        found, err = WS.denials(f.st)
+        assert "stream 中途退出" in err and "deny" not in err and len(found) == 3
+
+    @pytest.mark.parametrize("sh_ok, why", [(False, "解析坏了"), (True, "没上报 Python")])
+    def test_silent_stream_is_an_error_and_says_which_half(self, monkeypatch, sh_ok, why):
+        f = _FakeStream(monkeypatch, deliver=lambda via_sh: via_sh and sh_ok)
+        found, err = WS.denials(f.st)
+        assert found == [] and why in err
+
+    def test_start_failure_is_remembered(self, monkeypatch):
+        """开头没接上、后来接上了：开头那段没人看着 ⇒ 仍是核对不成立。"""
+        f = _FakeStream(monkeypatch)
+        f.st["stream_error"] = "哨兵（start）没等到"
+        assert WS.denials(f.st)[1] == "哨兵（start）没等到"
+
+    def test_lost_messages_are_noted(self, monkeypatch):
+        f = _FakeStream(monkeypatch, text="=== Messages dropped during live streaming (use `log show` to see what they were)\n"
+                                          "lost 3 unreliable messages from 1 - 2  (exact start-approx. end)\n")
+        assert WS.denials(f.st) == ([], None) and len(f.st["stream_lost"]) == 2
 
 
 class TestGuardDecision:
@@ -129,10 +154,18 @@ class TestGuardDecision:
         assert "拒绝了 3 次" in msg and "paper_portfolio_state/meta.json" in msg and "bash(8332)" in msg
 
     def test_query_failure_makes_it_red(self, write_sandbox_guard_fn, monkeypatch):
-        monkeypatch.setattr(WS, "denials", lambda st: ([], "log show 失败"))
+        monkeypatch.setattr(WS, "denials", lambda st: ([], "日志流已退出"))
         monkeypatch.setattr(WS, "close", lambda st: None)
         with pytest.raises(AssertionError, match="核对失败不能当没有"):
             write_sandbox_guard_fn(self._cfg(), {"check_log": True, "root": ROOT}, ROOT, {})
+
+    def test_denials_survive_a_failed_check(self, write_sandbox_guard_fn, monkeypatch):
+        """流中途断了、但断之前已收到拒绝 ⇒ 报的是那些拒绝（并注明可能不全），不能只说「核对失败」。"""
+        monkeypatch.setattr(WS, "denials", lambda st: (WS.parse_denials(LOG_TEXT, ROOT, CANARY), "stream 已退出"))
+        monkeypatch.setattr(WS, "close", lambda st: None)
+        with pytest.raises(AssertionError, match="拒绝了 3 次") as e:
+            write_sandbox_guard_fn(self._cfg(), {"check_log": True, "root": ROOT}, ROOT, {})
+        assert "可能不全" in str(e.value) and "stream 已退出" in str(e.value)
 
     def test_outside_changes_only_noted(self, write_sandbox_guard_fn, monkeypatch):
         monkeypatch.setattr(WS, "denials", lambda st: ([], None))
@@ -185,46 +218,30 @@ class TestLiveOnThisMac:
         assert not [n for n in os.listdir(st["canary"]) if n.startswith("child-")]
 
     def test_log_helper_sees_this_sessions_denials(self, pytestconfig):
-        """会话末尾的「没有拒绝」要可信，得先证明助手看得见拒绝：本进程在金丝雀上触发的拒绝必须查得到。
+        """会话末尾的「没有拒绝」要可信，得先证明实时流看得见拒绝：本进程在金丝雀上触发的拒绝必须收得到。
 
-        v0.45.694：内核会成段地丢掉 Python 进程的拒绝上报（不是晚到，见 `_write_sandbox` 模块 docstring）——
-        原写法只触发一次、再轮询同一条，碰上丢弃窗口就永远等不到（整套里两次红在这里，单独跑绿）。
-        现在每轮换新文件名重新触发，直到任一条查到；查不到时用 bash 子进程补一条对照，把「助手 / 查询坏了」和
-        「内核这段时间没记 Python 的拒绝」分开说。"""
+        v0.45.874 前这里事后查 `log show`：日志库丢内核消息时恒红（见 `_write_sandbox` 模块 docstring）。"""
         st = _live(pytestconfig)
         if not st.get("active"):
             pytest.fail(f"写沙箱没生效：{st.get('reason')}")
         if not st.get("check_log"):
             pytest.skip("本会话继承了外层沙箱（进程内再跑的 pytest），日志由外层核对")
-        import datetime
+        assert st["stream_error"] is None, "会话开头那枚哨兵没收到 ⇒ 最早的测试没人看着"
+        err = WS.prove_stream(st, "selftest", WS.END_WAIT_S)
+        assert err is None, err
+
+    def test_closing_helper_kills_the_stream(self):
+        """助手退出时日志流不能留成孤儿（真起一个助手，流命令换成 sleep：沙箱里跑不了 `log`）。"""
+        h = subprocess.Popen([sys.executable, "-I", "-c", WS._HELPER, "/bin/sleep", "300"],
+                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        r = WS._ask_helper(h, {"op": "lines"})
+        assert r["alive"] and WS._alive(r["stream_pid"])
+        WS.close({"helper": h})
         import time
-        since = datetime.datetime.now() - datetime.timedelta(seconds=2)   # `--start` 只到秒；只查本条触发的
-        ask = lambda: WS._ask_helper(st["helper"], WS.log_command(st, since=since))  # noqa: E731
-        targets, found = set(), []
-        deadline = time.monotonic() + 40   # 实测丢弃窗口最长约 24 秒；pytest 单条超时 60 秒
-        while True:
-            target = os.path.join(st["canary"], f"seen-{os.getpid()}-{len(targets)}")
-            targets.add(target)
-            try:
-                open(target, "w").write("x")
-            except PermissionError:
-                pass
-            time.sleep(1.0)   # 统一日志落盘有约一秒延迟
-            r = ask()
-            assert r.get("rc") == 0, r.get("stderr")
-            found = WS.parse_denials(r["stdout"], st["canary"])
-            if any(d["path"] in targets for d in found) or time.monotonic() > deadline:
-                break
-        if any(d["path"] in targets for d in found):
-            return
-        probe = os.path.join(st["canary"], f"seen-{os.getpid()}-sh")
-        subprocess.run(["/bin/sh", "-c", f"echo x > '{probe}'"], capture_output=True)
-        time.sleep(1.5)
-        r = ask()
-        sh_seen = r.get("rc") == 0 and any(d["path"] == probe for d in WS.parse_denials(r["stdout"], st["canary"]))
-        why = ("bash 子进程的拒绝查得到 ⇒ 是内核这 40 秒没记本进程（Python）的拒绝，会话末尾的核对在此期间是瞎的"
-               if sh_seen else "连 bash 子进程的拒绝也查不到 ⇒ 助手 / 查询 / 解析坏了")
-        pytest.fail(f"助手 {len(targets)} 次都查不到本进程刚触发的拒绝；{why}。最近查到的：{found[-3:]}")
+        deadline = time.monotonic() + 10
+        while WS._alive(r["stream_pid"]) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert h.poll() is not None and not WS._alive(r["stream_pid"])
 
 
 # ---------------- v0.45.577 二次检查 ----------------

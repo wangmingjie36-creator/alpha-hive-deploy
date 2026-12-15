@@ -22,14 +22,16 @@ alpha-hive-data-root-migration）。豁免路径会盖住真写穿、按进程�
 ⚠️ 沙箱里 exec 不了 setuid 程序（`/bin/ps`、`/usr/bin/top`，连 `(allow default)` 也拒，实测）——用 `pgrep`（非 setuid）代替。
 ⚠️ 已在沙箱里的进程不能再套一层（`sandbox_init` 返回 -1 / `sandbox-exec` 退出 71）——测试里证明有牙只能靠「子进程继承」。
 ⚠️ zsh 里 `log` 是内建命令；这里一律调 `/usr/bin/log` 全路径。
-⚠️ `log show` 在沙箱里拒绝运行（「Cannot run while sandboxed」，实测）——而沙箱之后起的子进程全都继承沙箱。
-   所以**套沙箱之前**先起一个常驻的查日志助手（`_HELPER`，只会跑 `log show`、不跑测试代码），会话末尾经它的 stdin/stdout 代查。
-   进程内再跑 pytest 的内层会话起不了不受限的助手 ⇒ 内层不查（`check_log=False`），它期间的拒绝落在外层会话的查询窗里，由外层核对。
-⚠️ **内核的拒绝上报会丢，日志核对只是尽力而为（v0.45.694 实测）。** 拒写本身从不失手；但 `Sandbox: Python(…) deny` 这一行
-   会成段地**根本不进日志**（不是晚到：丢掉的那条事后永远查不到）。持续每 2–6 秒触发一次时，约每分钟出现一段 7–24 秒的窗口，
-   窗口内本进程与 Python 子进程的拒绝全丢，**同一时刻 `bash(…)` 的照记**；窗口里看不到任何别的 Python 拒绝在刷屏，触发条件未查明。
-   ⇒ 会话末尾「没有拒绝」不能证明没有测试试图写生产（生产照样没被写进去——那是内核拒写保证的）；
-   自检 `test_log_helper_sees_this_sessions_denials` 因此按「换新文件名重复触发直到查到」写，不能只等同一条。
+⚠️ `log` 在沙箱里拒绝运行（「Cannot run while sandboxed」，实测）——而沙箱之后起的子进程全都继承沙箱。
+   所以**套沙箱之前**先起一个常驻的日志助手（`_HELPER`，不跑测试代码），由它起 `log stream` 把拒绝**从会话开头实时收下来**，
+   会话末尾经它的 stdin/stdout 取走。进程内再跑 pytest 的内层会话起不了不受限的助手 ⇒ 内层不查（`check_log=False`），
+   它期间的拒绝由外层会话的流收到、由外层核对。
+⚠️ **别改回事后 `log show`（v0.45.874）。** 拒绝是内核消息，日志**库**会丢它：2026-12-11 起本机 logd 把 `/kernel` 隔离
+   （`/private/var/db/diagnostics/logd.0.log`：`Quarantined: /kernel`），同一批 16 次拒绝实时流收到 16 条、事后 `log show` 0 条。
+   v0.45.694 记的「内核成段丢 Python 的上报」多半就是这件事（当时只会查库，分不清是没报还是没存）。
+⚠️ **实时流断了和「没有拒绝」长得一样** ⇒ 会话两头各放一枚哨兵（`prove_stream`：在金丝雀上触发一次拒绝、等流里出现）：
+   开头那枚证明流在第一条测试之前已接上，末尾那枚证明它还活着、此前的都送到了。任一枚等不到 ⇒ 报红，不当「没有拒绝」。
+   流自己报的丢消息（`Messages dropped` / `lost … messages`）记进 `st["stream_lost"]`，终端摘要说明——它不分是谁的消息，不据此报红。
 
 **并发会话归属（v0.45.577）。** 两个测试会话护同一个根时规则相同，`log show` 对谁都一样——内核那行只有
 `进程名(pid)`，没有父进程、没有会话（实测 ndjson 全字段）。只按路径筛，X 会话的写会让无辜的 Y 会话也红（实测复现）。
@@ -72,19 +74,37 @@ CANARY_PREFIX = "alpha_hive_write_sandbox_canary_"
 #: 结束这么久的登记 / 这么久没动的空金丝雀目录，下个会话开始时清掉（金丝雀 v0.45.573 起每会话漏一个，10-21 已积 186 个）
 PRUNE_AFTER_S = 2 * 86400
 
-#: `Sandbox: Python(44562) deny(1) file-write-create /Users/igg/alpha-hive-data/x.json`
-#: 查日志助手：在**套沙箱之前**起（之后起的进程都继承沙箱，跑不了 `log show`）。一行请求 → 一行 JSON 回答；stdin 关闭即退出。
+#: 日志助手：在**套沙箱之前**起（之后起的进程都继承沙箱，跑不了 `log`）。argv 是实时流的整条命令；一行请求 → 一行 JSON 回答：
+#: `{"op": "lines"}` 取至今收到的全部行，`{"op": "run", "cmd": […]}` 在沙箱外代跑（删金丝雀用）。stdin 关闭 ⇒ 杀掉流并退出。
 _HELPER = r"""
-import json, subprocess, sys
-for line in sys.stdin:
-    req = json.loads(line)
-    try:
-        r = subprocess.run(req["cmd"], capture_output=True, text=True, timeout=req.get("timeout", 120))
-        out = {"rc": r.returncode, "stdout": r.stdout, "stderr": r.stderr}
-    except Exception as e:  # noqa: BLE001 —— 原样回报给调用方，由它报红
-        out = {"rc": None, "stdout": "", "stderr": f"{type(e).__name__}: {e}"}
-    sys.stdout.write(json.dumps(out) + "\n")
-    sys.stdout.flush()
+import json, subprocess, sys, threading
+lines, proc, boot = [], None, ""
+def pump(f):
+    for x in f:
+        lines.append(x)
+try:
+    proc = subprocess.Popen(sys.argv[1:], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                            stderr=subprocess.STDOUT, text=True, errors="replace")
+    threading.Thread(target=pump, args=(proc.stdout,), daemon=True).start()
+except OSError as e:
+    boot = f"{type(e).__name__}: {e}"
+try:
+    for line in sys.stdin:
+        req = json.loads(line)
+        if req["op"] == "lines":
+            out = {"alive": proc is not None and proc.poll() is None, "text": "".join(list(lines)), "error": boot,
+                   "stream_pid": proc.pid if proc else None}
+        else:
+            try:
+                r = subprocess.run(req["cmd"], capture_output=True, text=True, timeout=60)
+                out = {"rc": r.returncode, "stderr": r.stderr}
+            except Exception as e:  # noqa: BLE001 —— 原样回报给调用方
+                out = {"rc": None, "stderr": f"{type(e).__name__}: {e}"}
+        sys.stdout.write(json.dumps(out) + "\n")
+        sys.stdout.flush()
+finally:
+    if proc is not None:
+        proc.kill()
 """
 
 _DENY = re.compile(r"Sandbox: (?P<proc>.+?)\((?P<pid>\d+)\) deny\(\d+\) (?P<op>\S+) (?P<path>/.*)$")
@@ -107,7 +127,7 @@ def apply(root: str | None) -> dict:
     `active=True` 当且仅当：规则装上了 **且** 金丝雀试写被内核拒绝。"""
     st = {"active": False, "reason": "", "root": None, "canary": None, "inherited": False,
           "check_log": False, "helper": None,
-          "started_local": datetime.datetime.now(), "started_epoch": time.time()}
+          "started_epoch": time.time()}
     if not root:
         st["reason"] = "本机没有真实数据根"
         return st
@@ -145,12 +165,12 @@ def apply(root: str | None) -> dict:
     st.update(root=real_root, canary=canary, owns_canary=True)
     if stale:
         st["stale_marker"] = f"环境里的 {ACTIVE_ENV} 指向同一个根，但金丝雀验不过（{stale}）——按残留标记处理，已重新套"
-    try:   # 必须在 sandbox_init 之前起：之后起的进程继承沙箱，`log show` 拒绝运行
-        st["helper"] = subprocess.Popen([sys.executable, "-I", "-c", _HELPER], stdin=subprocess.PIPE,
+    try:   # 必须在 sandbox_init 之前起：之后起的进程继承沙箱，`log` 拒绝运行
+        st["helper"] = subprocess.Popen([sys.executable, "-I", "-c", _HELPER, *stream_command(real_root, canary)], stdin=subprocess.PIPE,
                                         stdout=subprocess.PIPE, text=True)
         st["check_log"] = True
     except OSError as e:
-        st["reason"] = f"起查日志助手失败（{e}）——被吞掉的写拒绝将无法核对"
+        st["reason"] = f"起日志助手失败（{e}）——被吞掉的写拒绝将无法核对"
     err = ctypes.c_char_p()
     rc = lib.sandbox_init(profile([real_root, canary]).encode(), 0, ctypes.byref(err))
     if rc != 0:
@@ -162,6 +182,8 @@ def apply(root: str | None) -> dict:
     if st["active"]:
         _register(st)
         os.environ[ACTIVE_ENV] = f"{real_root}\n{canary}\n{st.get('pids_file') or ''}"
+        if st["check_log"]:
+            st["stream_error"] = prove_stream(st, "start", START_WAIT_S)
     else:
         close(st)
         st["check_log"] = False
@@ -374,7 +396,7 @@ def _verify_canary(st: dict, canary: str) -> dict:
 
 
 def parse_denials(text: str, root: str, canary: str | None = None) -> list[dict]:
-    """从 `log show --style compact` 输出里挑出「对 `root` 子树的写操作被拒」。金丝雀目录的拒绝不算。"""
+    """从 `log stream --style compact` 输出里挑出「对 `root` 子树的写操作被拒」。金丝雀目录的拒绝不算。"""
     root = root.rstrip("/")
     out = []
     for line in text.splitlines():
@@ -392,68 +414,124 @@ def parse_denials(text: str, root: str, canary: str | None = None) -> list[dict]
     return out
 
 
-#: 进程钟与系统真钟差不到这么多秒 ⇒ 当作没拨（两次取钟之间的微秒差不该挪动 `--start` 的那一秒）。
+#: 进程钟与系统真钟差不到这么多秒 ⇒ 当作没拨（两次取钟之间的微秒差不该挪动定位）。
 CLOCK_OFFSET_MIN_S = 0.5
 
 
 def clock_offset() -> float:
     """进程钟 − 系统真钟（秒）。平时是 0；拨钟 harness（`tools/clockshift`）下是拨的量。
 
-    统一日志按**系统真钟**记时刻，而本模块与闸记的会话开始、测试时间线都按进程钟（`time.time()` /
-    `datetime.now()`）——拨钟时两者差几个月，`log show --start` 往回拨就扫几个月日志（-154 天实测超时 60 秒），
-    往前拨就落在未来、一条拒绝也查不到（±7 天实测自检红，v0.45.873）。`CLOCK_REALTIME` 拨钟 harness 不改，
+    统一日志按**系统真钟**记时刻，而闸记的测试时间线按进程钟（`time.time()`）——拨钟时两者差几个月，
+    不换算就定位不到是哪条测试（v0.45.873）。`CLOCK_REALTIME` 拨钟 harness 不改，
     拿它当真钟；harness 哪天连它也拨了，`tests/test_write_sandbox.py` 的拨钟测试会红。"""
     off = time.time() - time.clock_gettime(time.CLOCK_REALTIME)
     return off if abs(off) >= CLOCK_OFFSET_MIN_S else 0.0
 
 
-def log_command(st: dict, since: datetime.datetime | None = None) -> list[str]:
-    """缺省查会话开始至今；`since` 给自检用（只要自己刚触发的那几条——整套末尾查全会话窗约 4 秒一次，太贵）。
-
-    `started_local` / `since` 都是进程钟下的时刻 ⇒ 换回系统真钟再交给 `log`（见 `clock_offset`）。"""
-    start = since or st["started_local"]
-    off = clock_offset()
-    if off:   # 经 epoch 换：在墙上时间上直接减会跨夏令时差 1 小时（v0.45.872 拨钟 harness 同一个坑）
-        start = datetime.datetime.fromtimestamp(start.timestamp() - off)
-    start = start.strftime("%Y-%m-%d %H:%M:%S")
-    return [LOG, "show", "--start", start, "--predicate", 'sender == "Sandbox"', "--style", "compact"]
+#: 哨兵最多等多久。实测接上约 0.02 秒、到达几乎即时；放宽是给机器忙时的。末尾要小于 pytest 单条超时（60 秒）。
+START_WAIT_S = 10.0
+END_WAIT_S = 30.0
+#: 没等到就换新文件名再触发的间隔。开头第一枚常赶在流接上之前（丢掉），间隔长了每个会话白等这么久。
+SENTINEL_RETRY_S = 0.15
+_LOST = re.compile(r"Messages dropped|^lost .*messages", re.I)
 
 
-def _ask_helper(helper, cmd: list[str]) -> dict:
-    helper.stdin.write(json.dumps({"cmd": cmd, "timeout": 120}) + "\n")
+def _predicate_string(s: str) -> str:
+    return '"' + s.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def stream_command(root: str, canary: str) -> list[str]:
+    """实时收「对 `root` / `canary` 的写拒绝」。按路径过滤：别的进程的沙箱拒绝（实测每秒几十条）不进来。"""
+    paths = " OR ".join(f"eventMessage CONTAINS {_predicate_string(p)}" for p in (root, canary))
+    return [LOG, "stream", "--style", "compact", "--predicate",
+            f'sender == "Sandbox" AND eventMessage CONTAINS "file-write" AND ({paths})']
+
+
+def _ask_helper(helper, req: dict) -> dict:
+    helper.stdin.write(json.dumps(req) + "\n")
     helper.stdin.flush()
     line = helper.stdout.readline()
     if not line:
-        return {"rc": None, "stdout": "", "stderr": f"查日志助手已退出（returncode={helper.poll()}）"}
+        raise OSError(f"日志助手已退出（returncode={helper.poll()}）")
     return json.loads(line)
 
 
-def denials(st: dict, *, ask=None) -> tuple[list[dict], str | None]:
-    """会话开始至今，沙箱拒掉的对真实数据根的写。返回 (拒绝列表, 查询失败原因 | None)。
-
-    查询失败**不**当「没有拒绝」——调用方要把它报出来（失败要有人红）。`ask` 供测试注入（缺省经助手代查）。"""
-    cmd = log_command(st)
-    if ask is None:
-        helper = st.get("helper")
-        if helper is None:
-            return [], "没有查日志助手（起失败，或本会话继承了外层沙箱）"
-        ask = lambda c: _ask_helper(helper, c)  # noqa: E731
+def _stream_text(st: dict) -> tuple[str, str | None]:
+    """流里至今收到的全部文本 + 流不可用的原因。"""
+    helper = st.get("helper")
+    if helper is None:
+        return "", "没有日志助手（起失败，或本会话继承了外层沙箱）"
     try:
-        r = ask(cmd)
+        r = _ask_helper(helper, {"op": "lines"})
     except (OSError, ValueError) as e:
-        return [], f"代查 {LOG} show 失败：{type(e).__name__}: {e}"
-    if r.get("rc") != 0:
-        return [], f"{LOG} show 失败（rc={r.get('rc')}）：{(r.get('stderr') or '').strip()[:300]}"
-    found = parse_denials(r.get("stdout") or "", st["root"], st.get("canary"))
-    # v0.45.577：`--start` 只到秒 ⇒ 窗口最多早开 1 秒，会捞到本会话开始前（上一个会话末尾）的拒绝。按毫秒级时刻剔掉。
-    t0 = st.get("started_epoch")
-    if t0 is not None:
-        found = [d for d in found if (ts_epoch(d["ts"]) is None or ts_epoch(d["ts"]) >= t0 - LOG_TS_LAG)]
-    return found, None
+        return "", f"向日志助手取记录失败：{type(e).__name__}: {e}"
+    if not r.get("alive"):
+        text = r.get("text") or ""      # 只引流自己说的话：拒绝行和表头不是退出原因
+        said = r.get("error") or "\n".join(
+            x for x in text.splitlines() if not _DENY.search(x) and not x.startswith(("Filtering", "Timestamp")))
+        return text, f"{LOG} stream 中途退出：{said.strip()[-300:] or '（它没说原因，可能被杀）'}"
+    return r.get("text") or "", None
+
+
+def _trigger(path: str, via_sh: bool = False) -> None:
+    """在金丝雀上试写一次（必被内核拒）——哨兵。"""
+    if via_sh:
+        subprocess.run(["/bin/sh", "-c", 'echo x > "$1"', "sh", path], capture_output=True)
+        return
+    try:
+        with open(path, "w") as f:
+            f.write("x")
+    except OSError:
+        pass
+
+
+def prove_stream(st: dict, tag: str, wait_s: float) -> str | None:
+    """触发一次本进程的拒绝，等它出现在流里；等不到返回原因。每轮换新文件名（同一条丢了就永远等不到，v0.45.694）。"""
+    sent: set[str] = set()
+    deadline = time.monotonic() + wait_s
+
+    def wait_for(via_sh: bool, until: float) -> tuple[bool, str | None]:
+        while True:
+            target = os.path.join(st["canary"], f"sentinel-{tag}-{os.getpid()}-{len(sent)}")
+            sent.add(target)
+            _trigger(target, via_sh)
+            retry_at = time.monotonic() + SENTINEL_RETRY_S
+            while True:
+                text, err = _stream_text(st)
+                if err:
+                    return False, err
+                if any(d["path"] in sent for d in parse_denials(text, st["canary"])):
+                    return True, None
+                if time.monotonic() >= min(retry_at, until):
+                    break
+                time.sleep(0.02)
+            if time.monotonic() >= until:
+                return False, None
+
+    seen, err = wait_for(False, deadline)
+    if seen:
+        return None
+    if err:
+        return err
+    n, _ = len(sent), sent.clear()
+    sh_seen, _ = wait_for(True, time.monotonic() + 2.0)      # 对照：把「流坏了」与「只有 Python 的拒绝没上报」分开说
+    return (f"哨兵（{tag}）：{wait_s:g} 秒内触发 {n} 次拒绝，实时流一条也没收到；"
+            + ("sh 子进程的收得到 ⇒ 系统没上报 Python 进程的拒绝" if sh_seen
+               else "sh 子进程的也收不到 ⇒ 流 / 过滤条件 / 解析坏了"))
+
+
+def denials(st: dict) -> tuple[list[dict], str | None]:
+    """会话开始至今，沙箱拒掉的对真实数据根的写。返回 (拒绝列表, 核对不成立的原因 | None)。
+
+    核对不成立**不**当「没有拒绝」——调用方要把它报出来（失败要有人红）；已经收到的拒绝照样一并返回。"""
+    err = st.get("stream_error") or prove_stream(st, "end", END_WAIT_S)
+    text, read_err = _stream_text(st)
+    st["stream_lost"] = [x.strip() for x in text.splitlines() if _LOST.search(x)]
+    return parse_denials(text, st["root"], st.get("canary")), err or read_err
 
 
 def close(st: dict) -> None:
-    """会话收尾：删本会话的金丝雀目录（v0.45.577：此前每会话漏一个）、关掉查日志助手（stdin 关闭它就退出）、登记结束时刻。
+    """会话收尾：删本会话的金丝雀目录（v0.45.577：此前每会话漏一个）、关掉日志助手（stdin 关闭 ⇒ 它杀掉日志流并退出）、登记结束时刻。
 
     金丝雀在本进程的沙箱里不可写（连删除也是 `file-write-unlink`）⇒ 沙箱生效时经沙箱外的助手删；没生效时本进程直接删。"""
     helper = st.get("helper")
@@ -461,7 +539,7 @@ def close(st: dict) -> None:
     if st.get("owns_canary") and canary and os.path.basename(canary).startswith(CANARY_PREFIX):
         if helper is not None and helper.poll() is None:
             try:
-                r = _ask_helper(helper, ["/bin/rm", "-rf", canary])
+                r = _ask_helper(helper, {"op": "run", "cmd": ["/bin/rm", "-rf", canary]})
                 st["canary_removed"] = r.get("rc") == 0 and not os.path.exists(canary)
             except (OSError, ValueError):
                 st["canary_removed"] = False
@@ -486,8 +564,8 @@ def covers(st: dict | None, path) -> bool:
 
 
 def ts_epoch(ts: str | None) -> float | None:
-    """统一日志的本地时刻字符串 → **进程钟下的** epoch（给 `denials` 剔会话开始前的、`_root_data_guard.locate`
-    定位是哪条测试——两边比的都是进程钟记的时刻；日志是系统真钟，差一个 `clock_offset`）。"""
+    """统一日志的本地时刻字符串 → **进程钟下的** epoch（给 `_root_data_guard.locate` 定位是哪条测试——
+    时间线是进程钟记的；日志是系统真钟，差一个 `clock_offset`）。"""
     if not ts:
         return None
     try:

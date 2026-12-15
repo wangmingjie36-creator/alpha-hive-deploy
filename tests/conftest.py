@@ -1558,7 +1558,7 @@ def pytest_report_header(config):
     if sb.get("active"):
         sb_line = (f"write sandbox: ACTIVE（内核禁写 {sb['root']}{'，继承自外层会话' if sb.get('inherited') else ''}；"
                    "数据根变化只说明、不报红，测试写入的拒绝记录才报红）")
-        for k in ("stale_marker", "registry_error"):     # v0.45.577：说清楚，不静默
+        for k in ("stale_marker", "registry_error", "stream_error"):     # v0.45.577：说清楚，不静默
             if sb.get(k):
                 sb_line += f"\n  ⚠️ {sb[k]}"
     else:
@@ -1664,7 +1664,7 @@ def _guard_real_data_root(request):
 def _guard_by_write_sandbox(config, sb: dict, root: str, changes: dict) -> None:
     """沙箱生效时的判据（v0.45.573）：测试进程树**写不进**真实数据根（内核拒），所以——
     ① 统一日志里有对它的写拒绝 ⇒ 有测试 / 被测代码试图写生产（哪怕被 `except OSError` 吞了）⇒ 红，逐条定位到测试；
-    ② 查不了日志 ⇒ 红（核对失败不能当「没有」；生产数据本身有内核护着，红的是「没核对」）；
+    ② 日志流没接上 / 中途断了 ⇒ 红（核对失败不能当「没有」；生产数据本身有内核护着，红的是「没核对」）；
     ③ 指纹有差异但没有拒绝 ⇒ 只能是沙箱外的写入者（Alpha Bot 盘中采样 / 每日扫描 / 别的会话）⇒ 说明，不红。"""
     if not sb.get("check_log"):
         # 继承外层沙箱的内层会话：生产照样被内核护着；它期间的拒绝落在外层会话的查询窗里，由外层核对
@@ -1677,7 +1677,7 @@ def _guard_by_write_sandbox(config, sb: dict, root: str, changes: dict) -> None:
     _write_sandbox.close(sb)
     if foreign:
         config._alpha_hive_foreign_denials = foreign
-    assert err is None, (
+    assert err is None or found, (
         f"写沙箱生效中（{root} 由内核禁写，生产数据未受损），但核对「有没有测试试图写它」失败：{err}\n"
         "核对失败不能当没有。重跑；若持续失败，临时用 ALPHA_HIVE_TEST_WRITE_SANDBOX=0 退回指纹闸并查明原因。")
     if found:
@@ -1691,7 +1691,8 @@ def _guard_by_write_sandbox(config, sb: dict, root: str, changes: dict) -> None:
         raise AssertionError(
             f"本轮有测试（或被测代码、或它起的子进程）试图写**真实数据根**（{root}），被内核写沙箱拒绝了 {len(found)} 次——"
             "生产数据未受损，但被测代码绕过了 `ALPHA_HIVE_HOME` 隔离：\n"
-            f"{rows}{more}\n\n"
+            f"{rows}{more}\n"
+            + (f"    ⚠️ 上面可能不全——核对本身也没成立：{err}\n" if err else "") + "\n"
             "这些拒绝只可能来自受沙箱约束的测试进程树（沙箱外的 Alpha Bot / 扫描从不被拒；另一个同时在跑的测试会话"
             "登记过的进程已剔除，归属不明的照样列出并注明），时间定位见每条末尾（会话级闸，"
             "pytest 把它记在最后一条测试头上，那条测试名与原因无关）。若当时测试没红，是被测代码吞了 PermissionError——"
@@ -1770,10 +1771,14 @@ def pytest_terminal_summary(terminalreporter, exitstatus, config):
         terminalreporter.write_sep("-", "真实数据根：另一个测试会话的写拒绝（由它自己报，不在这里报红）")
         for d in foreign[:20]:
             terminalreporter.write_line(f"  {d['path']}  {d['op']} by {d['proc']}({d['pid']}) @ {d['ts']}  —— {d['who']}")
+    sb = getattr(config, "_alpha_hive_write_sandbox", {}) or {}
+    if sb.get("stream_lost"):          # v0.45.874：系统日志流自己报的丢消息——不分是谁的，只说明
+        terminalreporter.write_sep("-", "写沙箱：系统日志流报告丢过消息，本轮的写拒绝记录可能不全（说明，不报红）")
+        for x in sb["stream_lost"][:10]:
+            terminalreporter.write_line(f"  {x}")
     changes = getattr(config, "_alpha_hive_external_writes", None)
     if not changes:
         return
-    sb = getattr(config, "_alpha_hive_write_sandbox", {}) or {}
     terminalreporter.write_sep("-", "真实数据根：沙箱外的写入（说明，不报红）")
     terminalreporter.write_line(
         f"写沙箱生效中，本测试进程树写不进 {sb.get('root')}，以下变化来自沙箱外的写入者"

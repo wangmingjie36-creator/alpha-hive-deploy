@@ -89,7 +89,7 @@ harness 的不变式「拨整个世界、不拨一只钟」与已知漏点见 `t
 （扫描那半 v0.45.577 才成立：逐条的 paper_portfolio 指纹夹具在沙箱覆盖真身时让位给内核）。
 并发测试会话护同一个根时，拒绝按 `/tmp/alpha-hive-write-sandbox-<uid>/` 里登记的进程号分归属（v0.45.577；内核日志只有 `进程(pid)`）：
 别的会话的不在本会话报红，**谁都没登记的照样红**并注明可能是谁的。
-沙箱里 exec 不了 setuid 程序（`/bin/ps` 用 `pgrep` 代替）、`log show` 跑不了（查日志助手在套沙箱前起）。设计与陷阱见 `tests/_write_sandbox.py`，守卫 `tests/test_write_sandbox.py`。
+沙箱里 exec 不了 setuid 程序（`/bin/ps` 用 `pgrep` 代替）、`log` 跑不了（日志助手在套沙箱前起，v0.45.874 起用 `log stream` 从会话开头实时收、两头各一枚哨兵自证；**别改回事后 `log show`**——日志库会丢内核消息，查到 0 条不等于没有）。设计与陷阱见 `tests/_write_sandbox.py`，守卫 `tests/test_write_sandbox.py`。
 
 **真实数据根闸的豁免只认断言、不认注释（v0.45.427）**：`PATHS` 落在闸豁免区（`logs/`、`db_backups/`、`_` 元目录）的属性必须恰好是
 `tests/test_root_data_guard.py::PATHS_IN_EXEMPT_AREAS_OK` 里写明「谁负责隔离」的几个——新增属性落进 `_` 目录会红，让它受闸
