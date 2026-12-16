@@ -233,7 +233,7 @@ class TestPurity:
         tree = ast.parse((ROOT / "alphabot" / "wheel_hedge.py").read_text(encoding="utf-8"))
         mods = {a.name for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names} \
             | {n.module for n in ast.walk(tree) if isinstance(n, ast.ImportFrom)}
-        assert mods == {"__future__", "datetime", "typing", "sell_put_wheel"}
+        assert mods == {"__future__", "datetime", "typing", "sell_put_wheel", "wheel_spreads"}
         used = {n.attr for n in ast.walk(tree) if isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name) and n.value.id == "W"}
         assert used == {"CONFIG", "_liquid"}, "只借账本的流动性判据与常量，不碰它的读写入口"
 

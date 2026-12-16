@@ -20,6 +20,7 @@ from datetime import date
 from typing import Dict, List, Optional
 
 import sell_put_wheel as W
+import wheel_spreads as SP
 
 CONTRACT = 100
 EVENTS_SHOWN = 60
@@ -30,7 +31,10 @@ EVENT_ZH = {
     "call_sold": "卖出 covered call", "call_expired": "call 作废（继续持股）", "call_called_away": "call 被叫走（一圈结束）",
     "put_closed_manual": "用户手动买回 put（一圈结束）",   # v0.45.807：用户指示的人工平仓，规则里没有这一步
     "put_closed_auto": "自动买回 put（赚到门槛，一圈结束）",   # v0.45.850
+    "spread_opened": "开仓", "spread_settled": "到期结算",       # v0.45.877：前面拼上是哪种（`_event_zh`）
 }
+#: 一条原因说的是哪一种仓位（`skipped` / `deferred` 的 `leg`）→ 人话（v0.45.877 起不只 put / call）
+LEG_ZH = {"put": "put", "call": "call", "hedge": "持股对冲", "bull_put": "牛市 put 价差", "bull_call": "牛市 call 价差"}
 #: 结算延期的原因码（`options_paper_leg._default_close` / `_resolve_close` 给的）→ 人话；没登记的原样给出，不编
 DEFER_ZH = {
     "twelve_data_unconfigured": "没配 Twelve Data 的 key", "bars_unavailable": "没取到日线（限流 / 断网 / 接口错）",
@@ -96,13 +100,45 @@ def _lot_view(lot: dict, as_of: Optional[str], prices: dict) -> dict:
     return out
 
 
+def _event_zh(e: dict) -> str:
+    zh = EVENT_ZH.get(e.get("event"), e.get("event"))
+    if e.get("event") not in ("spread_opened", "spread_settled"):
+        return zh
+    name = SP.STRUCTURE_ZH.get(e.get("structure"), e.get("structure"))
+    return f"{'对冲 · ' if e.get('kind') == 'hedge' else ''}{name} {zh}"
+
+
+def legs_text(legs: List[dict]) -> str:
+    return "、".join(f"{'买' if l['qty'] > 0 else '卖'} {l['strike']:g}{l['cp']}" for l in legs or [])
+
+
+def _spread_value(pos: dict, marks: List[Optional[float]]) -> Optional[float]:
+    """一笔价差现在值多少（美元；买入为正、卖出为负）。任一条腿没有价 ⇒ None。"""
+    if any(m is None for m in marks):
+        return None
+    return round(sum(l["qty"] * m for l, m in zip(pos["legs"], marks)) * CONTRACT * int(pos["contracts"]), 2)
+
+
+def _spread_view(pos: dict, as_of: Optional[str]) -> dict:
+    value = _spread_value(pos, [_num(l.get("last_mark")) for l in pos["legs"]])
+    return {**{k: pos.get(k) for k in ("ticker", "kind", "structure", "cycle", "for_cycle", "contracts", "opened_on", "expiry",
+                                       "net_cost_usd", "max_loss_usd", "spot_at_open", "year_cap_usd",
+                                       "year_spent_before_usd", "settle_deferred_since")},
+            # 对冲开仓时两种结构各自的花费与跌 10~40% 的平均盈亏（每 100 股，含股票）
+            "considered": [{**c, "avg_down_usd": round(c["avg_down_pnl"] * CONTRACT, 2)} for c in pos.get("considered") or []],
+            "structure_zh": SP.STRUCTURE_ZH.get(pos.get("structure"), pos.get("structure")), "legs_text": legs_text(pos["legs"]),
+            "days_to_expiry": _days_to(as_of, pos.get("expiry")), "value_usd": value,
+            "stale_days": max((int(l.get("stale_days") or 0) for l in pos["legs"]), default=0),
+            "unrealized_usd": round(value - pos["net_cost_usd"], 2) if value is not None else None}
+
+
 def cycle_pnl(e: dict) -> Optional[float]:
     """这条事件让一圈结束时，那一圈的盈亏（美元）；没结束一圈的事件（开仓 / 接货 / call 作废）⇒ None。
     被叫走：账本已算好 `cycle_pnl_usd`；买回 put：`realized_usd`；put 作废：那一圈只有这笔权利金。"""
     kind = e.get("event")
     if kind == "call_called_away":
         return _num(e.get("cycle_pnl_usd"))
-    if kind in ("put_closed_manual", "put_closed_auto"):
+    if kind in ("put_closed_manual", "put_closed_auto", "spread_settled"):
         return _num(e.get("realized_usd"))
     if kind == "put_expired":
         prem = _num(e.get("premium"))
@@ -162,7 +198,7 @@ def build_overview(state: dict, *, rules: Optional[dict] = None) -> dict:
     opened = meta.get("last_open_run") or {}
     open_fresh = bool(opened.get("date")) and (not as_of or opened["date"] >= as_of)
     raw_skipped = (opened.get("skipped") or [] if open_fresh else []) + (run.get("skipped") or [])
-    skipped = [{**s, "reason_zh": W.SKIP_REASONS.get(s.get("reason"), s.get("reason"))} for s in raw_skipped]
+    skipped = [{**s, "leg_zh": LEG_ZH.get(s.get("leg"), s.get("leg")), "reason_zh": W.SKIP_REASONS.get(s.get("reason"), s.get("reason"))} for s in raw_skipped]
     chain_errors = {**(opened.get("chain_errors") or {} if open_fresh else {}), **(run.get("chain_errors") or {})}
     # v0.45.850：盘中那一轮判不了「要不要自动买回」的持仓（链没取到 / 不是盘中报价 / 报价坏）——不是「没到门槛」
     # 只留还在账上的：之后手动平掉 / 已结算的那笔不再提示「没有平」
@@ -174,13 +210,15 @@ def build_overview(state: dict, *, rules: Optional[dict] = None) -> dict:
         "account": {"nav": nav, "starting_capital": start,
                     "return_pct": round((nav / start - 1) * 100, 3) if (nav is not None and start) else None,
                     "cash": _num(meta.get("cash")), "reserved_puts": last.get("reserved_puts"),
-                    "shares_value": last.get("shares_value"), "liability": last.get("liability"), "n_lots": last.get("n_lots")},
+                    "shares_value": last.get("shares_value"), "liability": last.get("liability"), "n_lots": last.get("n_lots"),
+                    "spreads_value": last.get("spreads_value"), "reserved_spreads": last.get("reserved_spreads")},
         "lots": [_lot_view(l, as_of, prices) for l in state.get("lots") or []],
-        "events": [{**e, "event_zh": EVENT_ZH.get(e.get("event"), e.get("event")), "pnl_usd": cycle_pnl(e)}
+        "spreads": [_spread_view(x, as_of) for x in state.get("spreads") or []],
+        "events": [{**e, "event_zh": _event_zh(e), "legs_text": legs_text(e.get("legs")) or None, "pnl_usd": cycle_pnl(e)}
                    for e in sorted(events, key=lambda e: (e.get("date", ""), e.get("ticker", "")), reverse=True)[:EVENTS_SHOWN]],
         "benchmarks": _benchmarks(events, equity),
         "skipped": skipped, "close_unjudged": unjudged,
-        "deferred": [{**x, "reason_zh": DEFER_ZH.get(x.get("reason"), x.get("reason"))} for x in run.get("deferred") or []],
+        "deferred": [{**x, "leg_zh": LEG_ZH.get(x.get("leg"), x.get("leg")), "reason_zh": DEFER_ZH.get(x.get("reason"), x.get("reason"))} for x in run.get("deferred") or []],
         "chain_errors": chain_errors,
         # v0.45.854：收盘盯市那一轮 CBOE 链陈旧时问备用源（纳斯达克）的结果，原样给页面；只有 mark 那一轮会有
         "mark_fallback": {tk: {**fb, "date": run.get("date"), "reason_text": W.FALLBACK_FAIL_TEXT.get(fb.get("reason"))}
@@ -234,7 +272,7 @@ def _leg_live(leg: Optional[dict], q: Optional[dict], quote_ok: bool, n: int, to
 def live_view(state: dict, quotes: Dict[str, dict], *, today: Optional[str] = None) -> dict:
     """账本（`sell_put_wheel.load_state()`）× 每只票一份 `cboe_options.quote_held` 结果 → 此刻浮动。纯函数。
 
-    口径与账本收盘那一遍相同（`sell_put_wheel._nav_estimate`）：净值 = 现金 + 持股 × 现价 − 未到期 put / call × mid × 100 × 张数；
+    口径与账本收盘那一遍相同（`sell_put_wheel._nav_estimate`）：净值 = 现金 + 持股 × 现价 − 未到期 put / call × mid × 100 × 张数 + 对冲 / 牛市价差的市值；
     mid 用账本同一个判据 `mark_of`。某条腿 / 某笔持股此刻算不出来 ⇒ 那一行写原因、**合计净值不给**（不拿收盘 mark 顶上）。"""
     if not state.get("available"):
         return {"available": False, "state_reason": state.get("state_reason")}
@@ -274,16 +312,35 @@ def live_view(state: dict, quotes: Dict[str, dict], *, today: Optional[str] = No
         row["unrealized_usd"] = _sum_or_none([row[k]["unrealized_usd"] for k in ("put", "call", "shares") if row[k]])
         row["since_close_usd"] = _sum_or_none([row[k]["since_close_usd"] for k in ("put", "call", "shares") if row[k]])
         rows.append(row)
-    nav = round(cash + shares_value - liability, 2) if (cash is not None and not missing) else None
+    spread_rows, spreads_value = [], 0.0
+    for x in state.get("spreads") or []:          # v0.45.877：几条腿一起算，任一条没有合格报价 ⇒ 这笔与合计都不给
+        tk, q = x["ticker"], (quotes or {}).get(x["ticker"])
+        expired = bool(today and str(x["expiry"]) < today)
+        ok = bool((q or {}).get("available")) and not expired
+        legs = [((q or {}).get("quotes") or {}).get(l["symbol"]) if ok else None for l in x["legs"]]
+        value = _spread_value(x, [W.mark_of(c) for c in legs])
+        close = _spread_value(x, [_num(l.get("last_mark")) for l in x["legs"]])
+        reason = None if value is not None else ("expired_unsettled" if expired else "no_quote" if not ok
+                                                 else "contract_missing" if any(c is None for c in legs) else "no_mid")
+        spread_rows.append({"ticker": tk, "cycle": x["cycle"], "kind": x["kind"], "contracts": x["contracts"], "expiry": x["expiry"],
+                            "structure_zh": SP.STRUCTURE_ZH.get(x["structure"], x["structure"]), "legs_text": legs_text(x["legs"]),
+                            "net_cost_usd": x["net_cost_usd"], "close_value_usd": close, "value_usd": value, "reason": reason,
+                            "unrealized_usd": round(value - x["net_cost_usd"], 2) if value is not None else None,
+                            "since_close_usd": round(value - close, 2) if (value is not None and close is not None) else None})
+        if value is None:
+            missing.append(f"{tk} {LEG_ZH.get(x['kind'], x['kind'])}")
+        else:
+            spreads_value += value
+    nav = round(cash + shares_value - liability + spreads_value, 2) if (cash is not None and not missing) else None
     sessions = {tk: {k: (q or {}).get(k) for k in ("available", "reason", "session_live", "vintage_date",
                                                      "payload_last_trade_time", "underlying_price", "expected_date",
                                                      "source", "cboe_reason", "cboe_vintage_date", "fallback")}
                 for tk, q in (quotes or {}).items()}
-    return {"available": True, "as_of": meta.get("last_run_date") or last.get("date"), "rows": rows, "missing": missing,
+    return {"available": True, "as_of": meta.get("last_run_date") or last.get("date"), "rows": rows, "spreads": spread_rows, "missing": missing,
             "nav": nav, "close_nav": close_nav, "starting_capital": start,
             "return_pct": round((nav / start - 1) * 100, 3) if (nav is not None and start) else None,
             "since_close_usd": round(nav - close_nav, 2) if (nav is not None and close_nav is not None) else None,
-            "unrealized_usd": _sum_or_none([r["unrealized_usd"] for r in rows]) if rows else 0.0,
+            "unrealized_usd": _sum_or_none([r["unrealized_usd"] for r in rows + spread_rows]) if rows or spread_rows else 0.0,
             "quotes": sessions, "reasons": LIVE_REASONS, "quote_reasons": QUOTE_REASON_ZH}
 
 
@@ -299,6 +356,9 @@ def live_symbols(state: dict) -> Dict[str, List[str]]:
             s = (l.get(key) or {}).get("symbol")
             if s and s not in syms:
                 syms.append(s)
+    for x in (state.get("spreads") or []) if state.get("available") else []:
+        syms = out.setdefault(x["ticker"], [])
+        syms.extend(l["symbol"] for l in x["legs"] if l["symbol"] not in syms)
     return out
 
 

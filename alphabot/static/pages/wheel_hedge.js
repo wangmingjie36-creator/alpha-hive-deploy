@@ -53,6 +53,7 @@ function candidateBlock(c, d) {
     h("p", { class: "small muted" }, `到期 ${c.expiry}（${c.dte} 天）· 现价 ${num(c.spot, 2)} · 下面都是每 100 股（这笔持有 ${num(c.shares, 0)} 股），持有到期、以现价为起点的盈亏。`
       + (c.earnings_flag ? ` ${flags[c.earnings_flag] || c.earnings_flag}${c.earnings_date ? `（${c.earnings_date}）` : ""}。` : ` 记录里的下次财报 ${c.earnings_date}，在到期之后。`)),
     c.held_call ? h("p", { class: "callout warn" }, `这笔持股已经卖出 ${strike(c.held_call.strike)} call（${c.held_call.expiry} 到期）。下面的盈亏没有算它：股价涨过 ${strike(c.held_call.strike)} 时，实际会比表里少。`) : null,
+    c.held_hedge ? h("p", { class: "note small" }, `这笔持股已经有账本自动开的${c.held_hedge.name}（${c.held_hedge.expiry} 到期）。下面的盈亏没有算它。`) : null,
     c.unassigned_puts ? h("p", { class: "note small" }, `${c.ticker} 另有 ${c.unassigned_puts.n} 笔还没接货的卖出 put`
       + (isNum(c.unassigned_puts.share_equiv) ? `（现在约合 ${num(c.unassigned_puts.share_equiv, 0)} 股）` : "（折合股数算不出）") + "，不在下面这些结构之内。") : null,
     table(cols, c.structures));
@@ -67,7 +68,7 @@ function sourceLine(d) {
 
 export function renderWheelHedge(host, routeAlive) {
   const alive = () => routeAlive() && host.isConnected;
-  const sub = "接货账本没有对冲（对冲页只管财报跨式）；这里只算给你看，不成交、不写账本";
+  const sub = "账本自动对冲只在「保护性 put」和「put 价差」里选（见上面「对冲与牛市价差」）；这里并排更多结构，只算给你看，不成交、不写账本";
   let seq = 0;
   async function load(force) {
     const mine = ++seq;

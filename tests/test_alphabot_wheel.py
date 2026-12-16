@@ -161,7 +161,7 @@ class TestOverview:
         assert dates == sorted(dates, reverse=True)
         assert all(e["event_zh"] != e["event"] for e in v["events"])
         assert set(WH.EVENT_ZH) == {"put_sold", "put_expired", "put_assigned", "call_sold", "call_expired", "call_called_away",
-                                    "put_closed_manual", "put_closed_auto"}
+                                    "put_closed_manual", "put_closed_auto", "spread_opened", "spread_settled"}
 
 
 class TestCyclePnl:
