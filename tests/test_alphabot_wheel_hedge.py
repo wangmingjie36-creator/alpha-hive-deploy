@@ -85,7 +85,7 @@ class TestStructures:
     def test_cost_call_is_never_below_cost_or_spot(self):
         c = H.lot_candidates(_lot(basis=131.0), _chain())
         assert [l["strike"] for l in _by(c)["collar"]["legs"]] == [92.0, 135.0]
-        low = H.lot_candidates(_lot(basis=90.0), _chain())
+        low = H.lot_candidates(_lot(basis=90.0), _chain(_chain()["contracts"] + [_c("C", 95, 12.0, 12.2)]))
         assert [l["strike"] for l in _by(low)["collar"]["legs"]] == [92.0, 100.0], "成本低于现价时底线是现价"
 
     def test_cost_call_too_far_is_unavailable(self):
@@ -141,6 +141,14 @@ class TestNoNakedCalls:
         for sid, row in s.items():
             assert row["available"] is (sid not in sells)
             assert row["reason"] == ("shares_already_covered" if sid in sells else None)
+
+    def test_held_call_is_carried_to_the_page(self):
+        """盈亏表不含已卖出的 call ⇒ 必须带出去给页面写明（否则上涨那几列偏高而没人知道）。"""
+        c = H.lot_candidates(_lot(call={"symbol": "X", "strike": 162.5, "expiry": "2027-01-15"}), _chain())
+        assert c["held_call"] == {"strike": 162.5, "expiry": "2027-01-15"}
+        assert H.lot_candidates(_lot(), _chain())["held_call"] is None
+        js = (STATIC / "pages" / "wheel_hedge.js").read_text(encoding="utf-8")
+        assert "c.held_call" in js and "num(p.strike, 0)" not in js
 
     def test_every_spec_is_covered(self):
         for sid, _n, spec, _p in H.STRUCTURES:
@@ -276,6 +284,15 @@ class TestService:
         assert d["sources"]["T"] == {**d["sources"]["T"], "ok": False, "reason": "payload_unavailable"}
         assert d["sources"]["AAA"]["ok"] is True and d["candidates"][0]["reason"] == "no_chain"
         assert s.stats["wheel_hedge_failures"] == 1 and f.calls.count("T") == 1
+
+    def test_failure_is_retried_sooner_than_success(self, monkeypatch):
+        f, clk = _Fetch(fail=("T",)), _Clock()
+        s = _svc(monkeypatch, f, clk)
+        s.wheel_hedge()
+        clk.t += s.WHEEL_HEDGE_FAIL_SEC + 1
+        f.fail = ()
+        d = s.wheel_hedge()
+        assert f.calls == ["T", "AAA", "T"] and d["sources"]["T"]["ok"] is True, "只重取失败的那只"
 
     def test_raising_fetch(self, monkeypatch):
         def boom(t, *, as_of=None):

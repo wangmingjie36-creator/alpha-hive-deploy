@@ -227,10 +227,12 @@ def _dte(as_of: Optional[str], expiry) -> Optional[int]:
 
 def lot_candidates(lot: dict, chain: Optional[dict], earnings_date: Optional[str] = None) -> dict:
     """一笔接来的持股 × 期权链。到期日：窗口内先看能出几种结构，再看不流动的结构有几个，再取离目标天数最近的。"""
-    sh = lot.get("shares") or {}
+    sh, held = lot.get("shares") or {}, lot.get("call") or None
     basis = _num(sh.get("basis"))
     out = {"ticker": lot.get("ticker"), "cycle": lot.get("cycle"), "shares": _num(sh.get("n")), "basis": basis,
-           "assigned_price": _num(sh.get("assigned_price")), "has_call": bool(lot.get("call")),
+           "assigned_price": _num(sh.get("assigned_price")), "has_call": bool(held),
+           # 盈亏表不含这张已卖出的 call（到期日多半不同，合不进「持有到期」那一列）⇒ 页面必须写明，否则上涨那几列偏高
+           "held_call": {"strike": _num(held.get("strike")), "expiry": held.get("expiry")} if held else None,
            "available": False, "reason": None, "structures": []}
 
     def no(code: str) -> dict:
