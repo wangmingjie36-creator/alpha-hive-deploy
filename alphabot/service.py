@@ -57,6 +57,7 @@ from alphabot import volume_board as VB
 from alphabot import volume_profile as VP
 from alphabot import thesis_auto as TA
 from alphabot import wheel as WH
+from alphabot import wheel_hedge as WHG
 from alphabot import wheel_prices as WP
 from alphabot import wheel_screen as WS
 from alphabot import zg_decompose as ZD
@@ -424,6 +425,8 @@ class AlphaBotService:
         self.wheel_nasdaq_fn = wheel_nasdaq_fn
         self._wheel_live: Dict[str, tuple] = {}
         self._wheel_live_lock = threading.Lock()
+        # 接货页「期权对冲候选」（v0.45.876）：`{标的: (取到的时刻, 原始链 | None, 原因)}`，只留有持仓的票
+        self._wheel_hedge_chains: Dict[str, tuple] = {}
         self.sector_holdings_fn = sector_holdings_fn
         self.sector_quotes_fn = sector_quotes_fn
         self._sector_default = bars_fn is None and not demo
@@ -570,7 +573,7 @@ class AlphaBotService:
                       "sector_holdings_fetches": 0, "sector_etf_fetches": 0, "sector_etf_gaps": 0, "sector_quote_fallbacks": 0,
                       "flow_stock_fetches": 0, "flow_etf_fetches": 0, "flow_cache_hits": 0, "flow_failures": 0,
                       "vprofile_fetches": 0, "vprofile_failures": 0,
-                      "wheel_live_failures": 0, "price_events_failures": 0, "price_events_unreadable": 0,
+                      "wheel_live_failures": 0, "wheel_hedge_failures": 0, "price_events_failures": 0, "price_events_unreadable": 0,
                       "rs_failures": 0, "futures_fetches": 0, "futures_cache_hits": 0, "futures_failures": 0,
                       "darkpool_fetches": 0, "darkpool_cache_hits": 0, "darkpool_failures": 0,
                       "occ_fetches": 0, "occ_failures": 0, "occ_store_failures": 0,
@@ -761,7 +764,7 @@ class AlphaBotService:
             "hedge": self.hedge_rules(),
             "premium": self.premium_rules(),
             "howto": HW.public_rules(),
-            "wheel": {**WH.public_rules(), "screen": WS.public_rules()},
+            "wheel": {**WH.public_rules(), "screen": WS.public_rules(), "hedge": WHG.public_rules()},
             "compare": OC.public_rules(),
             "deep": DR.public_rules(),
             "volume_board": VB.public_rules() | {"raw_keep": RAW_KEEP},
@@ -955,6 +958,48 @@ class AlphaBotService:
                 fetched[t] = {"fetched_at": ent[2], "age_sec": round(self.clock() - ent[0], 0), "source": ent[1].get("source")}
         body = WH.live_view(state, quotes, today=sess["date_et"])
         return clean_json({**base, **body, "fetched": fetched})
+
+    # ── 接货页「期权对冲候选」（v0.45.876，只读）：账本持仓 × 整条期权链，只显示、不写账本、不成交
+    #: 同一只票的链最多用多久；「重新拉取」也至少隔 `WHEEL_HEDGE_MIN_SEC`（一份约 1.5MB，失败也按它缓存）
+    WHEEL_HEDGE_TTL_SEC = 900.0
+    WHEEL_HEDGE_MIN_SEC = 20.0
+
+    def wheel_hedge(self, force: bool = False) -> dict:
+        """接货账本的敞口 + 每笔持股的期权结构并排（`alphabot.wheel_hedge`）。取链走 `_chain_fetch`（CBOE 陈旧时改用 Yahoo，
+        与标的页同一入口）；取不到如实带原因，不拿旧链顶上。没有推荐 / 综合分字段。演示模式不展示（同 `wheel()`）。"""
+        rules = WHG.public_rules()
+        if self.demo:
+            return clean_json({"available": False, "state_reason": "demo", "rules": rules})
+        try:
+            import sell_put_wheel as spw
+            state = spw.load_state()
+        except Exception as exc:  # noqa: BLE001 - 账本读不了如实说，不当成空账本
+            _log.warning("期权对冲候选：接货账本不可得：%s: %s", type(exc).__name__, exc)
+            return clean_json({"available": False, "state_reason": f"{type(exc).__name__}: {exc}", "rules": rules})
+        ttl = self.WHEEL_HEDGE_MIN_SEC if force else self.WHEEL_HEDGE_TTL_SEC
+        want, chains = WHG.tickers(state), {}
+        with self._lock_for("wheel_hedge"):
+            for t in want:
+                ent = self._wheel_hedge_chains.get(t)
+                if ent is None or self.clock() - ent[0] >= ttl:
+                    try:
+                        raw, why = self._chain_fetch(invalidate=True)(t, as_of=None)
+                    except Exception as exc:  # noqa: BLE001 - 一只票取链抛了不连坐别的票
+                        raw, why = None, f"exception:{type(exc).__name__}"
+                    if raw is None:
+                        self.stats["wheel_hedge_failures"] += 1
+                        _log.warning("[%s] 期权对冲候选取不到期权链：%s", t, why)
+                    ent = self._wheel_hedge_chains[t] = (self.clock(), raw, why)
+                chains[t] = (ent[1], ent[2])
+            for gone in set(self._wheel_hedge_chains) - set(want):
+                del self._wheel_hedge_chains[gone]
+        try:
+            rows = self._wheel_ledger()[1]
+        except Exception as exc:  # noqa: BLE001 - 读不了财报日 ⇒ 页面写「判不了」，不当成没有财报
+            _log.warning("期权对冲候选：卖权账本财报日读不了：%s: %s", type(exc).__name__, exc)
+            rows = {}
+        out = WHG.build(state, chains, {t: (rows.get(t) or {}).get("earnings_date") for t in want})
+        return clean_json({**out, "rules": rules})
 
     # ── 深度页证伪条件的自动核对（v0.45.777，只展示）
     def _thesis_config(self) -> Tuple[Optional[dict], Optional[str]]:

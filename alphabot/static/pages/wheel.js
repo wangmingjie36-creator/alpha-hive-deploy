@@ -2,6 +2,7 @@
 // 规则冻结在 experiments/sell_put_wheel_prereg.md；它是测量账本、不是检验——页面不给「推荐」「综合分」。
 // 数字（盈亏 / 基准 / 占用）全由服务端算好，前端只排版；会变的规则常量取自 /api/method 的 wheel.*（经 d.rules）。
 import { api, h, helpLink, num, money, panel, table, isNum, fill } from "../lib.js";
+import { renderWheelHedge } from "./wheel_hedge.js";
 import { renderWheelLive } from "./wheel_live.js";
 
 const sMoney = (v, dp = 0) => (isNum(v) ? `${v > 0 ? "+" : v < 0 ? "−" : ""}$${num(Math.abs(v), dp)}` : "—");
@@ -129,11 +130,13 @@ export async function renderWheel(root, alive) {
       d.kpis?.buyback_cost_usd ? `毛收入，买回 put 另花掉 ${money(d.kpis.buyback_cost_usd, 0)}` : ""),
     d.kpis?.n_with_mid ? kpi("按 mid 会多收", money(d.kpis.mid_gap_usd, 0), "", `${d.kpis.n_with_mid} 笔有开仓 mid（0.45.809 起）`) : null);
   const liveHost = h("div");     // 此刻浮动（v0.45.801）：另一个接口、现取 CBOE 报价，盘中自动续刷，不阻塞本页其余部分
+  const hedgeHost = h("div");    // 期权对冲候选（v0.45.876）：另一个接口、取整条期权链，只读
   fill(root, head, tabs, ...warns.map((w) => h("p", { class: "callout warn" }, w)), kpis,
     o && o.outcome === "ran" ? h("p", { class: "small muted" }, `盘中开仓 ${o.date}：${o.outcome_zh}`) : null,
     skippedBits.length ? h("p", { class: "small muted" }, `今天没开 / 没卖的：${skippedBits.join("；")}`) : null,
-    lotsPanel(d), liveHost, benchmarkPanel(d), eventsPanel(d),
+    lotsPanel(d), liveHost, hedgeHost, benchmarkPanel(d), eventsPanel(d),
     h("p", { class: "note small muted" }, "卖出按 bid、买回 put 按 ask 成交（保守）、未到期的腿按 mid 盯市，所以刚开仓那天净值会比起始略低（点差）。0.45.809 起每笔开仓另记当时的 mid，「按 mid 会多收」= 若挂 mid 成交多收的合计——能不能真按 mid 成交没有核对。"
       + "美式提前行权、保证金、分红、手续费都不建模。"));
   renderWheelLive(liveHost, alive);
+  renderWheelHedge(hedgeHost, alive);
 }
