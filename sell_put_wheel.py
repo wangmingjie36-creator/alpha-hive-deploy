@@ -1308,15 +1308,16 @@ def manual_sell_put(as_of: str, ticker: str, symbol: str, strike: float, expiry:
         cycle = f"{ticker}-{as_of}"
         if cycle in lots:
             raise ValueError(f"循环 {cycle} 已存在（同一只一天最多新开一笔）")
-        reserved_after = _reserved_puts(lots) + k * CONTRACT * n
+        spreads = ledger_io.load_jsonl(p["spreads"])      # v7：put 价差占着的担保与风险一样要算
+        reserved_after = _reserved_puts(lots) + sum(SP.collateral_usd(x) for x in spreads) + k * CONTRACT * n
         cash_after = cash + px * CONTRACT * n
         if cash_after < reserved_after:
-            raise ValueError(f"现金不够担保：开仓后现金 {cash_after:.2f} < 全部 put 担保 {reserved_after:.2f}")
+            raise ValueError(f"现金不够担保：开仓后现金 {cash_after:.2f} < 全部担保 {reserved_after:.2f}")
         # 总额度只记不挡：按最近一行净值（那一天的盯市）估，标明口径
         eq = ledger_io.load_jsonl(p["equity"])
         last = eq[-1] if eq else {}
         nav = _num(last.get("nav"))
-        held = _reserved_and_shares(lots, {"prices": last.get("prices") or {}})
+        held = _reserved_and_shares(lots, {"prices": last.get("prices") or {}}) + sum(SP.risk_usd(x) for x in spreads)
         cap = None
         if nav is not None:
             room = nav * CONFIG["total_cap_pct"] / 100.0 - held
