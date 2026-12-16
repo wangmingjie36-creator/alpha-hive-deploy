@@ -960,8 +960,10 @@ class AlphaBotService:
         return clean_json({**base, **body, "fetched": fetched})
 
     # ── 接货页「期权对冲候选」（v0.45.876，只读）：账本持仓 × 整条期权链，只显示、不写账本、不成交
-    #: 同一只票的链最多用多久；「重新拉取」也至少隔 `WHEEL_HEDGE_MIN_SEC`（一份约 1.5MB，失败也按它缓存）
+    #: 同一只票的链最多用多久；「重新拉取」也至少隔 `WHEEL_HEDGE_MIN_SEC`（一份约 1.5MB）。失败只留
+    #: `WHEEL_HEDGE_FAIL_SEC`：按成功的时长留的话，网络闪断一次，重开页面十几分钟都还是那次失败
     WHEEL_HEDGE_TTL_SEC = 900.0
+    WHEEL_HEDGE_FAIL_SEC = 60.0
     WHEEL_HEDGE_MIN_SEC = 20.0
 
     def wheel_hedge(self, force: bool = False) -> dict:
@@ -977,11 +979,12 @@ class AlphaBotService:
         except Exception as exc:  # noqa: BLE001 - 账本读不了如实说，不当成空账本
             _log.warning("期权对冲候选：接货账本不可得：%s: %s", type(exc).__name__, exc)
             return clean_json({"available": False, "state_reason": f"{type(exc).__name__}: {exc}", "rules": rules})
-        ttl = self.WHEEL_HEDGE_MIN_SEC if force else self.WHEEL_HEDGE_TTL_SEC
         want, chains = WHG.tickers(state), {}
         with self._lock_for("wheel_hedge"):
             for t in want:
                 ent = self._wheel_hedge_chains.get(t)
+                ttl = self.WHEEL_HEDGE_MIN_SEC if force else \
+                    self.WHEEL_HEDGE_FAIL_SEC if ent is not None and ent[1] is None else self.WHEEL_HEDGE_TTL_SEC
                 if ent is None or self.clock() - ent[0] >= ttl:
                     try:
                         raw, why = self._chain_fetch(invalidate=True)(t, as_of=None)

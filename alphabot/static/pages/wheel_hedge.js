@@ -7,8 +7,11 @@ const sMoney = (v, dp = 0) => (isNum(v) ? `${v > 0 ? "+" : v < 0 ? "−\u2060" :
 const tone = (v) => (isNum(v) ? (v > 0 ? "up" : v < 0 ? "down" : "") : "");
 const FLAG_TONE = { exit_below_cost: "warn", illiquid: "warn", no_downside: "warn" };
 
+// 行权价有 .5 / .25 档：不取整，免得 162.5 显示成另一档
+const strike = (v) => num(v, Number.isInteger(v) ? 0 : Number.isInteger(v * 10) ? 1 : 2);
+
 export function legText(l) {
-  return `${l.qty > 0 ? "买" : "卖"} ${Math.abs(l.qty)} 张 ${num(l.strike, Number.isInteger(l.strike) ? 0 : 1)}${l.cp === "P" ? " put" : " call"}`;
+  return `${l.qty > 0 ? "买" : "卖"} ${Math.abs(l.qty)} 张 ${strike(l.strike)}${l.cp === "P" ? " put" : " call"}`;
 }
 
 function exposureTable(d) {
@@ -16,7 +19,7 @@ function exposureTable(d) {
   const cols = [
     { label: "标的", render: (r) => h("b", {}, r.ticker) },
     { label: "构成（折合股数）", render: (r) => r.parts.map((p) => h("div", { class: "small" },
-      `${p.label}${isNum(p.strike) ? ` ${num(p.strike, 0)} · ${p.expiry}` : ""}：`,
+      `${p.label}${isNum(p.strike) ? ` ${strike(p.strike)} · ${p.expiry}` : ""}：`,
       p.reason ? h("span", { class: "chip warn" }, reasons[p.reason] || p.reason) : `${num(p.share_equiv, 0)} 股`)) },
     { label: "合计折合", cls: "r", render: (r) => (isNum(r.share_equiv) ? `${num(r.share_equiv, 0)} 股` : "—") },
     { label: "金额", cls: "r", render: (r) => money(r.usd, 0) },
@@ -49,6 +52,7 @@ function candidateBlock(c, d) {
   return h("div", {}, title,
     h("p", { class: "small muted" }, `到期 ${c.expiry}（${c.dte} 天）· 现价 ${num(c.spot, 2)} · 下面都是每 100 股（这笔持有 ${num(c.shares, 0)} 股），持有到期、以现价为起点的盈亏。`
       + (c.earnings_flag ? ` ${flags[c.earnings_flag] || c.earnings_flag}${c.earnings_date ? `（${c.earnings_date}）` : ""}。` : ` 记录里的下次财报 ${c.earnings_date}，在到期之后。`)),
+    c.held_call ? h("p", { class: "callout warn" }, `这笔持股已经卖出 ${strike(c.held_call.strike)} call（${c.held_call.expiry} 到期）。下面的盈亏没有算它：股价涨过 ${strike(c.held_call.strike)} 时，实际会比表里少。`) : null,
     c.unassigned_puts ? h("p", { class: "note small" }, `${c.ticker} 另有 ${c.unassigned_puts.n} 笔还没接货的卖出 put`
       + (isNum(c.unassigned_puts.share_equiv) ? `（现在约合 ${num(c.unassigned_puts.share_equiv, 0)} 股）` : "（折合股数算不出）") + "，不在下面这些结构之内。") : null,
     table(cols, c.structures));
