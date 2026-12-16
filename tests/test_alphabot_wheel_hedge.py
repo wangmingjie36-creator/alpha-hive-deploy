@@ -154,6 +154,18 @@ class TestNoNakedCalls:
         assert d["candidates"] == [] and [e["ticker"] for e in d["exposures"]] == ["AAA"]
 
 
+    def test_uncovered_puts_are_named_next_to_the_candidates(self):
+        """12-16 实况：NVDA 折合 195 股，而每种结构只管接来的 100 股——不写出来会被读成整只票都有保护。"""
+        st, put = _state(), _state()["lots"][0]
+        st["lots"] = [_lot(), dict(put, ticker="T")]
+        ch = _chain(_chain()["contracts"] + [_c("P", 90, 1, 1.1, delta=-0.95, sym=put["put"]["symbol"])])
+        assert H.build(st, {"T": (ch, None)})["candidates"][0]["unassigned_puts"] == {"n": 1, "share_equiv": 95.0}
+        assert H.build(st, {"T": (_chain(), None)})["candidates"][0]["unassigned_puts"] == {"n": 1, "share_equiv": None}
+        st["lots"] = [_lot()]
+        assert H.build(st, {"T": (ch, None)})["candidates"][0]["unassigned_puts"] is None
+        assert "unassigned_puts" in (STATIC / "pages" / "wheel_hedge.js").read_text(encoding="utf-8")
+
+
 class TestExposure:
     def _lots(self):
         return _state()["lots"]

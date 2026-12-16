@@ -54,7 +54,7 @@ STRUCTURES: Tuple[tuple, ...] = (
 
 REASONS: Dict[str, str] = {
     "no_chain": "期权链没取到", "no_price": "期权链里没有标的现价",
-    "no_expiry": "没有落在期限窗口内的到期日", "no_strike": "没有离目标够近、报价有效的行权价",
+    "no_expiry": "这份链里没有落在期限窗口内的到期日（走 Yahoo 备用链时只有最近几个到期日，常常够不到）", "no_strike": "没有离目标够近、报价有效的行权价",
     "strikes_not_ordered": "两条腿撞在同一档或次序反了", "shares_already_covered": "这笔持股已经卖了 call，再卖就没有股票担保",
     "no_basis": "账本里没有这笔的每股成本", "contract_missing": "期权链里没有这张合约（可能已过到期日、等结算）",
     "no_delta": "期权链没给这张合约的 Delta",
@@ -284,7 +284,10 @@ def build(state: dict, chains: Dict[str, Tuple[Optional[dict], Optional[str]]], 
         sources[tk] = {"ok": chain is not None, "reason": None if chain is not None else why,
                        **{k: (chain or {}).get(k) for k in ("as_of", "vintage_date", "session_live", "payload_last_trade_time",
                                                              "underlying_price_source")}}
-        candidates += [lot_candidates(l, chain, (earnings or {}).get(tk)) for l in mine if l.get("shares")]
+        # 同一只票还没接货的 put：下面的结构只管持股，没盖住的这部分要写在旁边（不然 100 股的保护会被读成整只票的保护）
+        puts = [p["share_equiv"] for p in exposures[-1]["parts"] if p["kind"] == "put"]
+        other = {"n": len(puts), "share_equiv": round(sum(puts), 1) if all(v is not None for v in puts) else None} if puts else None
+        candidates += [{**lot_candidates(l, chain, (earnings or {}).get(tk)), "unassigned_puts": other} for l in mine if l.get("shares")]
     return {"available": True, "nav": nav, "nav_date": (equity[-1] if equity else {}).get("date"), "exposures": exposures,
             "candidates": candidates, "sources": sources}
 
