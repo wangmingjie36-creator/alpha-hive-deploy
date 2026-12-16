@@ -1735,6 +1735,12 @@ class TestReasonTable:
         dead = set(W.SKIP_REASONS) - written
         assert not dead, f"登记了却没人写的原因码：{dead}"
 
+    def test_spread_codes_are_only_credited_where_they_are_written(self):
+        """wheel_spreads 那半是「字面量出现即算写过」：它里面必须真有这些码，且账本自己的码不会被那边白捡。"""
+        src = (REPO / "wheel_spreads.py").read_text(encoding="utf-8")
+        lits = {n.value for n in ast.walk(ast.parse(src)) if isinstance(n, ast.Constant) and isinstance(n.value, str)} & set(W.SKIP_REASONS)
+        assert {"hedge_over_budget", "thin_credit", "risk_budget"} <= lits and not lits & {"low_yield", "no_rv", "settle_deferred"}
+
     def test_scan_has_teeth(self):
         src = 'def f():\n    return None, "zzz_code"\nx = {"reason": "yyy_code"}\n'
         tree = ast.parse(src)

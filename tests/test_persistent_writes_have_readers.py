@@ -242,6 +242,8 @@ SITE_ARTIFACTS: dict = {
     # v0.45.810 盘中开仓阶段：写事件 / 持仓 / meta（last_open_run，晚上 mark 阶段读它核对）；不写净值行
     'sell_put_wheel.py::_write_events': ('sell_put_state/events.jsonl',),
     'sell_put_wheel.py::_finish_open': ('sell_put_state/lots.jsonl', 'sell_put_state/meta.json'),
+    # v0.45.877 对冲 / 牛市价差：每一轮开头自己读回（结算、盯市、占额度），Alpha Bot 接货页也读
+    'sell_put_wheel.py::_write_spreads': ('sell_put_state/spreads.jsonl',),
     'sell_put_wheel.py::record_open_outcome': ('sell_put_state/meta.json',),
     # v0.45.853 先占后跑：开跑前持锁落一笔 error 占位（last_open_run），跑成了由 _finish_open 盖成 ran
     'sell_put_wheel.py::claim_open_run': ('sell_put_state/meta.json',),
@@ -391,6 +393,8 @@ ARTIFACTS: dict = {
         'LLM 影子 A/B 每日状态（逐只标的最终分 / 方向 / 用量 / 质量判定）；llm_shadow_report 读，协议 experiments/llm_shadow_prereg.md'),
     'sell_put_state/lots.jsonl': (READ, [('sell_put_wheel.py::_paths', 'lots.jsonl')],
         '接货型卖 put 当前持仓（v0.45.720）：每轮 _run_for_date 读回、改完整份写回；读者侧 load_state 经 _paths 读'),
+    'sell_put_state/spreads.jsonl': (READ, [('sell_put_wheel.py::_paths', 'spreads.jsonl')],
+        '对冲 / 牛市价差当前持仓（v0.45.877）：每轮读回结算与盯市；load_state 给 Alpha Bot 接货页'),
     'sell_put_state/events.jsonl': (READ, [('sell_put_wheel.py::_paths', 'events.jsonl')],
         '卖出 / 作废 / 接货 / 被叫走事件流：每轮读回去重（同日重跑幂等），kpis / Alpha Bot 页读'),
     'sell_put_state/equity_curve.jsonl': (READ, [('sell_put_wheel.py::_paths', 'equity_curve.jsonl')],

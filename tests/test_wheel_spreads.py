@@ -27,7 +27,7 @@ HEDGE_EXP, BP_EXP = day(65), day(40)      # 2027-02-19 周五 / 01-25 周一（�
 
 
 def opt(cp, strike, bid, ask, exp, oi=500, iv=0.5):
-    return {"symbol": f"AAA{exp.replace('-', '')}{cp}{int(strike * 1000):08d}", "expiry": exp, "cp": cp, "strike": float(strike),
+    return {"symbol": f"AAA{exp[2:].replace('-', '')}{cp}{int(strike * 1000):08d}", "expiry": exp, "cp": cp, "strike": float(strike),
             "bid": bid, "ask": ask, "oi": oi, "iv": iv, "delta": 0.3 if cp == "C" else -0.3}
 
 
@@ -383,3 +383,55 @@ class TestPage:
         panel = {s[0]: WHG.structure(s[0], s[1], s[2], s[3], picks, 100.0, 118.0, False) for s in WHG.STRUCTURES if s[0] in ("put", "put_spread")}
         _c, _w, info = SP.pick_hedge(HEDGE, 100.0, D0, W._liquid)
         assert {c["structure"]: round(c["cost"] * 100, 2) for c in info["considered"]} == {k: v["net_cost_usd"] for k, v in panel.items()}
+
+
+def test_manual_put_respects_spread_collateral(cfg, monkeypatch):
+    """人工开仓与规则开仓同一口径：put 价差占着的 $2,000 担保不许再拿去担保新的 put。"""
+    cfg["universe"] = ["AAA"]
+    monkeypatch.setattr(W, "pick_put", lambda *a, **k: (None, "no_strike", {}))
+    run(D0, BULL_PUT)                                  # 现金 100,400、价差担保 2,000、最大亏损 1,600
+    run(D0, BULL_PUT, phase="mark")
+    kw = dict(price_source="t", price_date=D0, note="t")
+    sym = lambda k: opt("P", k, 1, 1, BP_EXP)["symbol"]
+    with pytest.raises(ValueError, match="现金不够担保"):
+        W.manual_sell_put(D0, "AAA", sym(990), 990.0, BP_EXP, 1.0, **kw)      # 只看 put 担保是够的：100,500 ≥ 99,000
+    assert W.manual_sell_put(D0, "AAA", sym(80), 80.0, BP_EXP, 1.0, **kw)["cap_check"]["held_before"] == 1600.0
+
+
+class TestOrphanAndStuck:
+    """持股先被叫走、标的又不在新开仓名单里：对冲仍要照常取链、盯市、结算；卡住了要有人知道。"""
+
+    @pytest.fixture
+    def orphan(self):
+        seed_shares()
+        run(D0, HEDGE)
+        ledger_io.write_jsonl(W._paths()["lots"], [])
+        W.reset_stats()
+
+    def test_marked_then_settled(self, orphan):
+        m = run(D0, HEDGE, phase="mark")
+        assert m["nav"] == pytest.approx(79_700 + 295) and W.stats()["chain_total"] == 1
+        r = run(day(66), [], closes={HEDGE_EXP: 80.0}, phase="mark")
+        assert r["events"][0]["realized_usd"] == 900.0 and r["cash"] == 80_900 and W.load_state()["spreads"] == []
+
+    def test_missing_chain_is_counted(self, orphan):
+        W.run_for_date(D0, contracts_fn=lambda tk, d: (None, "stale_vintage"), rv_fn=rv(), phase="mark", closes_fn=lambda *a, **k: None)
+        assert W.stats()["all_chains_missing"] is True
+
+    def test_a_settlement_stuck_for_days_reaches_the_alert(self, orphan):
+        run(day(66), [], phase="mark")
+        assert W.stats()["deferred_alert"] is False
+        run(day(70), [], phase="mark")
+        assert W.stats()["max_deferred_days"] == 4 and W.stats()["deferred_alert"] is True
+
+
+def test_method_endpoint_carries_the_spread_rules():
+    """帮助页的规则数字全从这里取；少了这一块整段显示「—」。"""
+    sp = WH.public_rules()["spreads"]
+    need = {"hedge_long_pct", "hedge_short_pct", "hedge_dte_range", "hedge_max_cost_pct", "hedge_year_cap_pct", "bull_put_short_pct",
+            "bull_put_long_pct", "bull_put_dte_range", "bull_put_min_credit_pct", "bull_call_long_pct", "bull_call_short_pct",
+            "bull_call_dte_range", "bull_call_max_debit_pct", "trend_window", "bull_max_loss_nav_pct"}
+    import re
+    from pathlib import Path
+    used = set(re.findall(r"\bsp\.(\w+)", (Path(__file__).resolve().parent.parent / "alphabot/static/pages/help.js").read_text(encoding="utf-8")))
+    assert used == need and need <= set(sp)
