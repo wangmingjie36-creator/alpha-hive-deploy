@@ -49,6 +49,8 @@ function candidateBlock(c, d) {
   return h("div", {}, title,
     h("p", { class: "small muted" }, `到期 ${c.expiry}（${c.dte} 天）· 现价 ${num(c.spot, 2)} · 下面都是每 100 股（这笔持有 ${num(c.shares, 0)} 股），持有到期、以现价为起点的盈亏。`
       + (c.earnings_flag ? ` ${flags[c.earnings_flag] || c.earnings_flag}${c.earnings_date ? `（${c.earnings_date}）` : ""}。` : ` 记录里的下次财报 ${c.earnings_date}，在到期之后。`)),
+    c.unassigned_puts ? h("p", { class: "note small" }, `${c.ticker} 另有 ${c.unassigned_puts.n} 笔还没接货的卖出 put`
+      + (isNum(c.unassigned_puts.share_equiv) ? `（现在约合 ${num(c.unassigned_puts.share_equiv, 0)} 股）` : "（折合股数算不出）") + "，不在下面这些结构之内。") : null,
     table(cols, c.structures));
 }
 

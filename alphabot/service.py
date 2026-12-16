@@ -966,7 +966,8 @@ class AlphaBotService:
 
     def wheel_hedge(self, force: bool = False) -> dict:
         """接货账本的敞口 + 每笔持股的期权结构并排（`alphabot.wheel_hedge`）。取链走 `_chain_fetch`（CBOE 陈旧时改用 Yahoo，
-        与标的页同一入口）；取不到如实带原因，不拿旧链顶上。没有推荐 / 综合分字段。演示模式不展示（同 `wheel()`）。"""
+        与标的页同一入口）；取不到如实带原因，不拿旧链顶上；
+        每次都先清进程内 CBOE 缓存（不清会拿 4 小时内的旧链算），请求量由上面的 TTL 管。没有推荐 / 综合分字段。演示模式不展示（同 `wheel()`）。"""
         rules = WHG.public_rules()
         if self.demo:
             return clean_json({"available": False, "state_reason": "demo", "rules": rules})
