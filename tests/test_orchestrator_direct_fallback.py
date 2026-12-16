@@ -132,9 +132,32 @@ def _failure_lines(stdout):
     return retries + final
 
 
+#: 本机回环连接周期性卡住时的样子（v0.45.875：2026-12-14 实测恰好每 63 秒一次、超过 3 秒，与 pytest / 编排器无关）。
+_LOOPBACK_STALL = "端口连不上（TimeoutError"
+
+
+def _run_without_stall(proxy_setting, run=_run, attempts=3):
+    """跑代理段；撞上回环卡顿就整次重跑。断言不放宽：每次都超时 ⇒ 原样返回，让调用方红。"""
+    for _ in range(attempts):
+        _, stdout = run(proxy_setting)
+        if _LOOPBACK_STALL not in stdout:
+            break
+    return stdout
+
+
+@pytest.mark.parametrize("stalls, expect_runs, clean", [(0, 1, True), (1, 2, True), (99, 3, False)])
+def test_stall_retry_is_bounded_and_never_hides_a_persistent_timeout(stalls, expect_runs, clean):
+    runs = []
+
+    def run(url):
+        runs.append(url)
+        return None, f"x {_LOOPBACK_STALL}: timed out）" if len(runs) <= stalls else "x HTTPS 隧道不可用（…）"
+    assert (_LOOPBACK_STALL not in _run_without_stall("u", run)) is clean and len(runs) == expect_runs
+
+
 def test_probe_failure_logs_port_reason():
     """v0.45.848：端口拒连 ⇒ 每次重探与最后一行都写明是哪一层、什么异常。"""
-    _, stdout = _run("http://127.0.0.1:9")
+    stdout = _run_without_stall("http://127.0.0.1:9")
     for ln in _failure_lines(stdout):
         assert "端口连不上（ConnectionRefusedError" in ln, ln
 
@@ -157,7 +180,7 @@ def test_probe_failure_logs_tunnel_reason():
 
     threading.Thread(target=serve, daemon=True).start()
     try:
-        _, stdout = _run(f"http://127.0.0.1:{srv.getsockname()[1]}")
+        stdout = _run_without_stall(f"http://127.0.0.1:{srv.getsockname()[1]}")
     finally:
         srv.close()
     for ln in _failure_lines(stdout):
