@@ -6,6 +6,8 @@
   1. **敞口**：每只标的折合多少股（持股 + 卖出 put / call 按现在的 Delta 折算）、合多少钱、跌 10% 大约亏多少；
   2. **候选**：对每一笔接来的持股，按**每 100 股**并排几种期权结构的成本与到期盈亏。
 
+v0.45.877 起账本会自动对冲（`wheel_spreads.pick_hedge`，只在保护性 put / put 价差里选）；本面板仍然不成交，只并排更多结构。
+
 **只读、只摆事实：没有推荐 / 胜出 / 综合分字段**，顺序固定（`STRUCTURES`）、不按效果排序；不写账本、不成交。要做纸面成交先写预注册。
 
 口径
@@ -26,15 +28,16 @@ from datetime import date
 from typing import Dict, List, Optional, Sequence, Tuple
 
 import sell_put_wheel as W
+import wheel_spreads as SP
 
 VERSION = "wheel_hedge_v1"
 CONTRACT = 100
 
 #: 全是**主观常数、未经检验**。改任何一项 ⇒ 面板上「同一种结构」换了含义，版本条目要写。
 RULES: Dict[str, object] = {
-    "dte_range": (45, 90), "target_dte": 60,
-    "long_put_pct": 92.0,         # 保护腿：现价的 92%
-    "short_put_pct": 75.0,        # 价差里卖出的那条：现价的 75%
+    "dte_range": SP.CONFIG["hedge_dte_range"], "target_dte": SP.CONFIG["hedge_target_dte"],
+    "long_put_pct": SP.CONFIG["hedge_long_pct"],      # 保护腿；v0.45.877 起与账本自动对冲同一份比例
+    "short_put_pct": SP.CONFIG["hedge_short_pct"],    # 价差里卖出的那条
     "repair_long_call_pct": 100.0, "repair_short_call_pct": 117.0,
     "strike_tol_pct": 4.0,        # 最近一档离目标超过现价的这个比例 ⇒ 没有合适的行权价（「最近」≠「够近」）
     "cost_call_max_gap_pct": 10.0,  # 成本线 call 最多比底线高现价的这个比例
@@ -90,7 +93,7 @@ def public_rules() -> dict:
 
 # ── 敞口 ────────────────────────────────────────────────────────────────────────────
 
-def exposure(lots: Sequence[dict], chain: Optional[dict], nav: Optional[float]) -> dict:
+def exposure(lots: Sequence[dict], chain: Optional[dict], nav: Optional[float], spreads: Sequence[dict] = ()) -> dict:
     """一只标的的全部持仓折合多少股。任一条腿折不出来 ⇒ 合计 None（不拿能算的那部分冒充合计）。"""
     spot = _num((chain or {}).get("underlying_price"))
     by_symbol = {c.get("symbol"): c for c in (chain or {}).get("contracts") or []}
@@ -107,6 +110,15 @@ def exposure(lots: Sequence[dict], chain: Optional[dict], nav: Optional[float]) 
             delta = _num((c or {}).get("delta"))
             parts.append({"kind": key, "label": f"卖出 {n} 张 {key}", "strike": _num(leg.get("strike")), "expiry": leg.get("expiry"),
                           "share_equiv": _r(-delta * CONTRACT * n, 1) if delta is not None else None,
+                          "reason": None if delta is not None else ("no_chain" if not by_symbol else
+                                                                    "contract_missing" if c is None else "no_delta")})
+    for x in spreads:
+        for leg in x["legs"]:
+            n, c = int(leg["qty"]) * int(x["contracts"]), by_symbol.get(leg["symbol"])
+            delta = _num((c or {}).get("delta"))
+            parts.append({"kind": x["kind"], "label": f"{SP.STRUCTURE_ZH.get(x['structure'], x['structure'])}：{'买入' if n > 0 else '卖出'} {abs(n)} 张 {'put' if leg['cp'] == 'P' else 'call'}",
+                          "strike": _num(leg["strike"]), "expiry": x["expiry"],
+                          "share_equiv": _r(delta * CONTRACT * n, 1) if delta is not None else None,
                           "reason": None if delta is not None else ("no_chain" if not by_symbol else
                                                                     "contract_missing" if c is None else "no_delta")})
     vals = [p["share_equiv"] for p in parts]
@@ -282,18 +294,21 @@ def build(state: dict, chains: Dict[str, Tuple[Optional[dict], Optional[str]]], 
     for tk in tickers(state):
         chain, why = (chains or {}).get(tk) or (None, "not_fetched")
         mine = [l for l in lots if l.get("ticker") == tk]
-        exposures.append({"ticker": tk, **exposure(mine, chain, nav)})
+        held = [x for x in state.get("spreads") or [] if x.get("ticker") == tk]
+        exposures.append({"ticker": tk, **exposure(mine, chain, nav, held)})
         sources[tk] = {"ok": chain is not None, "reason": None if chain is not None else why,
                        **{k: (chain or {}).get(k) for k in ("as_of", "vintage_date", "session_live", "payload_last_trade_time",
                                                              "underlying_price_source")}}
         # 同一只票还没接货的 put：下面的结构只管持股，没盖住的这部分要写在旁边（不然 100 股的保护会被读成整只票的保护）
         puts = [p["share_equiv"] for p in exposures[-1]["parts"] if p["kind"] == "put"]
         other = {"n": len(puts), "share_equiv": round(sum(puts), 1) if all(v is not None for v in puts) else None} if puts else None
-        candidates += [{**lot_candidates(l, chain, (earnings or {}).get(tk)), "unassigned_puts": other} for l in mine if l.get("shares")]
+        candidates += [{**lot_candidates(l, chain, (earnings or {}).get(tk)), "unassigned_puts": other,
+                        "held_hedge": next(({"name": SP.STRUCTURE_ZH.get(x["structure"], x["structure"]), "expiry": x["expiry"]} for x in held
+                                            if x["kind"] == "hedge" and x.get("for_cycle") == (l.get("cycle") or l["ticker"])), None)} for l in mine if l.get("shares")]
     return {"available": True, "nav": nav, "nav_date": (equity[-1] if equity else {}).get("date"), "exposures": exposures,
             "candidates": candidates, "sources": sources}
 
 
 def tickers(state: dict) -> List[str]:
     """有持仓的标的（按账本里第一次出现的顺序）——只为它们取链。"""
-    return list(dict.fromkeys(l["ticker"] for l in (state.get("lots") or []) if l.get("ticker"))) if state.get("available") else []
+    return list(dict.fromkeys(l["ticker"] for l in [*(state.get("lots") or []), *(state.get("spreads") or [])] if l.get("ticker"))) if state.get("available") else []

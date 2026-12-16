@@ -27,9 +27,10 @@ import math
 import threading
 from datetime import date
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 import ledger_io
+import wheel_spreads as SP
 from hive_logger import PATHS
 
 _log = logging.getLogger(__name__)
@@ -59,7 +60,9 @@ CONFIG: Dict[str, Any] = {
     "min_oi": 100,
     # v2：期权要比实际波动「贵」才卖——合约 IV ÷ 标的 RV 低于它不开（主观门槛，未经检验）
     "rv_window": 30,                 # RV = 最近 30 个日收益（31 个分红复权收盘，yfinance）的年化标准差，同 `vrp_signal.realized_vol_from_closes`
-    "min_iv_rv": 1.0,
+    "min_iv_rv": 1.0,                # v7 起只管 covered call
+    # v7（用户 2026-12-16 定）：卖 put 去掉 IV ÷ RV 门槛（0 = 不设）；综合分公式不变，年化下限照旧。反转了 v6「大跌后观望」的效果
+    "put_min_iv_rv": 0.0,
     # v6（用户 2026-12-07 定「按 A 方案改，加年化下限」、选 15%、put 与 covered call 都加）：年化权利金低于它的合约不开
     # （put 按行权价、call 按现价算年化，同 `score_put`）。缘由：大跌后 30 日 RV 被一两天跳空顶高，IV ÷ RV 门槛只放
     # 最深虚值的翼过线（12-04 NVDA 60P 年化 1.7%、2 张占担保 $12,000 只收 $24）。门槛本身保留；15% 是主观设定，未经检验
@@ -70,19 +73,23 @@ CONFIG: Dict[str, Any] = {
     # v5（用户 2026-12-02 定「没有价值的自动平仓」「赚到权利金 90%」）：盘中那一轮、开新仓之前，未到期 put 的买回价（ask）
     # ≤ 开仓权利金 × (1 − put_close_profit_pct%) ⇒ 按 ask 买回，那一圈结束。只管 put，不管 covered call；没有止损
     "put_close_profit_pct": 90.0,
+    # v7（用户 2026-12-16 定）：除了卖 put / covered call 还自动开哪几种（`wheel_spreads.KINDS`；空 = 都不开，已开的照常结算）。
+    # 每种的比例 / 期限 / 预算在 `wheel_spreads.CONFIG`
+    "spread_kinds": ("hedge", "bull_put", "bull_call"),
 }
 
 def public_rules() -> dict:
     """页面 / 帮助页用的规则常量（取 CONFIG 当下的值，前端不另抄）。元组转列表以便 JSON。"""
     keys = ("universe", "accept_price", "placeholder_otm_pct", "starting_capital", "total_cap_pct", "sizing",
-            "put_dte_range", "call_dte_range", "call_min_rise_pct", "max_spread_pct", "min_oi", "rv_window", "min_iv_rv",
-            "min_annual_yield_pct", "rank_by", "put_close_profit_pct")
-    return {k: (list(CONFIG[k]) if isinstance(CONFIG[k], tuple) else (dict(CONFIG[k]) if isinstance(CONFIG[k], dict)
-                                                                      else CONFIG[k])) for k in keys}
+            "put_dte_range", "call_dte_range", "call_min_rise_pct", "max_spread_pct", "min_oi", "rv_window", "min_iv_rv", "put_min_iv_rv",
+            "min_annual_yield_pct", "rank_by", "put_close_profit_pct", "spread_kinds")
+    return {**{k: (list(CONFIG[k]) if isinstance(CONFIG[k], tuple) else (dict(CONFIG[k]) if isinstance(CONFIG[k], dict)
+                                                                         else CONFIG[k])) for k in keys},
+            "spreads": SP.public_rules()}
 
 
 #: 口径世代（手写常量，只在账本口径变时改）
-_VERSION = "0.45.860"          # v6：put / covered call 加年化下限（低于 min_annual_yield_pct 不开）；0.45.850 = v5：put 赚到权利金 90% 自动买回；0.45.810 = v4：开仓挪到盘中美东 15:30、按那一刻的报价成交；v3.2：新开仓只剩 NVDA；0.45.747 = v3.1：允许加仓（一只多个循环）；0.45.746 = v3：总额度按综合分装满、covered call 涨 5% 才卖且按综合分选；0.45.742 = v2；0.45.720 = v1
+_VERSION = "0.45.877"          # v7：卖 put 去掉 IV÷RV 门槛、持股自动对冲、牛市价差；0.45.860 = v6：put / covered call 加年化下限（低于 min_annual_yield_pct 不开）；0.45.850 = v5：put 赚到权利金 90% 自动买回；0.45.810 = v4：开仓挪到盘中美东 15:30、按那一刻的报价成交；v3.2：新开仓只剩 NVDA；0.45.747 = v3.1：允许加仓（一只多个循环）；0.45.746 = v3：总额度按综合分装满、covered call 涨 5% 才卖且按综合分选；0.45.742 = v2；0.45.720 = v1
 CONTRACT = 100
 
 
@@ -159,6 +166,14 @@ SKIP_REASONS = {
     "bad_quote": "报价不合格（ask 缺失 / 倒挂）",
     "wide_spread": "点差超过上限",
     "low_oi": "未平仓量低于下限",
+    "no_spread_strike": "凑不齐离目标够近、报价合格的行权价",
+    "hedge_over_budget": "每种保护的花费都超过单次预算",
+    "hedge_year_cap": "这笔持股近 365 天的对冲花费到上限了",
+    "no_trend": "算不出均线（日线不够或没取到），判不了趋势",
+    "below_trend": "最近收盘低于均线，不开看涨的价差",
+    "thin_credit": "收到的权利金相对价差宽度太薄",
+    "pricey_debit": "付出的权利金相对价差宽度太贵",
+    "risk_budget": "开一张的最大亏损就超过单笔风险上限",
     "total_cap": "总担保额度剩下的不够一张",
     "no_cash": "现金不够担保",
     "no_call_strike": "没有不低于成本底线、也不低于现价的 call",
@@ -233,7 +248,7 @@ def rv_asof(closes: Optional[Dict[str, float]], as_of: str, completed: Optional[
     悄悄往前挪一天算一个「看起来正常」的数（v0.45.742 两边各截各的，正是这样对不上的）。
     返回 (RV % | None, {"end", "expected", "n", "close", "why"})；why 为 None = 算出来了。`close` = 截止场次那一根收盘
     （v0.45.746：covered call「涨没涨」只看它——与 RV 同一份日线、同一个场次，末根不对就没有）。"""
-    meta: dict = {"end": None, "expected": None, "n": 0, "close": None, "why": None}
+    meta: dict = {"end": None, "expected": None, "n": 0, "close": None, "sma": None, "why": None}
     if not completed:
         return None, {**meta, "why": "session_unknown"}
     exp = expected_session(min(str(as_of)[:10], str(completed)[:10]))
@@ -248,6 +263,9 @@ def rv_asof(closes: Optional[Dict[str, float]], as_of: str, completed: Optional[
     if meta["end"] != exp:
         return None, {**meta, "why": "closes_lag"}
     meta["close"] = _pos(closes[days[-1]])
+    tail = [_pos(closes[d]) for d in days[-int(SP.CONFIG["trend_window"]):]]          # v7：牛市价差的趋势条件，同一份日线、同一个截止场次
+    if len(tail) == int(SP.CONFIG["trend_window"]) and all(v is not None for v in tail):
+        meta["sma"] = round(sum(tail) / len(tail), 4)
     rv = rv_from_closes(closes, exp)
     if rv is None:
         return None, {**meta, "why": "too_few_closes"}
@@ -266,7 +284,7 @@ def score_put(c: dict, dte: int, rv_pct: float, base: Optional[float] = None) ->
 
 
 def _best_by_score(cands: List[dict], window: Dict[str, int], rv: float,
-                   base: Optional[float]) -> Tuple[Optional[Tuple[dict, Tuple[float, float, float]]], Optional[str]]:
+                   base: Optional[float], min_iv_rv: float) -> Tuple[Optional[Tuple[dict, Tuple[float, float, float]]], Optional[str]]:
     """候选里取综合分最高的一张（put / call 共用）：要合格、有 IV、IV/RV ≥ 门槛、年化 ≥ 下限（v6）；同分取更晚到期、再取更高行权价。
     都不合格 ⇒ (None, 候选顺序里第一张的原因)。"""
     best, best_key, first_reason = None, None, None
@@ -279,7 +297,7 @@ def _best_by_score(cands: List[dict], window: Dict[str, int], rv: float,
         if s is None:
             first_reason = first_reason or "no_iv"
             continue
-        if s[2] < CONFIG["min_iv_rv"] - 1e-12:
+        if s[2] < min_iv_rv - 1e-12:
             first_reason = first_reason or "iv_below_rv"
             continue
         if s[1] < CONFIG["min_annual_yield_pct"] - 1e-12:              # v6：年化下限（恰好等于下限算过）
@@ -294,7 +312,7 @@ def _best_by_score(cands: List[dict], window: Dict[str, int], rv: float,
 def pick_put(contracts: List[dict], spot: float, accept: Optional[float], as_of: str,
              rv_pct: Optional[float] = None) -> Tuple[Optional[dict], Optional[str], dict]:
     """卖哪一张 put（v2，用户 2026-11-06 定）：候选 = 期限窗口内**所有**到期日 × **不高于接货价**的行权价，
-    要合格（bid / 点差 / OI）、有 IV、且 IV ÷ RV ≥ 门槛、年化 ≥ 下限（v6，`low_yield`）；在候选里取**综合分（年化 × IV/RV）最高**的那一张
+    要合格（bid / 点差 / OI）、有 IV、年化 ≥ 下限（v6，`low_yield`）；v7 起不设 IV ÷ RV 门槛（`put_min_iv_rv` = 0）；在候选里取**综合分（年化 × IV/RV）最高**的那一张
     （同分取更晚到期、再取更高行权价，结果与输入顺序无关）。
 
     返回 (选中的合约 | None, 没选中的原因码 | None, 附加信息)。附加信息带 accept_price / source / rv_pct，选中时另带
@@ -317,7 +335,7 @@ def pick_put(contracts: List[dict], spot: float, accept: Optional[float], as_of:
         return None, "no_strike", info
     if rv is None:
         return None, "no_rv", info
-    best, why = _best_by_score(cands, window, rv, None)
+    best, why = _best_by_score(cands, window, rv, None, CONFIG["put_min_iv_rv"])
     if best is None:
         return None, why, info
     c, (score, ay, ratio) = best
@@ -356,7 +374,7 @@ def pick_call(contracts: List[dict], basis_floor: float, spot: Optional[float], 
         return None, "no_call_strike", info
     if rv is None:
         return None, "no_rv", info
-    best, why = _best_by_score(cands, window, rv, px)
+    best, why = _best_by_score(cands, window, rv, px, CONFIG["min_iv_rv"])
     if best is None:
         return None, why, info
     c, (score, ay, ratio) = best
@@ -426,6 +444,7 @@ def _state_dir() -> Path:
 def _paths() -> Dict[str, Path]:
     d = _state_dir()
     return {"dir": d, "lots": d / "lots.jsonl", "events": d / "events.jsonl", "equity": d / "equity_curve.jsonl",
+            "spreads": d / "spreads.jsonl",
             "meta": d / "meta.json"}
 
 
@@ -450,7 +469,7 @@ def _load_meta() -> Dict:
 
 
 def _config_snapshot() -> Dict:
-    return {k: (list(v) if isinstance(v, tuple) else (dict(v) if isinstance(v, dict) else v)) for k, v in CONFIG.items()}
+    return {"spreads": SP.public_rules()} | {k: (list(v) if isinstance(v, tuple) else (dict(v) if isinstance(v, dict) else v)) for k, v in CONFIG.items()}
 
 
 # ═══════════════════════════ 失败登记（源头计数，扫描摘要 / 告警读它） ═══════════════════════════
@@ -645,6 +664,7 @@ def _run_for_date(as_of: str, contracts_fn, closes_fn, rv_fn, phase: str = "full
         meta["starting_date"] = as_of
     # v3.1（v0.45.747，用户 11-06「允许加仓」）：一只可同时有多个循环 ⇒ 持仓按**循环**（`cycle` = 标的-开仓日）索引，不再按标的
     lots: Dict[str, Dict] = {_lot_key(r): r for r in ledger_io.load_jsonl(p["lots"])}
+    spreads: List[Dict] = ledger_io.load_jsonl(p["spreads"])      # v7：对冲 / 牛市价差，几条腿一起开、一起结算
     events: List[Dict] = []
     skipped: List[Dict] = []
     deferred: List[Dict] = []
@@ -741,6 +761,34 @@ def _run_for_date(as_of: str, contracts_fn, closes_fn, rv_fn, phase: str = "full
                 lot["call"] = None
         if lot.get("state") == "closed":
             lots.pop(key, None)
+
+    for pos in list(spreads):
+        if (_dte(as_of, pos["expiry"]) or 0) >= 0:      # 与上面同一口径：到期日当天不结
+            continue
+        tk, sess = pos["ticker"], _settle_session(pos["expiry"])
+        try:
+            raw = closes_fn(tk, pos["expiry"], as_of=as_of)
+        except TypeError:
+            raw = closes_fn(tk, pos["expiry"])
+        except Exception as exc:  # noqa: BLE001
+            _log.warning("[SellPutWheel] %s 价差结算取收盘失败: %s", tk, exc)
+            raw = None
+        close = _resolve_close(raw, sess)
+        if close["price"] is None:
+            pos["settle_deferred_since"] = pos.get("settle_deferred_since") or as_of
+            pos["settle_deferred_reason"] = close.get("reason")
+            deferred.append({"ticker": tk, "leg": pos["kind"], "expiry": pos["expiry"], "reason": close.get("reason")})
+            continue
+        n = int(pos["contracts"])
+        value = round(SP.value_at(pos["legs"], close["price"]) * CONTRACT * n, 2)
+        cash += value
+        spreads.remove(pos)
+        events.append({"date": as_of, "ticker": tk, "event": "spread_settled", "kind": pos["kind"], "structure": pos["structure"],
+                       "cycle": pos["cycle"], "for_cycle": pos.get("for_cycle"), "expiry": pos["expiry"], "contracts": n,
+                       "legs": [{k: l[k] for k in ("symbol", "cp", "strike", "qty", "price")} for l in pos["legs"]],
+                       "close": close["price"], "settle_session": sess, "net_cost_usd": pos["net_cost_usd"],
+                       "settle_value_usd": value, "realized_usd": round(value - pos["net_cost_usd"], 2),
+                       "rule_version": pos.get("rule_version")})
 
     # ── (a') 自动买回（v5，v0.45.850）：在开新仓之前，释放的担保额度当天其他标的可用 ──
     # 判不了的（链没取到 / 不是盘中报价 / 报价坏）进 close_unjudged——不沿用旧 mark；「没到门槛」是常态，不记。
@@ -854,6 +902,64 @@ def _run_for_date(as_of: str, contracts_fn, closes_fn, rv_fn, phase: str = "full
                        "premium": c["bid"], "contracts": n, "cycle": lot["cycle"], "delta": c.get("delta"),
                        "basis_floor": lot["shares"]["basis"], "spread_pct": round(_spread_pct(c) * 100, 2), **extra})
 
+    # ── (b″) 对冲没有保护的持股（v7）：先于卖 put，现金先留给保护 ──
+    def open_chain(tk: str, leg: str) -> Optional[dict]:
+        """能拿来开仓的链（当天、盘中、有现价）；不能 ⇒ 记一条 skipped、返回 None。结算延期的标的也不开。"""
+        row = {"ticker": tk, "leg": leg}
+        if any(x["ticker"] == tk for x in deferred):
+            skipped.append({**row, "reason": "settle_deferred"})
+            return None
+        ch = chain(tk)
+        if not ch:
+            skipped.append({**row, "reason": "no_chain", "detail": why_no_chain.get(tk)})
+            return None
+        if phase == "open" and not intraday_ok(ch, as_of):
+            skipped.append({**row, "reason": "quote_not_intraday",
+                            "detail": f"session_live={ch.get('session_live')} vintage={ch.get('vintage_date')}"})
+            return None
+        if _pos(ch.get("underlying_price")) is None:
+            skipped.append({**row, "reason": "no_price"})
+            return None
+        return ch
+
+    def open_spread(tk: str, kind: str, pick: dict, n: int, ch: dict, cycle: str, **extra) -> None:
+        nonlocal cash
+        cost = round(SP.net_cost(pick["legs"]) * CONTRACT * n, 2)
+        cash -= cost
+        base = {"ticker": tk, "kind": kind, "structure": pick["structure"], "cycle": cycle, "contracts": n,
+                "expiry": pick["expiry"], "net_cost_usd": cost,
+                "max_loss_usd": round(SP.max_loss(pick["legs"]) * CONTRACT * n, 2), "spot_at_open": _pos(ch.get("underlying_price")),
+                "dte_at_open": pick["dte"], "quote_time": ch.get("payload_last_trade_time"), "phase": phase,
+                "rule_version": _VERSION, **extra}
+        spreads.append({**base, "opened_on": as_of,
+                        "legs": [{**l, "last_mark": (l["bid"] + l["ask"]) / 2.0, "last_mark_date": as_of, "stale_days": 0}
+                                 for l in pick["legs"]]})
+        events.append({"date": as_of, "event": "spread_opened", **base, "legs": pick["legs"]})
+
+    def reserved_cash() -> float:
+        return _reserved_puts(lots) + sum(SP.collateral_usd(x) for x in spreads)
+
+    for lot in (list(lots.values()) if phase != "mark" and "hedge" in CONFIG["spread_kinds"] else ()):
+        tk, key = lot["ticker"], _lot_key(lot)
+        if not lot.get("shares") or any(x["kind"] == "hedge" and x.get("for_cycle") == key for x in spreads):
+            continue
+        ch = open_chain(tk, "hedge")
+        if ch is None:
+            continue
+        n_sh, spot = int(lot["shares"]["n"]), _pos(ch["underlying_price"])
+        n = n_sh // CONTRACT
+        cap = lot["shares"]["assigned_price"] * n_sh * float(SP.CONFIG["hedge_year_cap_pct"]) / 100.0
+        spent = SP.hedge_spent(ledger_io.load_jsonl(p["events"]) + events, key, as_of)
+        pick, why, info = SP.pick_hedge(ch["contracts"], spot, as_of, _liquid, year_room=(cap - spent) / n_sh)
+        if pick is None:
+            skipped.append({"ticker": tk, "leg": "hedge", "cycle": key, "reason": why, **info})
+            continue
+        if cash - reserved_cash() < SP.net_cost(pick["legs"]) * n_sh - 1e-9:
+            skipped.append({"ticker": tk, "leg": "hedge", "cycle": key, "reason": "no_cash", **info})
+            continue
+        open_spread(tk, "hedge", pick, n, ch, f"{key}/hedge-{as_of}", for_cycle=key, considered=info["considered"],
+                    year_spent_before_usd=round(spent, 2), year_cap_usd=round(cap, 2))
+
     # ── (b') 卖 put（无仓的标的）：按综合分（年化 × IV/RV）从高到低排，逐只判额度 ──
     cands: List[Tuple[float, str, dict, dict]] = []
     for tk in (CONFIG["universe"] if phase != "mark" else ()):
@@ -890,10 +996,11 @@ def _run_for_date(as_of: str, contracts_fn, closes_fn, rv_fn, phase: str = "full
     cands.sort(key=lambda x: -x[0])
     # 额度按**当天**的价估：要在候选取完链之后算（v0.45.752：原先在取链前算，持股 + 未到期 call 的那只卖 call 那步不取链 ⇒
     # 持股按接货价、call 负债按旧 mark 计，股价大涨后少算持股市值、多开一笔）。取链只取一次；没取过链的持仓仍用已记的价 / mark
-    meta_nav = _nav_estimate(cash, lots, chains, chain) if cands else None
+    meta_nav = _nav_estimate(cash, lots, chains, chain, spreads=spreads) if cands else None
     for _score, tk, c, info in cands:
-        n_cap, n_cash = put_size(c["strike"], c["bid"], meta_nav["nav"], _reserved_and_shares(lots, meta_nav),
-                                 cash, _reserved_puts(lots))
+        n_cap, n_cash = put_size(c["strike"], c["bid"], meta_nav["nav"],
+                                 _reserved_and_shares(lots, meta_nav) + sum(SP.risk_usd(x) for x in spreads),
+                                 cash, reserved_cash())
         if n_cap < 1:
             skipped.append({"ticker": tk, "leg": "put", "reason": "total_cap", "strike": c["strike"]})
             continue
@@ -923,18 +1030,47 @@ def _run_for_date(as_of: str, contracts_fn, closes_fn, rv_fn, phase: str = "full
                        "quote_time": chains[tk].get("payload_last_trade_time") if chains.get(tk) else None,
                        "phase": phase})
 
+    # ── (b‴) 牛市价差（v7）：排在卖 put 之后，用剩下的额度；每只每种同时只持一笔 ──
+    for tk in (CONFIG["universe"] if phase != "mark" else ()):
+        for kind in (k for k in SP.BULL_KINDS if k in CONFIG["spread_kinds"]):
+            cycle = f"{tk}-{kind}-{as_of}"
+            if any(x["ticker"] == tk and x["kind"] == kind for x in spreads):
+                continue
+            ch = open_chain(tk, kind)
+            if ch is None:
+                continue
+            _rv, rv_meta, why_rv = fetch_rv(tk)
+            up = SP.trend_ok(rv_meta.get("close"), rv_meta.get("sma"))
+            if not up:
+                skipped.append({"ticker": tk, "leg": kind, "reason": "no_trend" if up is None else "below_trend",
+                                "close": rv_meta.get("close"), "sma": rv_meta.get("sma"),
+                                "detail": why_rv if up is None else f"收盘 {rv_meta['close']:.2f} < {SP.CONFIG['trend_window']} 日均线 {rv_meta['sma']:.2f}"})
+                continue
+            pick, why = SP.pick_bull(kind, ch["contracts"], _pos(ch["underlying_price"]), as_of, _liquid)
+            if pick is None:
+                skipped.append({"ticker": tk, "leg": kind, "reason": why})
+                continue
+            nav_now = _nav_estimate(cash, lots, chains, chain, spreads=spreads)
+            room = (nav_now["nav"] * CONFIG["total_cap_pct"] / 100.0 - _reserved_and_shares(lots, nav_now)
+                    - sum(SP.risk_usd(x) for x in spreads))
+            n, why = SP.bull_size(pick["legs"], nav_now["nav"], room, cash - reserved_cash())
+            if n < 1:
+                skipped.append({"ticker": tk, "leg": kind, "reason": why})
+                continue
+            open_spread(tk, kind, pick, n, ch, cycle, close=rv_meta["close"], sma=rv_meta["sma"], close_session=rv_meta.get("end"))
+
     if phase == "open":
         # 只为判买回而取的链不进「整批取不到」的计数：名单外持仓取得到会掩盖名单那只断了（反过来也会误报）
         close_only = close_tks - set(CONFIG["universe"]) - {l["ticker"] for l in lots.values() if l.get("shares")}
         return _finish_open(as_of, p, meta, cash, lots, events, skipped, deferred, chains, why_no_chain,
-                            close_unjudged, close_only, {tk: rec for tk, (_q, rec) in buy_fb.items()})
+                            close_unjudged, close_only, {tk: rec for tk, (_q, rec) in buy_fb.items()}, spreads=spreads)
 
     # ── (c) 盯市与净值 ──
     if phase == "mark":
         _check_open_ran(as_of, meta)
     mark_fb: Dict[str, Dict] = {}
     nav_info = _nav_estimate(cash, lots, chains, chain, mark=True, as_of=as_of, mark_quote=fallback_quote_fn,
-                             why_no_chain=why_no_chain, fallback_log=mark_fb)
+                             why_no_chain=why_no_chain, fallback_log=mark_fb, spreads=spreads)
     # 同日重跑：腿当天已由备用源盯过就不再问（见 `_fallback_quotes`），那次的报价时间只在上一轮的记录里——原样沿用，
     # 否则重跑会把它写成空，meta.json 不再逐字节幂等
     prev_run = meta.get("last_run") or {}
@@ -949,7 +1085,8 @@ def _run_for_date(as_of: str, contracts_fn, closes_fn, rv_fn, phase: str = "full
     fetched = dict(chains)          # v3.2：名单外仍有持仓的标的（XOM / WMT）也要取链盯市，取不到同样算数
     n_missing = sum(1 for v in fetched.values() if v is None)
     max_def = max([(_dte(l[k]["settle_deferred_since"], as_of) or 0) for l in lots.values() for k in ("put", "call")
-                   if l.get(k) and l[k].get("settle_deferred_since")] or [0])
+                   if l.get(k) and l[k].get("settle_deferred_since")]
+                  + [(_dte(x["settle_deferred_since"], as_of) or 0) for x in spreads if x.get("settle_deferred_since")] or [0])
     _note(chain_total=len(fetched), chain_missing=n_missing, max_deferred_days=max_def)
     for tk, why in why_no_chain.items():
         if chains.get(tk) is None:
@@ -962,7 +1099,9 @@ def _run_for_date(as_of: str, contracts_fn, closes_fn, rv_fn, phase: str = "full
            "shares_value": round(nav_info["shares_value"], 2), "liability": round(nav_info["liability"], 2),
            "reserved_puts": round(_reserved_puts(lots), 2), "n_lots": len(lots),
            "states": {key: l["state"] for key, l in lots.items()}, "prices": nav_info["prices"],
-           "n_events": n_events_today, "skipped": len(skipped), "deferred": len(deferred)}
+           "n_events": n_events_today, "skipped": len(skipped), "deferred": len(deferred),
+           "spreads_value": round(nav_info["spreads_value"], 2), "n_spreads": len(spreads),
+           "reserved_spreads": round(sum(SP.collateral_usd(x) for x in spreads), 2)}
     meta.update(cash=round(cash, 2), last_run_date=as_of, version=_VERSION, config_snapshot=_config_snapshot(),
                 last_run={"date": as_of, "skipped": skipped, "deferred": deferred,
                           "chain_errors": {tk: w for tk, w in why_no_chain.items() if chains.get(tk) is None},
@@ -970,6 +1109,7 @@ def _run_for_date(as_of: str, contracts_fn, closes_fn, rv_fn, phase: str = "full
                           **({"mark_fallback": mark_fb} if mark_fb else {})})
     # 写盘顺序：持仓 → （事件已写）→ 净值（按日期去重）→ meta（最后写，meta 是「这天跑完了」的标记）
     ledger_io.write_jsonl(p["lots"], [_scrub(l) for l in lots.values()])
+    _write_spreads(p, spreads)
     eq = [r for r in ledger_io.load_jsonl(p["equity"]) if r.get("date") != as_of]
     eq.append(row)
     ledger_io.write_jsonl(p["equity"], [_scrub(r) for r in sorted(eq, key=lambda r: r["date"])])
@@ -987,8 +1127,14 @@ def _write_events(p: Dict[str, Path], events: List[Dict]) -> None:
             seen.add((e["date"], e["ticker"], e["event"], e.get("cycle")))
 
 
+def _write_spreads(p: Dict[str, Path], spreads: List[Dict]) -> None:
+    """从没开过价差就不建文件；开过之后清空也照写（空表 = 都结算完了）。"""
+    if spreads or p["spreads"].exists():
+        ledger_io.write_jsonl(p["spreads"], [_scrub(x) for x in spreads])
+
+
 def _finish_open(as_of, p, meta, cash, lots, events, skipped, deferred, chains, why_no_chain, close_unjudged,
-                 close_only, buyback_fallback=None) -> Dict:
+                 close_only, buyback_fallback=None, *, spreads: List[Dict]) -> Dict:
     """盘中那一轮的收尾：事件 → 持仓 → meta（含 last_open_run）。不写净值行（净值曲线是收盘口径，由 mark 阶段写）。
     这一轮在另一个进程里跑，计数进不了当晚扫描的 scan_timing ⇒ 把本进程的计数快照存进 last_open_run，mark 阶段再转进计数。"""
     counted = {tk: v for tk, v in chains.items() if tk not in close_only}
@@ -1006,6 +1152,7 @@ def _finish_open(as_of, p, meta, cash, lots, events, skipped, deferred, chains, 
                                **({"buyback_fallback": buyback_fallback} if buyback_fallback else {}),
                                "stats": stats()})
     ledger_io.write_jsonl(p["lots"], [_scrub(l) for l in lots.values()])
+    _write_spreads(p, spreads)
     ledger_io.write_json(p["meta"], _scrub(meta))
     return {"as_of": as_of, "phase": "open", "cash": round(cash, 2), "events": events, "skipped": skipped,
             "deferred": deferred, "close_unjudged": close_unjudged, "n_lots": len(lots)}
@@ -1249,12 +1396,14 @@ def _fallback_buyback(tk: str, lots: Dict[str, Dict], as_of: str, quote_fn, cboe
     return q, {**rec, "ok": True}
 
 
-def _fallback_quotes(tk: str, lots: Dict[str, Dict], as_of: str, mark_quote, cboe_reason: Optional[str]) -> Tuple[Dict, Dict]:
+def _fallback_quotes(tk: str, lots: Dict[str, Dict], as_of: str, mark_quote, cboe_reason: Optional[str],
+                     spreads: Sequence[Dict] = ()) -> Tuple[Dict, Dict]:
     """CBOE 链取不到的那只票，向备用源要它持仓合约的报价。→ ({合约符号: 报价}, 落盘的记录)。永不抛。
 
     只收「这份报价就是 as_of 那一场的」（`vintage_date == as_of`）：备用源没有历史，补跑过去的日期必须拿不到。
     当天已经由备用源盯过的腿不再问（备用源的价会变，同日重跑要幂等）。"""
     legs = [l[k] for l in lots.values() if l["ticker"] == tk for k in ("put", "call") if l.get(k)]
+    legs += [g for x in spreads if x["ticker"] == tk for g in x["legs"]]
     done = [g["symbol"] for g in legs if g.get("mark_source") == FALLBACK_SOURCE and g.get("last_mark_date") == as_of]
     need = sorted({g["symbol"] for g in legs} - set(done))
     rec = {"source": FALLBACK_SOURCE, "cboe_reason": cboe_reason, "ok": True, "reason": None,
@@ -1281,8 +1430,8 @@ def _fallback_quotes(tk: str, lots: Dict[str, Dict], as_of: str, mark_quote, cbo
 
 def _nav_estimate(cash: float, lots: Dict[str, Dict], chains: Dict, chain_fn, *, mark: bool = False,
                   as_of: Optional[str] = None, mark_quote=None, why_no_chain: Optional[Dict] = None,
-                  fallback_log: Optional[Dict] = None) -> Dict:
-    """净值 = 现金 + 持股市值 − 未到期 put / call 的负债（按 mid）。
+                  fallback_log: Optional[Dict] = None, spreads: Sequence[Dict] = ()) -> Dict:
+    """净值 = 现金 + 持股市值 − 未到期 put / call 的负债 + 对冲 / 牛市价差的市值（买入为正、卖出为负），都按 mid。
 
     v0.45.854：`mark=True` 那一遍里，CBOE 整条链因 `FALLBACK_REASONS` 取不到的标的，持仓腿改按备用源（`mark_quote`）
     同一场的报价盯市，腿上记 `mark_source`；备用源也拿不到 ⇒ 与以前一样沿用旧 mark、累计 `stale_days`。
@@ -1290,12 +1439,15 @@ def _nav_estimate(cash: float, lots: Dict[str, Dict], chains: Dict, chain_fn, *,
 
     `mark=True`（收尾那一遍）才更新各腿的 last_mark / stale_days；开仓前那一遍只是估个额度，用已记的 mark。
     股价取 CBOE 链的 underlying_price（盘后快照 = 收盘价）；取不到的持股沿用上次价（prices 里没有就按接货价）并不更新。"""
-    shares_value = liability = 0.0
+    shares_value = liability = spreads_value = 0.0
     prices: Dict[str, float] = {}
     fb_quotes: Dict[str, Dict] = {}
-    for l in lots.values():
-        tk = l["ticker"]
-        n = int(l["contracts"])
+    views: Dict[str, Tuple[Optional[float], Dict]] = {}
+
+    def view(tk: str) -> Tuple[Optional[float], Dict]:
+        """这只票的 (现价, {合约符号: 报价})；CBOE 整条链取不到且允许兜底时顺带问一次备用源。"""
+        if tk in views:
+            return views[tk]
         ch = chains.get(tk) if tk in chains else (chain_fn(tk) if mark else None)
         spot = _pos((ch or {}).get("underlying_price"))
         if spot is not None:
@@ -1303,32 +1455,42 @@ def _nav_estimate(cash: float, lots: Dict[str, Dict], chains: Dict, chain_fn, *,
         by_symbol = {c["symbol"]: c for c in (ch or {}).get("contracts", [])} if ch else {}
         if (ch is None and mark and as_of and mark_quote is not None and tk not in fb_quotes
                 and (why_no_chain or {}).get(tk) in FALLBACK_REASONS):
-            fb_quotes[tk], rec = _fallback_quotes(tk, lots, as_of, mark_quote, (why_no_chain or {}).get(tk))
+            fb_quotes[tk], rec = _fallback_quotes(tk, lots, as_of, mark_quote, (why_no_chain or {}).get(tk), spreads)
             if fallback_log is not None and (rec["marked"] or rec["missed"]):
                 fallback_log[tk] = rec
+        views[tk] = (spot, by_symbol)
+        return views[tk]
+
+    def leg_mark(tk: str, leg: Dict, opened_at: float) -> float:
+        m = mark_of(view(tk)[1].get(leg["symbol"]))
+        if mark and m is not None:
+            leg["last_mark"], leg["last_mark_date"], leg["stale_days"] = m, as_of, 0
+            leg.pop("mark_source", None)          # CBOE 盯的不带这个键（存量记录都没有它）
+        elif mark and mark_of(fb_quotes.get(tk, {}).get(leg["symbol"])) is not None:
+            m = mark_of(fb_quotes[tk][leg["symbol"]])
+            leg["last_mark"], leg["last_mark_date"], leg["stale_days"] = m, as_of, 0
+            leg["mark_source"] = FALLBACK_SOURCE
+        elif mark and as_of and leg.get("last_mark_date"):
+            leg["stale_days"] = _dte(leg["last_mark_date"], as_of) or 0
+        if m is None:            # 估额度那一遍有当天报价也用（只是不写回 mark）；都没有才用已记的 mark / 开仓价
+            m = leg.get("last_mark") if leg.get("last_mark") is not None else opened_at
+        return m
+
+    for l in lots.values():
+        tk, n = l["ticker"], int(l["contracts"])
+        spot = view(tk)[0]
         for key in ("put", "call"):
-            leg = l.get(key)
-            if not leg:
-                continue
-            m = mark_of(by_symbol.get(leg["symbol"]))
-            if mark and m is not None:
-                leg["last_mark"], leg["last_mark_date"], leg["stale_days"] = m, as_of, 0
-                leg.pop("mark_source", None)          # CBOE 盯的不带这个键（存量记录都没有它）
-            elif mark and mark_of(fb_quotes.get(tk, {}).get(leg["symbol"])) is not None:
-                m = mark_of(fb_quotes[tk][leg["symbol"]])
-                leg["last_mark"], leg["last_mark_date"], leg["stale_days"] = m, as_of, 0
-                leg["mark_source"] = FALLBACK_SOURCE
-            elif mark and as_of and leg.get("last_mark_date"):
-                leg["stale_days"] = _dte(leg["last_mark_date"], as_of) or 0
-            if m is None:            # 估额度那一遍有当天报价也用（只是不写回 mark）；都没有才用已记的 mark / 权利金
-                m = leg.get("last_mark") if leg.get("last_mark") is not None else leg["premium"]
-            liability += m * CONTRACT * n
+            if l.get(key):
+                liability += leg_mark(tk, l[key], l[key]["premium"]) * CONTRACT * n
         if l.get("shares"):
             px = spot if spot is not None else l["shares"].get("last_price") or l["shares"]["assigned_price"]
             if mark and spot is not None:
                 l["shares"]["last_price"] = spot
             shares_value += px * l["shares"]["n"]
-    return {"nav": cash + shares_value - liability, "shares_value": shares_value, "liability": liability,
+    for x in spreads:
+        spreads_value += sum(g["qty"] * leg_mark(x["ticker"], g, g["price"]) for g in x["legs"]) * CONTRACT * int(x["contracts"])
+    return {"nav": cash + shares_value - liability + spreads_value, "shares_value": shares_value, "liability": liability,
+            "spreads_value": spreads_value,
             "prices": prices}
 
 
@@ -1340,7 +1502,8 @@ def load_state() -> Dict:
     if not p["dir"].is_dir():
         return {"available": False, "state_reason": "no_state_dir"}
     return {"available": True, "meta": ledger_io.load_json(p["meta"], default=None) or {},
-            "lots": ledger_io.load_jsonl(p["lots"]), "events": ledger_io.load_jsonl(p["events"]),
+            "lots": ledger_io.load_jsonl(p["lots"]), "spreads": ledger_io.load_jsonl(p["spreads"]),
+            "events": ledger_io.load_jsonl(p["events"]),
             "equity": ledger_io.load_jsonl(p["equity"])}
 
 
@@ -1369,6 +1532,12 @@ def kpis(state: Optional[Dict] = None) -> Dict:
             "n_put_sold_manual": sum(1 for e in by("put_sold") if e.get("rule_version") == MANUAL_RULE),
             "cycles_closed": len(by("call_called_away")) + len(by("put_expired")) + len(by("put_closed_manual"))
                              + len(by("put_closed_auto")),
+            # v7：对冲 / 牛市价差。累计净付 = 开仓付出 − 收到（不含到期收回）；已实现只算结算完的
+            "spreads": {kind: {"opened": len(o), "settled": len(d), "net_cost_usd": round(sum(e["net_cost_usd"] for e in o), 2),
+                               "realized_usd": round(sum(e["realized_usd"] for e in d), 2)}
+                        for kind in SP.KINDS
+                        for o, d in [([e for e in by("spread_opened") if e["kind"] == kind],
+                                      [e for e in by("spread_settled") if e["kind"] == kind])]},
             "nav": nav, "starting_capital": start,
             "return_pct": round((nav / start - 1) * 100, 3) if (nav is not None and start) else None,
             "last_run_date": (st.get("meta") or {}).get("last_run_date")}
@@ -1387,6 +1556,8 @@ def render_markdown(state: Optional[Dict] = None) -> str:
         leg = l.get("put") or l.get("call") or {}
         L.append(f"- {l['ticker']}：{l['state']} · {leg.get('symbol', '—')} · 到期 {leg.get('expiry', '—')} · "
                  f"权利金 {leg.get('premium', '—')}")
+    for x in st.get("spreads") or []:
+        L.append(f"- {x['ticker']}：{SP.STRUCTURE_ZH[x['structure']]} ×{x['contracts']} · 到期 {x['expiry']} · 净付 ${x['net_cost_usd']}")
     run = (st.get("meta") or {}).get("last_run") or {}
     for s in run.get("skipped") or []:
         L.append(f"- 没开 {s['ticker']} {s['leg']}：{SKIP_REASONS.get(s['reason'], s['reason'])}")

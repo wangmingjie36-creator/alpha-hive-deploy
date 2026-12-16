@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "commit": "32c8606f3ec57e18d245237dc8c0001b6f25e154",
+  "commit": "0c3be0693ef70f572f035f81452997d3eb6015cc",
   "reads_all_tests": [
     "tests/test_agent_weight_manager_retired.py",
     "tests/test_bare_env_children_pin_data_root.py",
@@ -86,7 +86,7 @@
     "alphabot/static/charts.js": ["tests/test_alphabot.py", "tests/test_alphabot_flow_story.py", "tests/test_alphabot_intraday_activity.py", "tests/test_alphabot_intraday_heat.py", "tests/test_alphabot_launcher.py", "tests/test_alphabot_price_intraday.py", "tests/test_alphabot_sector_map.py", "tests/test_alphabot_tail_hedge.py", "tests/test_claude_md_partitions.py", "tests/test_thesis_current_status_unread.py"],
     "alphabot/static/chat.js": ["tests/test_alphabot.py", "tests/test_alphabot_chat.py", "tests/test_alphabot_launcher.py", "tests/test_claude_md_partitions.py", "tests/test_thesis_current_status_unread.py"],
     "alphabot/static/index.html": ["tests/test_alphabot.py", "tests/test_alphabot_code_version.py", "tests/test_alphabot_deep_report.py", "tests/test_alphabot_hedge.py", "tests/test_alphabot_launcher.py", "tests/test_alphabot_options_compare.py", "tests/test_alphabot_outbound.py", "tests/test_alphabot_sector_map.py", "tests/test_alphabot_straddle.py", "tests/test_alphabot_wheel.py", "tests/test_thesis_current_status_unread.py"],
-    "alphabot/static/lib.js": ["tests/test_alphabot.py", "tests/test_alphabot_launcher.py", "tests/test_alphabot_price_intraday.py", "tests/test_alphabot_straddle.py", "tests/test_alphabot_unquotable.py", "tests/test_alphabot_wheel_screen.py", "tests/test_claude_md_partitions.py", "tests/test_thesis_current_status_unread.py", "tests/test_yf_rate_limit_handling.py"],
+    "alphabot/static/lib.js": ["tests/test_alphabot.py", "tests/test_alphabot_launcher.py", "tests/test_alphabot_price_intraday.py", "tests/test_alphabot_straddle.py", "tests/test_alphabot_unquotable.py", "tests/test_alphabot_wheel.py", "tests/test_alphabot_wheel_screen.py", "tests/test_claude_md_partitions.py", "tests/test_thesis_current_status_unread.py", "tests/test_yf_rate_limit_handling.py"],
     "alphabot/static/pages/compare.js": ["tests/test_alphabot.py", "tests/test_alphabot_deep_report.py", "tests/test_alphabot_flow_story.py", "tests/test_alphabot_launcher.py", "tests/test_alphabot_options_compare.py", "tests/test_claude_md_partitions.py", "tests/test_thesis_current_status_unread.py"],
     "alphabot/static/pages/deep.js": ["tests/test_alphabot.py", "tests/test_alphabot_deep_report.py", "tests/test_alphabot_flow_story.py", "tests/test_alphabot_launcher.py", "tests/test_alphabot_positioning.py", "tests/test_alphabot_thesis_auto.py", "tests/test_claude_md_partitions.py", "tests/test_thesis_current_status_unread.py"],
     "alphabot/static/pages/flow.js": ["tests/test_alphabot.py", "tests/test_alphabot_launcher.py", "tests/test_alphabot_money_flow.py", "tests/test_claude_md_partitions.py", "tests/test_thesis_current_status_unread.py"],

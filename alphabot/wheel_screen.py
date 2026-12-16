@@ -171,7 +171,7 @@ def pick_for_accept(contracts: Sequence[dict], spot: float, accept: Optional[flo
         # v0.45.851：原因码的人话只取账本那一张表（`SKIP_REASONS`），这里不另写一份；门槛随行给卡片，页面不写死
         # `reason_per_contract`：`pick_put` 在进到逐张打分之前就退出的三个码说的是整只标的；其余是「都不合格时最高行权价、
         # 最晚到期那一张」的原因——卡片照这个区别措辞，不把一张的原因说成每一张的
-        return {**out, "ok": False, "reason": why, "reason_text": W.SKIP_REASONS.get(why), "min_iv_rv": W.CONFIG["min_iv_rv"],
+        return {**out, "ok": False, "reason": why, "reason_text": W.SKIP_REASONS.get(why), "min_iv_rv": W.CONFIG["put_min_iv_rv"],
                 "min_annual_yield_pct": W.CONFIG["min_annual_yield_pct"],
                 "reason_per_contract": why not in ("no_strike", "no_expiry", "no_rv")}
     dte = W._dte(as_of, c["expiry"])
@@ -264,5 +264,5 @@ def public_rules() -> dict:
     return {"rungs": list(RUNGS), "min_closes": MIN_CLOSES, "min_replay_windows": MIN_REPLAY_WINDOWS,
             "max_watch": MAX_WATCH, "dd52_window": DD52_WINDOW, "dd3m_window": DD3M_WINDOW, "vol_window": VOL_WINDOW,
             "fwd_window": FWD_WINDOW, "max_spread_pct": W.CONFIG["max_spread_pct"], "min_oi": W.CONFIG["min_oi"],
-            "put_dte_range": list(W.CONFIG["put_dte_range"]), "min_iv_rv": W.CONFIG["min_iv_rv"], "rv_window": W.CONFIG["rv_window"],
+            "put_dte_range": list(W.CONFIG["put_dte_range"]), "min_iv_rv": W.CONFIG["put_min_iv_rv"], "rv_window": W.CONFIG["rv_window"],
             "min_annual_yield_pct": W.CONFIG["min_annual_yield_pct"], "placeholder_otm_pct": W.CONFIG["placeholder_otm_pct"], "reasons": dict(REASONS)}

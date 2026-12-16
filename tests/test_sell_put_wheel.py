@@ -43,7 +43,8 @@ def pinned_config(monkeypatch):
     cfg = dict(W.CONFIG)
     cfg.update(universe=["AAA"], accept_price={"AAA": None}, placeholder_otm_pct=10.0, starting_capital=100_000.0,
                total_cap_pct=10.0, max_spread_pct=0.15, min_oi=100,
-               put_dte_range=(55, 90), call_dte_range=(25, 50), call_min_rise_pct=5.0, rv_window=30, min_iv_rv=1.0, min_annual_yield_pct=0.0, put_close_profit_pct=90.0)
+               put_dte_range=(55, 90), call_dte_range=(25, 50), call_min_rise_pct=5.0, rv_window=30, min_iv_rv=1.0, min_annual_yield_pct=0.0, put_close_profit_pct=90.0,
+               put_min_iv_rv=1.0, spread_kinds=())      # v7：门槛机制仍在、生产值为 0；对冲 / 价差在 test_wheel_spreads.py 测
     # total_cap 10%：10 万 × 10% = 1 万 ⇒ 90 的 put 恰好一张（生命周期测试的手算数字按一张写；张数规则在 TestCaps）
     # 年化下限钉 0（v6）：手算夹具的年化多在 15% 以下，下限另在 TestAnnualYieldFloor 里逐条钉、生产值在 TestProductionWindow
     monkeypatch.setattr(W, "CONFIG", cfg)
@@ -203,6 +204,13 @@ class TestProductionWindow:
             c, why, _ = W.pick_put([put(90, 2.0, exp=exp)], 100.0, 92.0, D0, rv_pct=RV)
             assert (c is not None) is ok and (ok or why == "no_expiry"), (dte, why)
 
+    def test_v7_puts_have_no_iv_rv_gate_but_calls_keep_it(self, monkeypatch):
+        """v7（用户 2026-12-16）：只放开卖 put；covered call 的门槛用户说「先不改」。"""
+        assert PROD_CONFIG["put_min_iv_rv"] == 0.0 and PROD_CONFIG["min_iv_rv"] == 1.0
+        monkeypatch.setattr(W, "CONFIG", dict(PROD_CONFIG))
+        assert W.pick_put([put(90, 2.0, exp="2026-12-14", iv=0.25)], 100.0, 92.0, D0, rv_pct=50.0)[1] is None
+        assert W.pick_call([call(105, 3.0, exp="2026-12-14", iv=0.25)], 95.0, 100.0, D0, rv_pct=50.0)[1] == "iv_below_rv"
+
     def test_annual_yield_floor_is_fifteen_and_is_published(self, monkeypatch):
         assert PROD_CONFIG["min_annual_yield_pct"] == 15.0
         monkeypatch.setattr(W, "CONFIG", dict(PROD_CONFIG))
@@ -281,7 +289,7 @@ class TestRvAsof:
     def test_window_ends_exactly_at_the_expected_session(self):
         cl = self.closes("2026-11-04")
         rv, m = W.rv_asof(cl, "2026-11-04", "2026-11-04")
-        assert rv == pytest.approx(W.rv_from_closes(cl, "2026-11-04")) and m == {"end": "2026-11-04", "expected": "2026-11-04", "n": 60, "close": cl["2026-11-04"], "why": None}
+        assert rv == pytest.approx(W.rv_from_closes(cl, "2026-11-04")) and m == {"end": "2026-11-04", "expected": "2026-11-04", "n": 60, "close": cl["2026-11-04"], "sma": 100.0, "why": None}
 
     def test_completed_session_caps_as_of(self):
         cl = {**self.closes("2026-11-04"), "2026-11-05": 130.0}          # 11-05 是取数时的半根
@@ -898,7 +906,7 @@ class TestIntradayOpen:
         assert [e["event"] for e in r["events"]] == ["put_sold"]
         e = r["events"][0]
         assert e["premium"] == 2.0 and e["phase"] == "open" and e["quote_time"] == f"{D_LIVE}T15:14:00"
-        assert e["rule_version"] == W._VERSION == "0.45.860"
+        assert e["rule_version"] == W._VERSION == "0.45.877"
         st = _state()
         assert st["equity"] == [] and st["meta"]["cash"] == 100_200.0
         rec = st["meta"]["last_open_run"]
@@ -1697,9 +1705,12 @@ class TestManualIntervention:
 class TestReasonTable:
     @staticmethod
     def _written_codes():
-        tree = ast.parse((REPO / "sell_put_wheel.py").read_text(encoding="utf-8"))
-        codes = set()
-        for n in ast.walk(tree):
+        # v7：对冲 / 牛市价差的原因码写在 wheel_spreads.py；那边有些码经条件表达式 / 元组给出，凡在表里的字面量都算写过
+        trees = [ast.parse((REPO / f).read_text(encoding="utf-8")) for f in ("sell_put_wheel.py", "wheel_spreads.py")]
+        codes = {n.value for n in ast.walk(trees[1]) if isinstance(n, ast.Constant) and isinstance(n.value, str) and n.value in W.SKIP_REASONS}
+        for n in (x for t in trees for x in ast.walk(t)):
+            if isinstance(n, ast.IfExp):
+                codes |= {v.value for v in (n.body, n.orelse) if isinstance(v, ast.Constant) and v.value in W.SKIP_REASONS}
             if isinstance(n, ast.Return) and isinstance(n.value, ast.Tuple) and len(n.value.elts) >= 2:
                 e = n.value.elts[1]
                 if isinstance(e, ast.Constant) and isinstance(e.value, str):

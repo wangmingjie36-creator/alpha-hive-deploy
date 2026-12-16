@@ -103,6 +103,11 @@ export function renderWheelLive(host, routeAlive) {
           unreal: S.unrealized_usd, since: S.since_close_usd });
       }
     }
+    for (const x of r.spreads || []) {
+      out.push({ ticker: x.ticker, what: `${x.kind === "hedge" ? "对冲 · " : ""}${x.structure_zh} ${x.legs_text} · ${x.expiry}`, contracts: x.contracts, usd: true,
+        basis: `${x.net_cost_usd >= 0 ? "付" : "收"} ${money(Math.abs(x.net_cost_usd), 0)}`, close: x.close_value_usd, closeDate: null, now: x.value_usd,
+        quote: null, reason: x.reason, unreal: x.unrealized_usd, since: x.since_close_usd });
+    }
     return out;
   }
 
@@ -131,10 +136,10 @@ export function renderWheelLive(host, routeAlive) {
       { label: "标的", render: (x) => h("b", {}, x.ticker) },
       { label: "持仓", render: (x) => x.what },
       { label: "权利金 / 成本", cls: "r", render: (x) => x.basis },
-      { label: "收盘 mark", cls: "r", render: (x) => h("span", {}, isNum(x.close) ? num(x.close, 2) : "—", x.closeDate ? h("span", { class: "sub" }, ` ${x.closeDate}`) : null) },
+      { label: "收盘 mark", cls: "r", render: (x) => h("span", {}, isNum(x.close) ? (x.usd ? sMoney(x.close) : num(x.close, 2)) : "—", x.closeDate ? h("span", { class: "sub" }, ` ${x.closeDate}`) : null) },
       { label: "此刻", cls: "r", render: (x) => (x.reason
         ? h("span", { class: "chip warn" }, (r.reasons || {})[x.reason] || x.reason)
-        : h("span", {}, num(x.now, 2), x.quote ? h("div", { class: "sub" }, `bid / ask ${x.quote}`) : null)) },
+        : h("span", {}, x.usd ? sMoney(x.now) : num(x.now, 2), x.quote ? h("div", { class: "sub" }, `bid / ask ${x.quote}`) : null)) },
       { label: "此刻浮动", cls: "r", render: (x) => h("b", { class: tone(x.unreal) }, sMoney(x.unreal)) },
       { label: "较收盘变动", cls: "r", render: (x) => h("span", { class: tone(x.since) }, sMoney(x.since)) },
     ];
@@ -148,7 +153,7 @@ export function renderWheelLive(host, routeAlive) {
         kpi("持仓合计浮动", sMoney(r.unrealized_usd), tone(r.unrealized_usd), "卖出腿 =（权利金 − 此刻 mid）× 100 × 张数")),
       rows.length ? table(cols, rows) : h("div", { class: "empty" }, "现在没有持仓。"),
       h("p", { class: "note small muted" }, "CBOE 的文件是延迟报价（约 15 分钟），服务端最多每 90 秒换一份；CBOE 那只票的文件停在旧日子或没返回时，改用纳斯达克网站的期权链（非公开接口，随时可能失效；只用在这块面板，账本仍只认 CBOE）。mid 判据与账本盯市相同（bid > 0 且 ask ≥ bid）。"
-        + "卖出的 put / call：mid 跌 = 赚、涨 = 亏。")));
+        + "卖出的 put / call：mid 跌 = 赚、涨 = 亏。对冲与价差那几行写的是整笔的美元市值。")));
   }
 
   draw();
