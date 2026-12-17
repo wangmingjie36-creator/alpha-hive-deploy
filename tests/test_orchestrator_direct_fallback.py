@@ -227,17 +227,22 @@ def _forensics_lines(stdout):
 
 
 def test_forensics_logged_once_per_failed_attempt_on_refused_port():
-    """拒连端口：每次探活失败各取证一次（4 次），且取证不改变结论（照样退回直连）。"""
-    probe, stdout = _run("http://127.0.0.1:9")
+    """拒连端口：每次探活失败各取证一次（4 次），且取证不改变结论（照样退回直连）。
+    走 `_run_without_stall`：连通格偶尔撞上本机回环卡顿（v0.45.875）不该让这条红，所以连通格只要求「至少一行」。"""
+    stdout = _run_without_stall("http://127.0.0.1:9")
     lines = _forensics_lines(stdout)
     assert len(lines) == 4, stdout
-    assert "次全部失败" in stdout and probe["env_proxies"].get("no") == "*"
+    assert "次全部失败" in stdout and "no_proxy=*" in stdout
+    assert any("解释器连代理端口 ConnectionRefusedError" in ln and "连对照端口 通" in ln for ln in lines), lines
+    assert any("nc 连代理端口 不通 rc=1" in ln and "连对照端口 通" in ln.split("nc 连代理端口")[1]
+               for ln in lines), lines
     for ln in lines:
-        assert "本进程连两下 ConnectionRefusedError" in ln, ln
         if sys.platform == "darwin":
             assert "监听队列 无此端口" in ln and "无进程监听" in ln, ln
-        else:   # 别的平台没有 macOS 的 netstat -L / process:pid 列：必须如实说读不到，不许编
-            assert "读不到" in ln or "无此端口" in ln, ln
+        else:
+            # 别的平台没有 macOS 的 netstat -L / process:pid 列 / kern.waketime：这里只核对各项都在、没编数，
+            # 不断言内容（CI 上 netstat 可能根本不存在）
+            assert "监听队列" in ln and ("监听进程" in ln or "无进程监听" in ln) and "唤醒" in ln, ln
 
 
 def test_forensics_names_the_listener_and_its_queue(tmp_path):
@@ -259,13 +264,14 @@ def test_forensics_names_the_listener_and_its_queue(tmp_path):
 
     threading.Thread(target=serve, daemon=True).start()
     try:
-        _, stdout = _run(f"http://127.0.0.1:{srv.getsockname()[1]}")
+        stdout = _run_without_stall(f"http://127.0.0.1:{srv.getsockname()[1]}")
     finally:
         srv.close()
     lines = _forensics_lines(stdout)
     assert len(lines) == 4, stdout
     # 至少有一行两下都连通（单次撞上回环卡顿不该让这条红）
-    assert any(re.search(r"本进程连两下 通 \d+ms / 通 \d+ms", ln) for ln in lines), lines
+    assert any(re.search(r"解释器连代理端口 通 \d+ms（0.5s 后再连 通 \d+ms）、连对照端口 通 \d+ms；"
+                         r"nc 连代理端口 通 \d+ms、连对照端口 通 \d+ms", ln) for ln in lines), lines
     if sys.platform == "darwin":
         for ln in lines:
             assert re.search(r"监听队列 \d+/\d+/16(；| )", ln), ln

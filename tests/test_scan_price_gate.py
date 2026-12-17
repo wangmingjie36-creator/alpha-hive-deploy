@@ -199,8 +199,8 @@ class TestProxyReprobe:
         line, out = self._run("1 1 0", quick="", interval="60")
         assert line.startswith("PROBES=3 OK=1") and self._extra(out) == (2, ["60", "60"])
 
-    def test_default_quick_delays_cannot_phase_lock(self):
-        """缺省值是开着的，且不会和长间隔锁相：12-04~12-14 疑似「3 秒超时 + 60 秒 = 63 秒」每次撞同一个卡顿。"""
+    def test_default_quick_delays_are_on_and_shorter_than_the_long_wait(self):
+        """缺省值开着（12-10、12-15 第一下超时、60 秒后才通——几秒后再探就能省下），各不相同、加起来小于长间隔。"""
         import re
         text = repo_orchestrator_text()
         m = re.search(r'PROXY_PROBE_QUICK_DELAYS="\$\{ALPHA_HIVE_PROXY_PROBE_QUICK_DELAYS-([0-9 ]*)\}"', text)

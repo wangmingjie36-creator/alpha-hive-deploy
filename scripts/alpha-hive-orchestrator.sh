@@ -477,17 +477,19 @@ sys.exit(0)
     return $_rc
 }
 # v0.45.878：探活失败后**快速重探**的间隔（秒，空格分隔；设成空串 = 关掉，回到只有长间隔重探）。
-# 12-01 ~ 12-14 的 11 个扫描日里 6 天 4 次全败，12-04 起每次都是连本机端口 3 秒超时，而代理进程一直在跑
-# （12-14 Clash 自 12-10 起没重启过、机器也没睡）。12-14 另一会话实测本机回环「每 63 秒卡一次、超过 3 秒」，
-# 而旧节奏恰是「3 秒超时 + 60 秒间隔 = 63 秒」⇒ 疑似每次重探都撞在同一个卡顿上（待验证，见取证）。
-# 所以失败后先隔几秒再探：两个间隔互不整除、加起来远小于 63，不会和任何几十秒的周期锁相。
-# 用 `-` 不用 `:-`：显式设成空串要能关掉。
+# 只治「偶发一下」：12-10、12-15 都是第一下超时、60 秒后第二下就通 ⇒ 几秒后再探就能省下这 60 秒。
+# ⚠️ 它**不是** 12 月那 6 天全败的修法：12-08、12-14 三轮重探（共 12 下）相位各不相同、40 分钟一下没通，
+# 不是撞某个周期卡顿（曾疑似与「本机回环每 63 秒卡一次」锁相，按日志时间戳对 63 取模已否定）。那种日子靠下面的取证查。
+# 两个间隔互不整除、加起来小于长间隔。用 `-` 不用 `:-`：显式设成空串要能关掉。
 PROXY_PROBE_QUICK_DELAYS="${ALPHA_HIVE_PROXY_PROBE_QUICK_DELAYS-2 7}"
 # v0.45.878：探活失败那一刻的取证，一行写进日志（只观测，绝不改变探活结论）。
-# 12-04 ~ 12-14 每次都是「端口连不上（TimeoutError」，但日志里没有任何东西能分清：代理进程卡住了 / 监听队列满了 /
-# 本机回环周期性卡顿 / 刚从睡眠醒来。这里记：① 紧接着从**本进程**连两下的耗时（第二下与第一下同进程——
-# 12-14 实测卡顿只撞「新进程的第一下」）② 该端口的监听队列（macOS `netstat -L`：已排队/未完成/上限）
-# ③ 谁在监听（`netstat -anv` 的 process:pid）、进程状态 / 运行时长 / CPU ④ 距上次唤醒几秒。每个外部命令都有超时，最坏约 20 秒；读不到的项如实写「读不到」。
+# 12-04 ~ 12-14 每次都是「端口连不上（TimeoutError」，且一连 40 分钟（12-08、12-14 三轮重探相位各不相同 ⇒
+# 不是撞某个周期卡顿），可那时代理进程在跑、别的程序也在用它。日志里没有任何东西能分清是谁连不上谁。这里记：
+# ① 代理端口 × 对照端口（本脚本临时开的回环监听）× 两个程序（本解释器 / `/usr/bin/nc`）四格连通与耗时——
+#    对照也不通 ⇒ 回环整体坏；对照通而代理端口不通 ⇒ 代理或只针对这个端口的拦截；nc 通而解释器不通 ⇒ 按程序拦
+#    （本机装着 LuLu 与 VPN，待验证）② 该端口的监听队列（macOS `netstat -L`：已排队/未完成/上限）
+# ③ 谁在监听（`netstat -anv` 的 process:pid）、进程状态 / 运行时长 / CPU ④ 距上次唤醒几秒。
+# 每个外部命令都有超时，最坏约 30 秒；读不到的项如实写「读不到」。
 _probe_forensics() {
     local _f
     _f=$("$PYTHON3" -c '
@@ -502,19 +504,35 @@ def sh(cmd, t):
         return r.returncode, r.stdout
     except Exception as e:
         return None, type(e).__name__
-def conn():
+def conn(hh, pp):
     s = socket.socket(); s.settimeout(3); t0 = time.monotonic()
     try:
-        s.connect((h, int(prt)))
+        s.connect((hh, int(pp)))
         return "通 %dms" % ((time.monotonic() - t0) * 1000)
     except Exception as e:
         return "%s %.1fs" % (type(e).__name__, time.monotonic() - t0)
     finally:
         s.close()
+def nc(hh, pp):
+    t0 = time.monotonic()
+    rc, out = sh(["/usr/bin/nc", "-z", "-G", "3", "-w", "3", hh, str(pp)], 6)
+    el = time.monotonic() - t0
+    if rc == 0:
+        return "通 %dms" % (el * 1000)
+    return "%s %.1fs" % ("不通 rc=%s" % rc if rc is not None else out, el)
 bits = []
-# 先连：离探活失败那一刻越近越好
-c1 = conn(); time.sleep(0.5); c2 = conn()
-bits.append("本进程连两下 %s / %s" % (c1, c2))
+# 先连代理端口：离探活失败那一刻越近越好
+p1 = conn(h, prt)
+ctl = socket.socket()
+try:
+    ctl.bind(("127.0.0.1", 0)); ctl.listen(8); cp = ctl.getsockname()[1]
+    c1 = conn("127.0.0.1", cp)
+    n1, n2 = nc(h, prt), nc("127.0.0.1", cp)
+finally:
+    ctl.close()
+time.sleep(0.5)
+p2 = conn(h, prt)
+bits.append("解释器连代理端口 %s（0.5s 后再连 %s）、连对照端口 %s；nc 连代理端口 %s、连对照端口 %s" % (p1, p2, c1, n1, n2))
 rc, out = sh(["/usr/sbin/netstat", "-Lan", "-p", "tcp"], 4)
 if rc == 0:
     rows = [ln.split()[0] for ln in out.splitlines() if ln.split() and ln.split()[-1].endswith("." + prt)]
