@@ -2,6 +2,8 @@
 paths:
   - "sell_strike_*.py"
   - "sell_put_wheel.py"
+  - "sell_put_open.py"
+  - "wheel_spreads.py"
   - "options_paper_leg.py"
   - "straddle_*.py"
   - "alphabot/straddle.py"
@@ -14,6 +16,7 @@ paths:
   - "experiments/straddle_*_prereg.md"
   - "tests/test_sell_strike_*.py"
   - "tests/test_sell_put_wheel.py"
+  - "tests/test_wheel_spreads.py"
   - "tests/test_options_paper_leg*.py"
   - "tests/test_straddle_*.py"
   - "tests/test_alphabot_straddle.py"
@@ -30,6 +33,8 @@ paths:
 - **接货账本 v5：put 自动买回（v0.45.850，用户 2026-12-02 定「赚到权利金 90%」）**：只在盘中 `phase="open"`、开新仓之前；ask ≤ 权利金 × 10% 按 ask 买回（`put_closed_auto`），含已有持仓与手动开的，不管 covered call，没有止损。报价判据是 `put_buyback_ask`，**别换成 `_liquid` / `mark_of`**（bid 为 0 时恰好该平）；判不了进 `close_unjudged`（页面有读者），不用旧 mark 顶（CBOE 整条链陈旧时改问纳斯达克，v0.45.855，见下一条）。「当天不再开」从落盘事件判。只为判买回取的链不进「整批取不到」计数。基准表因此偏向被行权的，补不补口径待用户定。
 - **接货账本盯市备用源（v0.45.854，用户 2026-12-03 定「把纳斯达克也接到账本盯市上」）**：收盘盯市那一遍（`_nav_estimate(mark=True)`）里，CBOE **整条链**因 `sell_put_wheel.FALLBACK_REASONS` 取不到的标的，持仓腿改按 `alphabot.nasdaq_options.quote_held` 同一场的 mid 盯市，腿上记 `mark_source`、`meta.last_run.mark_fallback` 记结果。**v0.45.855 扩到盘中自动买回**（用户同日定「把自动买回也接上纳斯达克」）：`_fallback_buyback` 同一判据（`intraday_ok`：`session_live` 且今天）、现价只用纳斯达克自己那份、逐张过 `put_buyback_ask`，事件记 `quote_source`、`last_open_run.buyback_fallback` 记结果。⚠️ **开仓、结算、持股标的价仍只认 CBOE，别再扩**（要扩先问用户）——备用报价**不许放进 `chains`**（开仓读的就是它，守卫 `TestBuybackFallback::test_the_fallback_never_reaches_opening`）；只收 `vintage_date == as_of`（补跑旧日期必须拿不到）；同日重跑不重问（幂等）；`chain_errors` / `chain_missing` 照实记 CBOE 的状态。注入了 `contracts_fn` 的调用缺省不接备用源（测试不出网），生产缺省接线有单独一条测试。备用源自己写的原因码登记在 `FALLBACK_FAIL_TEXT`。协议 §3 / §6；守卫 `tests/test_sell_put_wheel.py::TestMarkFallback`。
 - **接货账本 v6：年化下限（v0.45.860，用户 2026-12-07 定 A 方案、15%、put 与 covered call 都加）**：`CONFIG["min_annual_yield_pct"]`，在 `_best_by_score` 里 IV ÷ RV 之后判、不到 ⇒ `low_yield`（恰等于算过）。起因：大跌后 30 日 RV 被跳空顶高，门槛只放最深虚值翼（12-04 NVDA 60P 年化 1.74%）。⚠️ **没改 RV 定义**（用户问过要不要对标 AlphaQuery 的 30 个日历天，结论是不改）；要放宽门槛 / 改 RV 是另一次修订，先问用户。测试夹具把下限钉 0，生产值在 `TestProductionWindow`；守卫 `TestAnnualYieldFloor`。
+- **接货页「期权对冲候选」面板（v0.45.876，用户 2026-12-16 定「先做只读面板」）** `alphabot/wheel_hedge.py`（纯函数）+ `service.wheel_hedge` + `GET /api/wheel/hedge` + `static/pages/wheel_hedge.js`：上半是敞口（持股 + 卖出 put / call 按现在的 Delta 折合股数；任一条腿折不出 ⇒ 合计不给），下半是每笔接来的持股按每 100 股并排六种结构（不对冲 / 保护性 put / put 价差 / 领口 / 价差领口 / 修复型）。起因：对冲页只管财报跨式，接货账本的敞口哪一页都看不到。⚠️ **只读：不成交、不写账本；没有推荐 / 排名 / 综合分字段、顺序固定**（测试按键名钉住）；行权价比例与期限在 `RULES`，主观、未经检验。**不出裸卖 call**：那一笔已有未到期 call ⇒ 含卖 call 的结构不可用；没接货的 put 不出候选。流动性判据直接用账本的 `_liquid`。取链走 `_chain_fetch`（可能是 Yahoo 备用链，页面写来源），每只有持仓的票一份、缓存 15 分钟、没有定时器。要做纸面成交 ⇒ 另立账本 + 预注册，先问用户（covered call 现行规则用户 12-15 定「先不改」，领口卖的 call 与它是两套规则）。守卫 `tests/test_alphabot_wheel_hedge.py`
+- **接货账本 v7：卖 put 去门槛 + 自动对冲 + 牛市价差（v0.45.877，用户 2026-12-16 定）** `wheel_spreads.py`（纯函数，比例 / 预算全在它的 `CONFIG`）+ `sell_put_wheel` 的 (b″)(b‴) 两段：多腿仓位存 `spreads.jsonl`、到期现金结算、没有提前平仓。开关 `CONFIG["spread_kinds"]`。⚠️ **腿别放进 lot 的 `put` / `call`**（会触发 90% 买回、接货、担保占用）；**对冲只买保护、不卖 call**，covered call 的 IV ÷ RV 门槛没动（`min_iv_rv` 只管 call，put 看 `put_min_iv_rv` = 0）；新读者算净值要带上 `spreads`。协议 §2.8~2.10；守卫 `tests/test_wheel_spreads.py`。
 - **「接货 · 筛选」子页（v0.45.722/723）** `alphabot/wheel_screen.py`（纯函数）+ `wheel_prices.py`（日线，经 `yf_daily`、限流后不再逐只撞）+ `pages/wheel_screen.js`（`#/wheel/screen`）：三层——离线层读卖权账本最近一日的 put 梯子（**只读梯子与财报日，不碰结算 / 路由**，盲期）、行情层（回撤 / 波动 / 21 日窗口 / 权利金重放，6 小时缓存）、取链层（**直接调 `sell_put_wheel.pick_put`**，选合约规则只有账本那一份；v0.45.742 起要 RV ⇒ 缺日线时 `service.wheel_screen_chain` 自动取这一只（v0.45.847，与「取行情统计」同一个 `_wheel_fetch_closes`、一次点击只试一次），没取到仍报 `no_rv` + `replay_needs_prices`、原因写进纯新增的 `prices_auto`（页面按**有没有这个键**判服务新旧）；`closes_lag` 不自动强刷；选不出时卡片的人话只取 `sell_put_wheel.SKIP_REASONS`（`reason_text`，v0.45.851），`reason_per_contract` 的三个例外码与 `pick_put` 的提前退出用 AST 对账；综合分只在规则内部用、取链层输出不带）。名单 / 接货价存 Alpha Bot 设置（`wheel_watch` / `wheel_accept`），**只供显示，不改接货账本**；**只并排事实，没有排名 / 推荐 / 综合分字段**（测试按键名钉住；排序只按单个事实列）；重放偏乐观（过去两年多数标的在涨、30 天窗口互不重叠样本约二十来个），页面首行写明。守卫 `tests/test_alphabot_wheel_screen.py`
 - **「跨式」页（v0.45.424）** `alphabot/straddle.py`：财报跨式纸面账本的持仓 / 平仓 / 逐仓 Greeks / 盘中参考报价（`cboe_options.quote_held`；CBOE 取不到（`WHEEL_NASDAQ_FALLBACK_REASONS`）⇒ 改问纳斯达克，v0.45.862 用户 12-09 定，同接货页：腿经 `_qs_contract` 整理成同形、没有 IV / Greeks，返回纯新增 `quote_source` / `cboe_reason` / `quote_fallback`；**只给页面，账本盯市 / 平仓仍只认 CBOE**；注入 `straddle_quote_fn` 的测试缺省不出网）。**只读**，不写账本、不拿账本 mark 顶替拿不到的报价；**不显示任何一笔的 `gex_ctx`**（跨式 GEX 预注册的盲期，协议 `experiments/straddle_gex_prereg.md`，冻结只经 `straddle_gex_prereg.py --run-once`）。信号行的 `gex_ctx` 只记录、不进开单（守卫 `tests/test_straddle_gex_shadow.py`、`tests/test_alphabot_straddle.py`）
 - **跨式账本入场时点（v0.45.693，v0.45.696 放宽，v0.45.702 改回，用户 11-03 定）**：只在**财报前最后一个交易日**开（`options_paper_leg.entry_max_sessions_before_event = 0` / `entry_window_miss`，NYSE 日历判，判不了不开；窗口 0 时 9 个可交易事件只开得出 4 个、1 时 5 个）、**不开买跨式**（`trade_cheap=False`）。依据：此前提前 2~4 周开、10 笔 3 胜，卖方押的事件判断 6/6 对、亏在事件前普通涨跌。⚠️ 改这两个数 = 改账本测什么，且影子宽跨预注册修订 5 的 `entry_window_sessions` 同值（守卫 `TestEntryWindow` / `TestRevision3EntryWindow`）

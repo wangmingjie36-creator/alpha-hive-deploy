@@ -476,6 +476,124 @@ sys.exit(0)
     _PROBE_WHY="${_PROBE_WHY##*$'\n'}"   # 解释器自己崩了会是多行 traceback，最后一行才是原因
     return $_rc
 }
+# v0.45.878：探活失败后**快速重探**的间隔（秒，空格分隔；设成空串 = 关掉，回到只有长间隔重探）。
+# 只治「偶发一下」：12-10、12-15 都是第一下超时、60 秒后第二下就通 ⇒ 几秒后再探就能省下这 60 秒。
+# ⚠️ 它**不是** 12 月那 6 天全败的修法：12-08、12-14 三轮重探（共 12 下）相位各不相同、40 分钟一下没通，
+# 不是撞某个周期卡顿（曾疑似与「本机回环每 63 秒卡一次」锁相，按日志时间戳对 63 取模已否定）。那种日子靠下面的取证查。
+# 两个间隔互不整除、加起来小于长间隔。用 `-` 不用 `:-`：显式设成空串要能关掉。
+PROXY_PROBE_QUICK_DELAYS="${ALPHA_HIVE_PROXY_PROBE_QUICK_DELAYS-2 7}"
+# v0.45.878：探活失败那一刻的取证，一行写进日志（只观测，绝不改变探活结论）。
+# 12-04 ~ 12-14 每次都是「端口连不上（TimeoutError」，且一连 40 分钟（12-08、12-14 三轮重探相位各不相同 ⇒
+# 不是撞某个周期卡顿），可那时代理进程在跑、别的程序也在用它。日志里没有任何东西能分清是谁连不上谁。这里记：
+# ① 代理端口 × 对照端口（本脚本临时开的回环监听）× 两个程序（本解释器 / `/usr/bin/nc`）四格连通与耗时——
+#    对照也不通 ⇒ 回环整体坏；对照通而代理端口不通 ⇒ 代理或只针对这个端口的拦截；nc 通而解释器不通 ⇒ 按程序拦
+#    （本机装着 LuLu 与 VPN，待验证）② 该端口的监听队列（macOS `netstat -L`：已排队/未完成/上限）
+# ③ 谁在监听（`netstat -anv` 的 process:pid）、进程状态 / 运行时长 / CPU ④ 距上次唤醒几秒 ⑤ 电源（交流 / 电池、电量）。
+# 每个外部命令都有超时（最坏约 50 秒，正常约 0.6 秒）；读不到的项如实写「读不到」，认不出的写「认不出」，不写成「没有」。
+# 命令按 PATH 找（launchd 的 PATH 含 /usr/sbin；找不到再退回系统路径），测试才能换成假的 netstat 核对认不出时怎么写。
+_probe_forensics() {
+    local _f
+    _f=$("$PYTHON3" -c '
+import ipaddress, os, re, shutil, socket, subprocess, sys, time
+url = sys.argv[1]
+host = url.split("//")[-1].split("/")[0]
+h, _, prt = host.partition(":")
+prt = prt or "80"
+def sh(cmd, t):
+    exe = shutil.which(cmd[0], path=os.environ.get("PATH", "") + ":/usr/sbin:/usr/bin:/bin:/sbin")
+    if not exe:
+        return None, "找不到 " + cmd[0]
+    cmd = [exe] + cmd[1:]
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=t)
+        return r.returncode, r.stdout
+    except Exception as e:
+        return None, type(e).__name__
+def conn(hh, pp):
+    s = socket.socket(); s.settimeout(3); t0 = time.monotonic()
+    try:
+        s.connect((hh, int(pp)))
+        return "通 %dms" % ((time.monotonic() - t0) * 1000)
+    except Exception as e:
+        return "%s %.1fs" % (type(e).__name__, time.monotonic() - t0)
+    finally:
+        s.close()
+def nc(hh, pp):
+    t0 = time.monotonic()
+    rc, out = sh(["nc", "-z", "-G", "3", "-w", "3", hh, str(pp)], 6)
+    el = time.monotonic() - t0
+    if rc == 0:
+        return "通 %dms" % (el * 1000)
+    return "%s %.1fs" % ("不通 rc=%s" % rc if rc is not None else out, el)
+bits = []
+# 先连代理端口：离探活失败那一刻越近越好
+p1 = conn(h, prt)
+ctl = socket.socket()
+try:
+    ctl.bind(("127.0.0.1", 0)); ctl.listen(8); cp = ctl.getsockname()[1]
+    c1 = conn("127.0.0.1", cp)
+    n1, n2 = nc(h, prt), nc("127.0.0.1", cp)
+finally:
+    ctl.close()
+time.sleep(0.5)
+p2 = conn(h, prt)
+bits.append("解释器连代理端口 %s（0.5s 后再连 %s）、连对照端口 %s；nc 连代理端口 %s、连对照端口 %s" % (p1, p2, c1, n1, n2))
+try:
+    local = h == "localhost" or ipaddress.ip_address(h).is_loopback
+except ValueError:
+    local = False
+rc, out = sh(["netstat", "-Lan", "-p", "tcp"], 4)
+if not local:
+    bits.append("代理不在本机回环地址，不查监听队列与监听进程")
+elif rc == 0:
+    rows = [ln.split()[0] for ln in out.splitlines() if ln.split() and ln.split()[-1].endswith("." + prt)]
+    bits.append("监听队列 " + (" ".join(rows) if rows else "无此端口"))
+else:
+    bits.append("监听队列读不到（%s）" % (out if rc is None else "rc=%s" % rc))
+# 谁在监听：`netstat -anv` 带 process:pid 列，看得见 root 的进程（lsof 以普通用户跑看不见 Clash 内核的监听）
+rc, out = sh(["netstat", "-anv", "-p", "tcp"], 4)
+procs, listen_rows = [], 0
+for ln in (out.splitlines() if rc == 0 and local else []):
+    tk = ln.split()
+    if len(tk) > 3 and tk[3].endswith("." + prt) and "LISTEN" in tk:
+        listen_rows += 1
+        # LISTEN 之后第一个「名字:数字」的格子就是 process:pid（不按固定列号取：别的 macOS 版本列数可能不同）
+        for t in tk[tk.index("LISTEN") + 1:]:
+            m = re.fullmatch(r"(.+):(\d+)", t)
+            if m:
+                procs.append((m.group(1), m.group(2)))
+                break
+if not local:
+    pass
+elif procs:
+    for name, p in procs[:3]:
+        prc, pout = sh(["ps", "-o", "stat=,etime=,%cpu=", "-p", p], 4)
+        f = pout.split()
+        st = "状态 %s 已运行 %s CPU %s%%" % tuple(f) if prc == 0 and len(f) == 3 else "状态读不到"
+        bits.append("监听进程 %s(%s) %s" % (name, p, st))
+elif rc == 0 and listen_rows:
+    bits.append("有 %d 个监听但认不出进程（netstat -anv 没有 process:pid 格）" % listen_rows)
+elif rc == 0:
+    bits.append("无进程监听")
+else:
+    bits.append("监听进程读不到（%s）" % (out if rc is None else "rc=%s" % rc))
+rc, out = sh(["sysctl", "-n", "kern.waketime"], 4)
+m = re.search(r"sec = (\d+)", out) if rc == 0 else None
+if m and int(m.group(1)) > 0:
+    bits.append("距上次唤醒 %ds" % (time.time() - int(m.group(1))))
+elif m:
+    bits.append("唤醒时刻为 0（开机后可能没睡过）")
+else:
+    bits.append("唤醒时刻读不到")
+# 电源：12-11、12-16 15:00 前机器在用电池（12-16 电量 1% 睡过去）；12-14 接着电源照样全败 ⇒ 不像主因，记下来好排除
+rc, out = sh(["pmset", "-g", "batt"], 4)
+src = re.search(r"drawing from .(AC Power|Battery Power|UPS Power).", out) if rc == 0 else None
+pct = re.search(r"(\d+)%", out) if rc == 0 else None
+bits.append("电源 %s%s" % (src.group(1) if src else "读不到", " %s%%" % pct.group(1) if pct else ""))
+print("；".join(bits))
+' "$PROXY_URL" 2>&1)
+    log "WARN" "   ↳ 取证：${_f##*$'\n'}"
+}
 # 定出站方式（代理 / 直连）并导出相应环境变量。Step 2 被输入闸拒绝后重试前会再调一次——代理恢复了就切回代理。
 _configure_outbound() {
 _proxy_ok=0
@@ -487,6 +605,21 @@ if [ "$PROXY_URL" != "none" ]; then
             [ "$_probe_i" -gt 1 ] && log "INFO" "🌐 代理第 ${_probe_i} 次探活通过（前 $((_probe_i - 1)) 次失败）"
             break
         fi
+        # v0.45.878：每次探活失败先取证，再按 PROXY_PROBE_QUICK_DELAYS 快速重探；快速重探通过就算这次通过
+        _probe_forensics
+        _probe_k=0
+        for _probe_d in ${PROXY_PROBE_QUICK_DELAYS-}; do
+            _probe_k=$((_probe_k + 1))
+            log "WARN" "   ↳ 第 ${_probe_i} 次探活没通（${_PROBE_WHY:-原因未知}），${_probe_d}s 后快速重探（第 ${_probe_k} 下）"
+            sleep "$_probe_d"
+            if _probe_proxy_once; then
+                _proxy_ok=1
+                log "INFO" "🌐 代理快速重探通过（第 ${_probe_i} 次探活的快速重探第 ${_probe_k} 下）"
+                break
+            fi
+        done
+        unset _probe_k _probe_d
+        [ "$_proxy_ok" = "1" ] && break
         [ "$_probe_i" -ge "$PROXY_PROBE_ATTEMPTS" ] && break
         log "WARN" "⚠️ 代理 $PROXY_URL 探活失败（第 ${_probe_i}/${PROXY_PROBE_ATTEMPTS} 次）：${_PROBE_WHY:-原因未知}，${PROXY_PROBE_INTERVAL}s 后重探"
         sleep "$PROXY_PROBE_INTERVAL"

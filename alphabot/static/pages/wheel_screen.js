@@ -51,8 +51,8 @@ function autoPricesWhy(a) {
 function chainFailText(c) {
   // 按键判、不按值判：没有 `prices_auto` 这个键 = 服务进程比页面旧（不会自动取），原来那句仍然对
   if (c.reason === "no_rv" && c.replay_needs_prices && c.prices_auto)
-    return `选合约要用实际波动率（IV ÷ RV 门槛与综合分），自动取日线没取到：${autoPricesWhy(c.prices_auto)}。`;
-  if (c.reason === "no_rv" && c.replay_needs_prices) return "选合约要用实际波动率（IV ÷ RV 门槛与综合分）：先点「取行情统计」取日线。";
+    return `选合约要用实际波动率（算综合分），自动取日线没取到：${autoPricesWhy(c.prices_auto)}。`;
+  if (c.reason === "no_rv" && c.replay_needs_prices) return "选合约要用实际波动率（算综合分）：先点「取行情统计」取日线。";
   if (c.reason === "no_rv" && c.rv_detail === "closes_lag")
     return `算不了实际波动率：日线最后一根是 ${c.rv_end || "—"}，应为 ${c.rv_expected || "—"}（缓存是那一场收盘前取的，或数据源还没给出）。不把窗口往前挪一天顶替——稍后重新「取行情统计」。`;
   const accept = c.accept_price ? `；接货价 ${num(c.accept_price, 2)}（${c.accept_price_source === "user" ? "你给的" : "占位"}）` : "";
@@ -178,7 +178,7 @@ export async function renderWheelScreen(root, alive) {
     const detail = Object.entries(state.chain).map(([t, c]) => h("div", { class: "cmp" }, h("b", {}, t), chainDetail(c)));
     fill(holder, controls, filters, nameEdit,
       panel(`${rows.length} / ${d.rows.length} 只`, { sub: `账本 ${d.as_of || "—"}（${d.scope === "all" ? "全部" : "我的名单"}）` }, table(cols, rows)),
-      detail.length ? panel("按接货价取链的结果", { sub: "接货账本同一条选合约规则（期限窗口 + 不高于接货价 + IV ÷ RV 门槛，取账本的综合分最高那张）" }, ...detail) : null);
+      detail.length ? panel("按接货价取链的结果", { sub: "接货账本同一条选合约规则（期限窗口 + 不高于接货价 + 年化下限，取账本的综合分最高那张）" }, ...detail) : null);
   }
 
   fill(root, head, warn, holder);

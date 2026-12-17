@@ -196,7 +196,7 @@ class TestPickForAccept:
         out = WS.pick_for_accept(self.CONTRACTS, 100.0, 60.0, self.AS_OF, closes=self.CLOSES, closes_completed=self.DONE)
         _, why, _ = W.pick_put(self.CONTRACTS, 100.0, 60.0, self.AS_OF, rv_pct=W.rv_asof(self.CLOSES, self.AS_OF, self.DONE)[0])
         assert out["ok"] is False and out["reason"] == why and why
-        assert out["reason_text"] == W.SKIP_REASONS[why] and out["min_iv_rv"] == W.CONFIG["min_iv_rv"]
+        assert out["reason_text"] == W.SKIP_REASONS[why] and out["min_iv_rv"] == W.CONFIG["put_min_iv_rv"]
         assert out["reason_per_contract"] is (why not in ("no_strike", "no_expiry", "no_rv"))
 
     def test_the_three_whole_ticker_codes_are_the_ones_pick_put_returns_before_scoring(self):

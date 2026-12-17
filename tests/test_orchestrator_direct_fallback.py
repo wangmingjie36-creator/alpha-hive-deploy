@@ -65,6 +65,8 @@ def _run(proxy_setting: str, extra_env=None):
         "ALPHA_HIVE_PROXY": proxy_setting,
         # v0.45.504：探活失败会间隔重探（缺省 4 次 × 60s）；测试对准拒连端口，间隔置 0 免得白等 3 分钟
         "ALPHA_HIVE_PROXY_PROBE_INTERVAL": "0",
+        # v0.45.878：快速重探的节奏在 test_scan_price_gate::TestProxyReprobe 里测；这里关掉，行数断言照旧
+        "ALPHA_HIVE_PROXY_PROBE_QUICK_DELAYS": "",
     }
     # 用户 site（numpy / requests 等）按 HOME 解析，conftest 钉的 PYTHONUSERBASE 要带上
     for k in ("PYTHONUSERBASE",):
@@ -216,3 +218,124 @@ def test_bare_unset_is_not_direct_when_system_proxy_on():
                         "import urllib.request;print(sorted(urllib.request.getproxies()))"],
                        env=env, capture_output=True, text=True, timeout=30)
     assert "https" in r.stdout, r.stdout
+
+
+# ---- v0.45.878：探活失败那一刻的取证（真解释器、真 netstat，不出网） ----
+
+def _forensics_lines(stdout):
+    return [ln for ln in stdout.splitlines() if "↳ 取证：" in ln]
+
+
+def test_forensics_logged_once_per_failed_attempt_on_refused_port():
+    """拒连端口：每次探活失败各取证一次（4 次），且取证不改变结论（照样退回直连）。
+    走 `_run_without_stall`：连通格偶尔撞上本机回环卡顿（v0.45.875）不该让这条红，所以连通格只要求「至少一行」。"""
+    stdout = _run_without_stall("http://127.0.0.1:9")
+    lines = _forensics_lines(stdout)
+    assert len(lines) == 4, stdout
+    assert "次全部失败" in stdout and "no_proxy=*" in stdout
+    assert any("解释器连代理端口 ConnectionRefusedError" in ln and "连对照端口 通" in ln for ln in lines), lines
+    assert any("nc 连代理端口 不通 rc=1" in ln and "连对照端口 通" in ln.split("nc 连代理端口")[1]
+               for ln in lines), lines
+    for ln in lines:
+        if sys.platform == "darwin":
+            assert "监听队列 无此端口" in ln and "无进程监听" in ln, ln
+        else:
+            # 别的平台没有 macOS 的 netstat -L / process:pid 列 / kern.waketime：这里只核对各项都在、没编数，
+            # 不断言内容（CI 上 netstat 可能根本不存在）
+            assert "监听队列" in ln and ("监听进程" in ln or "无进程监听" in ln) and "唤醒" in ln, ln
+
+
+def test_forensics_names_the_listener_and_its_queue(tmp_path):
+    """端口开着但隧道坏：取证要连得通、读出监听队列和是谁在监听（这里就是本测试进程）。"""
+    import re
+    import socket
+    import threading
+    srv = socket.socket()
+    srv.bind(("127.0.0.1", 0))
+    srv.listen(16)
+
+    def serve():
+        while True:
+            try:
+                conn, _ = srv.accept()
+            except OSError:
+                return
+            conn.close()
+
+    threading.Thread(target=serve, daemon=True).start()
+    try:
+        stdout = _run_without_stall(f"http://127.0.0.1:{srv.getsockname()[1]}")
+    finally:
+        srv.close()
+    lines = _forensics_lines(stdout)
+    assert len(lines) == 4, stdout
+    # 至少有一行两下都连通（单次撞上回环卡顿不该让这条红）
+    assert any(re.search(r"解释器连代理端口 通 \d+ms（0.5s 后再连 通 \d+ms）、连对照端口 通 \d+ms；"
+                         r"nc 连代理端口 通 \d+ms、连对照端口 通 \d+ms", ln) for ln in lines), lines
+    if sys.platform == "darwin":
+        for ln in lines:
+            assert re.search(r"监听队列 \d+/\d+/16(；| )", ln), ln
+            # 测试会话套着写沙箱，setuid 的 /bin/ps 在里面 exec 不了 ⇒ 状态如实写「读不到」，进程号照样要有
+            assert re.search(rf"监听进程 \S+\({os.getpid()}\) ", ln), ln
+            assert re.search(r"距上次唤醒 \d+s", ln), ln
+            assert re.search(r"电源 (AC Power|Battery Power|UPS Power)( \d+%)?$", ln), ln
+
+
+def test_forensics_crash_never_changes_the_verdict(tmp_path):
+    """取证脚本自己崩：探活结论不变、日志只留最后一行、不摊 traceback。"""
+    fake = tmp_path / "fakepy"
+    fake.write_text(
+        "#!/bin/bash\n"
+        'if [ "$1" = "-c" ] && [[ "$2" == *kern.waketime* ]]; then '
+        'printf "Traceback\\n  File x\\nForensicBoom: no\\n" >&2; exit 1; fi\n'
+        f'exec "{sys.executable}" "$@"\n'
+    )
+    fake.chmod(0o755)
+    probe, stdout = _run("http://127.0.0.1:9", {"PYTHON3": str(fake)})
+    lines = _forensics_lines(stdout)
+    assert len(lines) == 4 and all(ln.endswith("取证：ForensicBoom: no") for ln in lines), stdout
+    assert "Traceback" not in stdout and "次全部失败" in stdout
+    assert probe["env_proxies"].get("no") == "*"
+
+
+def _fake_tools(tmp_path, netstat_anv: str, waketime: str):
+    """在 PATH 最前面放假的 netstat / sysctl（取证按 PATH 找命令）。别的命令照常走真的。"""
+    d = tmp_path / "bin"
+    d.mkdir(exist_ok=True)
+    (d / "netstat").write_text(
+        "#!/bin/bash\n"
+        'case "$*" in *-anv*) cat <<\'EOF\'\n' + netstat_anv + "\nEOF\n;; *) echo 'Listen  Local Address';; esac\n")
+    (d / "sysctl").write_text("#!/bin/bash\necho '" + waketime + "'\n")
+    for f in d.iterdir():
+        f.chmod(0o755)
+    return {"PATH": f"{d}:{os.environ.get('PATH', '/usr/bin:/bin')}"}
+
+
+def test_forensics_says_unrecognised_not_absent_when_netstat_format_changes(tmp_path):
+    """netstat 的列变了、认不出 process:pid ⇒ 必须写「认不出」，不许写成「无进程监听」（那是另一个结论）。"""
+    anv = ("Proto Recv-Q Send-Q  Local Address          Foreign Address        (state)\n"
+           "tcp4       0      0  127.0.0.1.9            *.*                    LISTEN     0 0 131072 131072")
+    stdout = _run_without_stall("http://127.0.0.1:9", run=lambda u: _run(u, _fake_tools(tmp_path, anv, "{ sec = 0, usec = 0 }")))
+    lines = _forensics_lines(stdout)
+    assert len(lines) == 4, stdout
+    for ln in lines:
+        assert "有 1 个监听但认不出进程" in ln and "无进程监听" not in ln, ln
+        assert "唤醒时刻为 0" in ln and "读不到" not in ln.split("；")[-1], ln
+
+
+def test_forensics_reads_listener_from_any_column_position(tmp_path):
+    """process:pid 不在 LISTEN 后第 5 格（别的 macOS 版本）也认得出；名字里带冒号也照样拆对。"""
+    anv = "tcp4  0  0  127.0.0.1.9  *.*  LISTEN  0 0  my:proxy:4242  00180"
+    stdout = _run_without_stall("http://127.0.0.1:9", run=lambda u: _run(u, _fake_tools(tmp_path, anv, "{ sec = 1, usec = 0 }")))
+    lines = _forensics_lines(stdout)
+    assert len(lines) == 4 and all("监听进程 my:proxy(4242) " in ln for ln in lines), stdout
+
+
+def test_forensics_skips_listener_checks_for_non_loopback_proxy():
+    """代理不在回环地址 ⇒ 本机的监听队列 / 监听进程说明不了它，不查、明说，不写「无此端口」「无进程监听」。
+    0.0.0.0:9 在本机秒拒，不出网。"""
+    stdout = _run_without_stall("http://0.0.0.0:9")
+    lines = _forensics_lines(stdout)
+    assert len(lines) == 4, stdout
+    for ln in lines:
+        assert "代理不在本机回环地址" in ln and "无此端口" not in ln and "无进程监听" not in ln, ln

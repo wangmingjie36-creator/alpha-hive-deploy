@@ -409,6 +409,8 @@ _QUOTE_FIELD_READERS = {
     "alphabot/yf_chain.py::_rows": "yfinance 备用源 → 原始行",
     "alphabot/premium.py::_contract_row": "溢价页的合约行整理",
     "alphabot/tail_hedge.py::_leg": "尾部对冲候选的腿整理：bid/ask 只用来算成交成本（卖 bid 买 ask）与点差，不判 Greeks 能不能用",
+    "alphabot/wheel_hedge.py::structure": "接货页期权对冲候选的腿整理：bid/ask 只用来算成交成本（卖 bid 买 ask）与中间价差，不判 Greeks 能不能用",
+    "wheel_spreads.py::_leg": "接货账本对冲 / 牛市价差的腿（v0.45.877）：bid/ask 只用来定成交价（买 ask 卖 bid），进来前已过账本的 _liquid；不判 Greeks 能不能用",
     "alphabot/volume_board.py::_row": "成交榜的合约行：bid/ask 只用来算中间价、再扣内在价值得约时间价值额（展示用估算），IV / Δ 原样透传展示，不判 Greeks 能不能用",
 }
 #: 这条守卫额外不扫的目录（第三方 / 点号目录 / iCloud 副本的口径在共享件 `tests/_repo_files.py`，不自抄）

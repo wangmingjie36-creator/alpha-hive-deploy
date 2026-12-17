@@ -2,6 +2,7 @@
 // 规则冻结在 experiments/sell_put_wheel_prereg.md；它是测量账本、不是检验——页面不给「推荐」「综合分」。
 // 数字（盈亏 / 基准 / 占用）全由服务端算好，前端只排版；会变的规则常量取自 /api/method 的 wheel.*（经 d.rules）。
 import { api, h, helpLink, num, money, panel, table, isNum, fill } from "../lib.js";
+import { renderWheelHedge } from "./wheel_hedge.js";
 import { renderWheelLive } from "./wheel_live.js";
 
 const sMoney = (v, dp = 0) => (isNum(v) ? `${v > 0 ? "+" : v < 0 ? "−" : ""}$${num(Math.abs(v), dp)}` : "—");
@@ -47,6 +48,28 @@ function lotsPanel(d) {
     d.lots.length ? table(cols, d.lots) : h("div", { class: "empty" }, "现在没有持仓（还没开过，或这一圈刚结束、下一个交易日再开）。"));
 }
 
+// v0.45.877：对冲与牛市价差。几条腿一起开、一起到期结算；「现在值」是收盘盯市价，此刻的在「此刻浮动」
+const COST_WHY = { hedge_over_budget: "超过单次预算", hedge_year_cap: "超过年度上限", bad_quote: "两条腿的报价对不上" };
+function spreadsPanel(d) {
+  const netText = (v) => (isNum(v) ? (v >= 0 ? `付 ${money(v, 0)}` : `收 ${money(-v, 0)}`) : "—");
+  const cols = [
+    { label: "标的", render: (r) => h("b", {}, r.ticker) },
+    { label: "仓位", render: (r) => h("span", {}, `${r.kind === "hedge" ? "对冲 · " : ""}${r.structure_zh}`, h("div", { class: "sub" }, r.legs_text)) },
+    { label: "张数", cls: "r", render: (r) => num(r.contracts, 0) },
+    { label: "到期", render: (r) => h("span", {}, r.expiry, h("span", { class: "sub" }, isNum(r.days_to_expiry) ? ` 还有 ${r.days_to_expiry} 天` : ""),
+      r.settle_deferred_since ? h("span", { class: "chip warn" }, `结算延期（自 ${r.settle_deferred_since}）`) : null) },
+    { label: "开仓净付", cls: "r", render: (r) => netText(r.net_cost_usd) },
+    { label: "这几条腿最多亏", cls: "r", render: (r) => money(r.max_loss_usd, 0) },
+    { label: "收盘浮动", cls: "r", render: (r) => h("span", {}, h("b", { class: tone(r.unrealized_usd) }, sMoney(r.unrealized_usd)),
+      r.stale_days > 0 ? h("div", { class: "sub" }, `盯市价 ${r.stale_days} 天没更新`) : null) },
+    { label: "开仓时怎么选的", render: (r) => ((r.considered || []).length ? h("div", {}, r.considered.map((c) => h("div", { class: "small" },
+      `${c.structure === "put" ? "保护性 put" : "熊市 put 价差"}：花费占现价 ${num(c.cost_pct, 1)}%，跌 10~40% 平均 ${sMoney(c.avg_down_usd)} / 100 股`
+      + (c.excluded ? `（${COST_WHY[c.excluded] || c.excluded}，没参选）` : c.structure === r.structure ? "（选中）" : "")))) : "—") },
+  ];
+  return panel("对冲与牛市价差", { sub: "0.45.877 起盘中那一轮自动开；几条腿一起开，持有到到期按收盘现金结算，没有提前平仓" },
+    (d.spreads || []).length ? table(cols, d.spreads) : h("div", { class: "empty" }, "现在没有对冲或价差。"));
+}
+
 function benchmarkPanel(d) {
   const cols = [
     { label: "标的", render: (r) => h("b", {}, r.ticker) },
@@ -82,13 +105,13 @@ function eventsPanel(d) {
     { label: "日期", render: (r) => r.date }, { label: "标的", render: (r) => h("b", {}, r.ticker) },
     { label: "事件", render: (r) => h("span", {}, r.event_zh,
       isNum(r.close_price) ? h("div", { class: "sub" }, `买回价 ${num(r.close_price, 2)}`) : null) },
-    { label: "行权价", cls: "r", render: (r) => num(r.strike, 2) },
+    { label: "行权价", cls: "r", render: (r) => r.legs_text || num(r.strike, 2) },
     { label: "到期", render: (r) => r.expiry || "—" },
-    { label: "权利金", cls: "r", render: (r) => (isNum(r.premium) ? num(r.premium, 2) : "—") },
+    { label: "权利金", cls: "r", render: (r) => (isNum(r.premium) ? num(r.premium, 2) : isNum(r.net_cost_usd) ? `${r.net_cost_usd >= 0 ? "付" : "收"} ${money(Math.abs(r.net_cost_usd), 0)}` : "—") },
     { label: "到期收盘", cls: "r", render: (r) => (isNum(r.close) ? num(r.close, 2) : "—") },
     { label: "一圈盈亏", cls: "r", render: (r) => (isNum(r.pnl_usd) ? h("b", { class: tone(r.pnl_usd) }, sMoney(r.pnl_usd)) : "—") },
   ];
-  return panel("事件流（最近的在前）", { sub: "一圈结束那一行才有盈亏（作废 / 买回 / 被叫走）；开仓行是「—」，还没结束的看上面「此刻浮动」" }, d.events.length ? table(cols, d.events) : h("div", { class: "empty" }, "还没有事件。"));
+  return panel("事件流（最近的在前）", { sub: "一圈结束那一行才有盈亏（作废 / 买回 / 被叫走 / 价差结算）；开仓行是「—」，还没结束的看上面「此刻浮动」" }, d.events.length ? table(cols, d.events) : h("div", { class: "empty" }, "还没有事件。"));
 }
 
 export async function renderWheel(root, alive) {
@@ -97,8 +120,8 @@ export async function renderWheel(root, alive) {
   const r = d.rules || {};
   const head = h("div", { class: "page-head" }, h("div", {},
     h("h1", {}, "接货型卖 put", h("span", { class: "sub" }, d.available ? `账本 ${d.as_of || "—"}` : "")),
-    h("p", { class: "lede" }, `纸面账本（模拟成交，不连券商）。新开仓名单：${(r.universe || []).join(" / ") || "—"}（退出名单的标的，已开的那笔照常持有到结算）。先卖 put（30~50 天内、不高于接货价、IV ÷ RV ≥ 门槛的合格合约里，按账本规则「年化 × IV/RV」选一张），每个交易日美东 15:30 在盘中开仓、按那一刻报价（约延迟 15 分钟）的 bid 成交（0.45.810 起；此前按收盘那份报价），到期收盘低于行权价就接货，`
-      + `接货后卖 covered call，被叫走一圈结束。0.45.850 起未到期 put 赚到权利金的 ${num(r.put_close_profit_pct, 0)}% 就在盘中那一轮按 ask 自动买回；没有止损。` + "这是测量账本，不是检验，也不给任何推荐。")),
+    h("p", { class: "lede" }, `纸面账本（模拟成交，不连券商）。新开仓名单：${(r.universe || []).join(" / ") || "—"}（退出名单的标的，已开的那笔照常持有到结算）。先卖 put（30~50 天内、不高于接货价、年化够高的合格合约里，按账本规则「年化 × IV/RV」选一张），每个交易日美东 15:30 在盘中开仓、按那一刻报价（约延迟 15 分钟）的 bid 成交（0.45.810 起；此前按收盘那份报价），到期收盘低于行权价就接货，`
+      + `接货后卖 covered call，被叫走一圈结束。0.45.850 起未到期 put 赚到权利金的 ${num(r.put_close_profit_pct, 0)}% 就在盘中那一轮按 ask 自动买回；没有止损。0.45.877 起还会自动给接来的持股买保护、并在收盘高于均线时开牛市价差。` + "这是测量账本，不是检验，也不给任何推荐。")),
     helpLink("wheel"));
   const tabs = h("p", { class: "small" }, h("b", {}, "账本"), "　·　", h("a", { href: "#/wheel/screen" }, "筛选：30 只标的里卖 put 好不好做 →"));
   if (!d.available && d.state_reason === "demo") {
@@ -115,25 +138,29 @@ export async function renderWheel(root, alive) {
   if ((d.lots || []).some((l) => l.put && l.put.accept_price_source === "placeholder")) {
     warns.push("接货价现在是占位（开仓当天现价打折，见规则），不是估值判断：用户还没给每只的具体接货价。");
   }
-  for (const x of d.deferred || []) warns.push(`${x.ticker} 的 ${x.leg === "put" ? "put" : "call"}（到期 ${x.expiry}）还没结算：${x.reason_zh || x.reason}——拿不到到期那一场的收盘，不会拿前一天的价顶替。`);
+  for (const x of d.deferred || []) warns.push(`${x.ticker} 的 ${x.leg_zh || x.leg}（到期 ${x.expiry}）还没结算：${x.reason_zh || x.reason}——拿不到到期那一场的收盘，不会拿前一天的价顶替。`);
   for (const [tk, why] of Object.entries(d.chain_errors || {})) warns.push(chainErrorText(tk, why, (d.mark_fallback || {})[tk]));
   for (const x of d.close_unjudged || []) warns.push(`${x.ticker} put ${num(x.strike, 2)} · ${x.expiry}：盘中那一轮判不了要不要自动买回——${x.reason_zh || x.reason}${x.detail ? `（${x.detail}）` : ""}；没有平，${d.open_run?.date >= x.expiry ? "今天到期，等到期结算" : "下一个交易日再判"}。`);
   const o = d.open_run;
   if (o && o.outcome && o.outcome !== "ran") warns.push(`盘中开仓 ${o.date}：${o.outcome_zh}${o.detail ? `（${o.detail}）` : ""}`);
-  const skippedBits = (d.skipped || []).map((s) => `${s.ticker} ${s.leg === "put" ? "put" : "call"}：${s.reason_zh}${s.leg === "call" && s.detail ? `（${s.detail}）` : ""}`);
+  const skippedBits = (d.skipped || []).map((s) => `${s.ticker} ${s.leg_zh || s.leg}：${s.reason_zh}${s.leg !== "put" && s.detail ? `（${s.detail}）` : ""}`);
   const kpis = h("div", { class: "kpis" },
     kpi("净值", money(a.nav, 0), "", `起始 ${money(a.starting_capital, 0)}`),
     kpi("收益", sPct(a.return_pct, 2), tone(a.return_pct)),
     kpi("现金", money(a.cash, 0)), kpi("put 担保占用", money(a.reserved_puts, 0)),
-    kpi("持股市值", money(a.shares_value, 0)), kpi("累计权利金", money(d.kpis?.premium_collected_usd, 0), "",
+    kpi("持股市值", money(a.shares_value, 0)),
+    isNum(a.spreads_value) && (d.spreads || []).length ? kpi("对冲与价差市值", sMoney(a.spreads_value), "", a.reserved_spreads ? `另占担保 ${money(a.reserved_spreads, 0)}` : "") : null,
+    kpi("累计权利金", money(d.kpis?.premium_collected_usd, 0), "",
       d.kpis?.buyback_cost_usd ? `毛收入，买回 put 另花掉 ${money(d.kpis.buyback_cost_usd, 0)}` : ""),
     d.kpis?.n_with_mid ? kpi("按 mid 会多收", money(d.kpis.mid_gap_usd, 0), "", `${d.kpis.n_with_mid} 笔有开仓 mid（0.45.809 起）`) : null);
   const liveHost = h("div");     // 此刻浮动（v0.45.801）：另一个接口、现取 CBOE 报价，盘中自动续刷，不阻塞本页其余部分
+  const hedgeHost = h("div");    // 期权对冲候选（v0.45.876）：另一个接口、取整条期权链，只读
   fill(root, head, tabs, ...warns.map((w) => h("p", { class: "callout warn" }, w)), kpis,
     o && o.outcome === "ran" ? h("p", { class: "small muted" }, `盘中开仓 ${o.date}：${o.outcome_zh}`) : null,
     skippedBits.length ? h("p", { class: "small muted" }, `今天没开 / 没卖的：${skippedBits.join("；")}`) : null,
-    lotsPanel(d), liveHost, benchmarkPanel(d), eventsPanel(d),
-    h("p", { class: "note small muted" }, "卖出按 bid、买回 put 按 ask 成交（保守）、未到期的腿按 mid 盯市，所以刚开仓那天净值会比起始略低（点差）。0.45.809 起每笔开仓另记当时的 mid，「按 mid 会多收」= 若挂 mid 成交多收的合计——能不能真按 mid 成交没有核对。"
+    lotsPanel(d), spreadsPanel(d), liveHost, hedgeHost, benchmarkPanel(d), eventsPanel(d),
+    h("p", { class: "note small muted" }, "卖出按 bid、买入与买回按 ask 成交（保守）、未到期的腿按 mid 盯市，所以刚开仓那天净值会比起始略低（点差）。0.45.809 起每笔开仓另记当时的 mid，「按 mid 会多收」= 若挂 mid 成交多收的合计——能不能真按 mid 成交没有核对。"
       + "美式提前行权、保证金、分红、手续费都不建模。"));
   renderWheelLive(liveHost, alive);
+  renderWheelHedge(hedgeHost, alive);
 }
