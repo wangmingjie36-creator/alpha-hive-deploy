@@ -435,3 +435,45 @@ def test_method_endpoint_carries_the_spread_rules():
     from pathlib import Path
     used = set(re.findall(r"\bsp\.(\w+)", (Path(__file__).resolve().parent.parent / "alphabot/static/pages/help.js").read_text(encoding="utf-8")))
     assert used == need and need <= set(sp)
+
+
+class TestSecondReview:
+    """二次检查找到的四处（每条都先在旧代码上复现过）。"""
+
+    def test_invalid_closes_do_not_open_a_bull_spread(self, cfg, monkeypatch):
+        """日线被判无效时明细里仍有 close / sma（`_default_rv` 的公司行动空行那条路）。"""
+        cfg["universe"] = ["AAA"]
+        monkeypatch.setattr(W, "pick_put", lambda *a, **k: (None, "no_strike", {}))
+        r = run(D0, BULL_PUT, rv_fn=lambda tk, d: (None, {"close": 105.0, "sma": 100.0, "why": "closes_lag", "end": D0, "expected": D0, "n": 63}))
+        assert r["events"] == [] and reasons(r, "bull_put") == ["no_trend"]
+
+    def test_hedge_that_pays_you_is_a_bad_quote(self):
+        short = opt("P", 75, 3.2, 3.3, HEDGE_EXP)
+        c, why, info = SP.pick_hedge([opt("P", 92, 0.9, 1.0, HEDGE_EXP), short], 100.0, D0, W._liquid)
+        assert why is None and c["structure"] == "put" and info["considered"][1]["excluded"] == "bad_quote"
+        assert SP.pick_hedge([opt("P", 92, 5.9, 6.0, HEDGE_EXP), opt("P", 75, 7.0, 7.1, HEDGE_EXP)], 100.0, D0, W._liquid)[1] == "hedge_over_budget"
+
+    def test_a_settlement_seen_twice_counts_once(self):
+        o = {"event": "spread_opened", "kind": "hedge", "for_cycle": "A", "cycle": "h", "date": D0, "net_cost_usd": 500.0}
+        s = {"event": "spread_settled", "cycle": "h", "date": D0, "settle_value_usd": 200.0}
+        assert SP.hedge_spent([o, s, s], "A", D0) == 300.0
+
+    def test_the_run_log_names_the_legs_and_cash(self, capsys):
+        from datetime import datetime
+        from zoneinfo import ZoneInfo
+        import sell_put_open
+        seed_shares()
+        assert sell_put_open._run_open(datetime(2026, 12, 16, 15, 30, tzinfo=ZoneInfo("America/New_York")), D0, lambda a, phase: run(a, HEDGE)) == 0
+        out = capsys.readouterr().out
+        assert "AAA spread_opened hedge +1P92" in out and "现金 -300" in out and "None" not in out.split("没开")[0]
+
+    def test_hedge_never_spends_put_collateral(self):
+        """现金 8,200、put 担保 8,000 ⇒ 只剩 200 可用，$300 的保护不许开；担保 7,900 ⇒ 恰好够。"""
+        for strike, want in ((80, []), (79, ["hedge"])):
+            seed_shares(cash=8_200.0)
+            p = W._paths()
+            ledger_io.write_jsonl(p["lots"], [*ledger_io.load_jsonl(p["lots"]), {
+                "ticker": "AAA", "state": "put", "cycle": "AAA-p", "contracts": 1, "opened_on": day(-5), "premiums": 1.0, "shares": None, "call": None,
+                "put": {"symbol": opt("P", strike, 1, 1, BP_EXP)["symbol"], "strike": float(strike), "expiry": BP_EXP, "premium": 1.0, "stale_days": 0}}])
+            r = run(D0, [HEDGE[0]])
+            assert [e["kind"] for e in r["events"]] == want and (want or reasons(r, "hedge") == ["no_cash"])

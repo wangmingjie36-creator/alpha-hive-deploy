@@ -125,7 +125,7 @@ def _spread_view(pos: dict, as_of: Optional[str]) -> dict:
                                        "net_cost_usd", "max_loss_usd", "spot_at_open", "year_cap_usd",
                                        "year_spent_before_usd", "settle_deferred_since")},
             # 对冲开仓时两种结构各自的花费与跌 10~40% 的平均盈亏（每 100 股，含股票）
-            "considered": [{**c, "avg_down_usd": round(c["avg_down_pnl"] * CONTRACT, 2)} for c in pos.get("considered") or []],
+            "considered": [{**c, "avg_down_usd": round(c["avg_down_pnl"] * CONTRACT, 2) if c.get("avg_down_pnl") is not None else None} for c in pos.get("considered") or []],
             "structure_zh": SP.STRUCTURE_ZH.get(pos.get("structure"), pos.get("structure")), "legs_text": legs_text(pos["legs"]),
             "days_to_expiry": _days_to(as_of, pos.get("expiry")), "value_usd": value,
             "stale_days": max((int(l.get("stale_days") or 0) for l in pos["legs"]), default=0),

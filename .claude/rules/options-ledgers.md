@@ -2,6 +2,8 @@
 paths:
   - "sell_strike_*.py"
   - "sell_put_wheel.py"
+  - "sell_put_open.py"
+  - "wheel_spreads.py"
   - "options_paper_leg.py"
   - "straddle_*.py"
   - "alphabot/straddle.py"
@@ -14,6 +16,7 @@ paths:
   - "experiments/straddle_*_prereg.md"
   - "tests/test_sell_strike_*.py"
   - "tests/test_sell_put_wheel.py"
+  - "tests/test_wheel_spreads.py"
   - "tests/test_options_paper_leg*.py"
   - "tests/test_straddle_*.py"
   - "tests/test_alphabot_straddle.py"

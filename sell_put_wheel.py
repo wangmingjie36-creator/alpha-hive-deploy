@@ -1040,7 +1040,8 @@ def _run_for_date(as_of: str, contracts_fn, closes_fn, rv_fn, phase: str = "full
             if ch is None:
                 continue
             _rv, rv_meta, why_rv = fetch_rv(tk)
-            up = SP.trend_ok(rv_meta.get("close"), rv_meta.get("sma"))
+            # 这份日线被判无效（`_default_rv`：最近一场是公司行动空行）时明细里仍带着 close / sma ⇒ 先看 RV，同 covered call
+            up = SP.trend_ok(rv_meta.get("close"), rv_meta.get("sma")) if _rv is not None else None
             if not up:
                 skipped.append({"ticker": tk, "leg": kind, "reason": "no_trend" if up is None else "below_trend",
                                 "close": rv_meta.get("close"), "sma": rv_meta.get("sma"),

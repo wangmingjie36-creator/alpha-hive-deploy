@@ -106,6 +106,15 @@ def _as_et(now_et: Optional[datetime]) -> datetime:
     return now.astimezone(ET)
 
 
+def _event_text(e: dict) -> str:
+    """日志里的一笔成交。多腿仓位（v0.45.877）没有单一行权价 / 权利金 ⇒ 写几条腿与整笔金额。"""
+    if not e.get("legs"):
+        return f"{e['ticker']} {e['event']} {e.get('strike')} {e.get('expiry')} @ {e.get('close_price', e.get('premium'))}"
+    legs = "/".join(f"{l['qty']:+d}{l['cp']}{l['strike']:g}" for l in e["legs"])
+    usd = e["settle_value_usd"] if e["event"] == "spread_settled" else -e["net_cost_usd"]
+    return f"{e['ticker']} {e['event']} {e.get('kind')} {legs} {e.get('expiry')} ×{e.get('contracts')} 现金 {usd:+.0f}"
+
+
 def _run_open(now: datetime, as_of: str, runner: Optional[Callable]) -> int:
     """真跑 phase="open"，打一行结果（`--now` 与 `--tick` 共用）。抛了 / 没动账就返回了 ⇒ 记 error（当晚 mark 据此报 P2）。"""
     import sell_put_wheel as W
@@ -119,7 +128,7 @@ def _run_open(now: datetime, as_of: str, runner: Optional[Callable]) -> int:
         W.record_open_outcome(as_of, "error", f"没跑：{r['error']}")
         print(f"sell_put_open: {as_of} 没跑：{r['error']}", file=sys.stderr)
         return EXIT_ERROR
-    ev = [f"{e['ticker']} {e['event']} {e.get('strike')} {e.get('expiry')} @ {e.get('close_price', e.get('premium'))}" for e in r.get("events") or []]
+    ev = [_event_text(e) for e in r.get("events") or []]
     un = [f"{s['cycle']}:{s['reason']}" for s in r.get("close_unjudged") or []]
     sk = [f"{s['ticker']} {s['leg']}:{s['reason']}" for s in r.get("skipped") or []]
     print(f"sell_put_open: {as_of} {now:%H:%M} ET | 成交 {ev or '无'} | 没开 {sk or '无'} | 判不了要不要买回 {un or '无'} | 现金 {r.get('cash')}")

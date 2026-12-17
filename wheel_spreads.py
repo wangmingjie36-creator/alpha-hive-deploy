@@ -163,6 +163,10 @@ def pick_hedge(contracts: Sequence[dict], spot: float, as_of: str, liquid: Liqui
     considered = []
     for sid, legs in found:
         cost = net_cost(legs)
+        if cost <= 0:           # 买高卖低反而收钱 ⇒ 两条腿的报价对不上，不拿它成交
+            considered.append({"structure": sid, "cost": round(cost, 4), "cost_pct": round(cost / spot * 100, 2), "avg_down_pnl": None,
+                               "excluded": "bad_quote", "_legs": legs})
+            continue
         avg = sum(spot * p / 100 + value_at(legs, spot * (1 + p / 100)) - cost for p in shocks) / len(shocks)
         pct = cost / spot * 100
         why = ("hedge_over_budget" if pct > float(CONFIG["hedge_max_cost_pct"]) + 1e-9 else
@@ -174,7 +178,7 @@ def pick_hedge(contracts: Sequence[dict], spot: float, as_of: str, liquid: Liqui
     if not ok:
         # 有一种只差年度上限 ⇒ 报年度上限（单次预算那关它过了）
         codes = [c["excluded"] for c in considered]
-        return None, "hedge_year_cap" if "hedge_year_cap" in codes else "hedge_over_budget", info
+        return None, next(w for w in ("hedge_year_cap", "hedge_over_budget", "bad_quote") if w in codes), info
     c = max(ok, key=lambda x: (x["avg_down_pnl"], -x["cost"]))
     return {"structure": c["structure"], "expiry": expiry, "dte": dte, "legs": c["_legs"]}, None, info
 
@@ -184,9 +188,10 @@ def hedge_spent(events: Sequence[dict], for_cycle: str, as_of: str) -> float:
     opened = {e["cycle"]: _num(e.get("net_cost_usd")) or 0.0 for e in events
               if e.get("event") == "spread_opened" and e.get("kind") == "hedge" and e.get("for_cycle") == for_cycle
               and 0 <= (_dte(e["date"], as_of) if _dte(e["date"], as_of) is not None else -1) < 365}
-    back = sum(_num(e.get("settle_value_usd")) or 0.0 for e in events
-               if e.get("event") == "spread_settled" and e.get("cycle") in opened)
-    return sum(opened.values()) - back
+    # 按循环号去重：上一轮写了事件、没写完持仓就断了 ⇒ 重跑时同一笔结算既在文件里又在内存里
+    back = {e["cycle"]: _num(e.get("settle_value_usd")) or 0.0 for e in events
+            if e.get("event") == "spread_settled" and e.get("cycle") in opened}
+    return sum(opened.values()) - sum(back.values())
 
 
 # ── 牛市价差 ────────────────────────────────────────────────────────────────────────

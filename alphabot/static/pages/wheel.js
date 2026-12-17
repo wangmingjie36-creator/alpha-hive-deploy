@@ -49,7 +49,7 @@ function lotsPanel(d) {
 }
 
 // v0.45.877：对冲与牛市价差。几条腿一起开、一起到期结算；「现在值」是收盘盯市价，此刻的在「此刻浮动」
-const COST_WHY = { hedge_over_budget: "超过单次预算", hedge_year_cap: "超过年度上限" };
+const COST_WHY = { hedge_over_budget: "超过单次预算", hedge_year_cap: "超过年度上限", bad_quote: "两条腿的报价对不上" };
 function spreadsPanel(d) {
   const netText = (v) => (isNum(v) ? (v >= 0 ? `付 ${money(v, 0)}` : `收 ${money(-v, 0)}`) : "—");
   const cols = [
