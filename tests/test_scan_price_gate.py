@@ -142,19 +142,73 @@ _LOG = 'log() { echo "[$1] ${*:2}"; }\n'
 class TestProxyReprobe:
     """`_configure_outbound` 按次数 / 间隔重探；`_probe_proxy_once` 换成脚本化桩。"""
 
-    def _run(self, outcomes: str, attempts="4"):
+    def _run(self, outcomes: str, attempts="4", quick="", interval="0"):
+        """`quick` = PROXY_PROBE_QUICK_DELAYS（v0.45.878）；缺省空串 = 关掉快速重探，只测长间隔那层。
+        `sleep` / `_probe_forensics` 换成只记录的桩：SLEEPS 是按顺序睡过的秒数，FORENSICS 是取证次数。"""
         text = repo_orchestrator_text()
         cfg = extract_function(text, "_configure_outbound")
         script = (_LOG + 'PROXY_URL="http://127.0.0.1:7897"\n'
-                  f'PROXY_PROBE_ATTEMPTS={attempts}\nPROXY_PROBE_INTERVAL=0\n'
-                  f'_OUT=({outcomes})\n_N=0\n'
+                  f'PROXY_PROBE_ATTEMPTS={attempts}\nPROXY_PROBE_INTERVAL={interval}\n'
+                  f'PROXY_PROBE_QUICK_DELAYS="{quick}"\n'
+                  f'_OUT=({outcomes})\n_N=0\n_F=0\n_S=""\n'
                   '_probe_proxy_once() { local r=${_OUT[$_N]:-1}; _N=$((_N+1)); return $r; }\n'
+                  '_probe_forensics() { _F=$((_F+1)); }\n'
+                  'sleep() { _S="$_S $1"; }\n'
                   + cfg + '_configure_outbound\n'
-                  'echo "PROBES=$_N OK=$_proxy_ok HTTPS_PROXY=${HTTPS_PROXY:-} NO_PROXY=${NO_PROXY:-}"\n')
+                  'echo "PROBES=$_N OK=$_proxy_ok HTTPS_PROXY=${HTTPS_PROXY:-} NO_PROXY=${NO_PROXY:-}"\n'
+                  'echo "FORENSICS=$_F SLEEPS=$_S"\n')
         r = _bash(script)
         line = [ln for ln in r.stdout.splitlines() if ln.startswith("PROBES=")]
         assert line, r.stdout + r.stderr
+        assert not r.stderr, r.stderr    # 未定义变量 / 命令找不到都在这里
         return line[0], r.stdout
+
+    @staticmethod
+    def _extra(out):
+        ln = [x for x in out.splitlines() if x.startswith("FORENSICS=")][0]
+        f, s = ln.split(" SLEEPS=")
+        return int(f[len("FORENSICS="):]), s.split()
+
+    # ---- v0.45.878：失败先取证、再快速重探 ----
+
+    def test_quick_retry_recovers_within_first_attempt(self):
+        """第一下超时、快速重探第一下就通 ⇒ 走代理，不进 60 秒长等待，不写「探活失败（第」。"""
+        line, out = self._run("1 0", quick="2 7", interval="60")
+        assert line.startswith("PROBES=2 OK=1 HTTPS_PROXY=http://127.0.0.1:7897"), out
+        assert "快速重探通过（第 1 次探活的快速重探第 1 下）" in out and "探活失败（第" not in out
+        assert self._extra(out) == (1, ["2"])
+
+    def test_quick_retry_recovers_in_second_attempt(self):
+        line, out = self._run("1 1 1 1 0", quick="2 7", interval="60")
+        assert line.startswith("PROBES=5 OK=1"), out
+        assert out.count("探活失败（第") == 1 and "第 2 次探活的快速重探第 1 下" in out
+        assert self._extra(out) == (2, ["2", "7", "60", "2"])
+
+    def test_cadence_when_every_probe_fails(self):
+        """全败：每次探活 = 1 下 + 取证 + 2 下快速重探；最后一次之后不再长等待。"""
+        line, out = self._run("", quick="2 7", interval="60")
+        assert line.startswith("PROBES=12 OK=0 HTTPS_PROXY= NO_PROXY=*"), out
+        assert out.count("探活失败（第") == 3 and "4 次全部失败" in out
+        assert self._extra(out) == (4, ["2", "7", "60"] * 3 + ["2", "7"])
+
+    def test_first_probe_ok_takes_no_forensics(self):
+        line, out = self._run("0", quick="2 7", interval="60")
+        assert line.startswith("PROBES=1 OK=1") and self._extra(out) == (0, [])
+
+    def test_empty_quick_delays_restores_long_interval_only(self):
+        line, out = self._run("1 1 0", quick="", interval="60")
+        assert line.startswith("PROBES=3 OK=1") and self._extra(out) == (2, ["60", "60"])
+
+    def test_default_quick_delays_cannot_phase_lock(self):
+        """缺省值是开着的，且不会和长间隔锁相：12-04~12-14 疑似「3 秒超时 + 60 秒 = 63 秒」每次撞同一个卡顿。"""
+        import re
+        text = repo_orchestrator_text()
+        m = re.search(r'PROXY_PROBE_QUICK_DELAYS="\$\{ALPHA_HIVE_PROXY_PROBE_QUICK_DELAYS-([0-9 ]*)\}"', text)
+        assert m, "缺省值的写法变了：要用 `-`（空串可关），且是数字"
+        delays = [int(x) for x in m.group(1).split()]
+        interval = int(re.search(r'PROXY_PROBE_INTERVAL="\$\{ALPHA_HIVE_PROXY_PROBE_INTERVAL:-(\d+)\}"', text).group(1))
+        assert len(delays) >= 2 and len(set(delays)) == len(delays), delays
+        assert sum(delays) < interval and all(d > 0 for d in delays), (delays, interval)
 
     def test_recovers_on_third_probe(self):
         line, out = self._run("1 1 0")

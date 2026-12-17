@@ -476,6 +476,77 @@ sys.exit(0)
     _PROBE_WHY="${_PROBE_WHY##*$'\n'}"   # 解释器自己崩了会是多行 traceback，最后一行才是原因
     return $_rc
 }
+# v0.45.878：探活失败后**快速重探**的间隔（秒，空格分隔；设成空串 = 关掉，回到只有长间隔重探）。
+# 12-01 ~ 12-14 的 11 个扫描日里 6 天 4 次全败，12-04 起每次都是连本机端口 3 秒超时，而代理进程一直在跑
+# （12-14 Clash 自 12-10 起没重启过、机器也没睡）。12-14 另一会话实测本机回环「每 63 秒卡一次、超过 3 秒」，
+# 而旧节奏恰是「3 秒超时 + 60 秒间隔 = 63 秒」⇒ 疑似每次重探都撞在同一个卡顿上（待验证，见取证）。
+# 所以失败后先隔几秒再探：两个间隔互不整除、加起来远小于 63，不会和任何几十秒的周期锁相。
+# 用 `-` 不用 `:-`：显式设成空串要能关掉。
+PROXY_PROBE_QUICK_DELAYS="${ALPHA_HIVE_PROXY_PROBE_QUICK_DELAYS-2 7}"
+# v0.45.878：探活失败那一刻的取证，一行写进日志（只观测，绝不改变探活结论）。
+# 12-04 ~ 12-14 每次都是「端口连不上（TimeoutError」，但日志里没有任何东西能分清：代理进程卡住了 / 监听队列满了 /
+# 本机回环周期性卡顿 / 刚从睡眠醒来。这里记：① 紧接着从**本进程**连两下的耗时（第二下与第一下同进程——
+# 12-14 实测卡顿只撞「新进程的第一下」）② 该端口的监听队列（macOS `netstat -L`：已排队/未完成/上限）
+# ③ 谁在监听（`netstat -anv` 的 process:pid）、进程状态 / 运行时长 / CPU ④ 距上次唤醒几秒。每个外部命令都有超时，最坏约 20 秒；读不到的项如实写「读不到」。
+_probe_forensics() {
+    local _f
+    _f=$("$PYTHON3" -c '
+import re, socket, subprocess, sys, time
+url = sys.argv[1]
+host = url.split("//")[-1].split("/")[0]
+h, _, prt = host.partition(":")
+prt = prt or "80"
+def sh(cmd, t):
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=t)
+        return r.returncode, r.stdout
+    except Exception as e:
+        return None, type(e).__name__
+def conn():
+    s = socket.socket(); s.settimeout(3); t0 = time.monotonic()
+    try:
+        s.connect((h, int(prt)))
+        return "通 %dms" % ((time.monotonic() - t0) * 1000)
+    except Exception as e:
+        return "%s %.1fs" % (type(e).__name__, time.monotonic() - t0)
+    finally:
+        s.close()
+bits = []
+# 先连：离探活失败那一刻越近越好
+c1 = conn(); time.sleep(0.5); c2 = conn()
+bits.append("本进程连两下 %s / %s" % (c1, c2))
+rc, out = sh(["/usr/sbin/netstat", "-Lan", "-p", "tcp"], 4)
+if rc == 0:
+    rows = [ln.split()[0] for ln in out.splitlines() if ln.split() and ln.split()[-1].endswith("." + prt)]
+    bits.append("监听队列 " + (" ".join(rows) if rows else "无此端口"))
+else:
+    bits.append("监听队列读不到（%s）" % (out if rc is None else "rc=%s" % rc))
+# 谁在监听：`netstat -anv` 带 process:pid 列，看得见 root 的进程（lsof 以普通用户跑看不见 Clash 内核的监听）
+rc, out = sh(["/usr/sbin/netstat", "-anv", "-p", "tcp"], 4)
+procs = []
+for ln in (out.splitlines() if rc == 0 else []):
+    tk = ln.split()
+    if len(tk) > 3 and tk[3].endswith("." + prt) and "LISTEN" in tk:
+        i = tk.index("LISTEN") + 5
+        if i < len(tk) and ":" in tk[i]:
+            procs.append(tuple(tk[i].rsplit(":", 1)))
+if procs:
+    for name, p in procs[:3]:
+        prc, pout = sh(["/bin/ps", "-o", "stat=,etime=,%cpu=", "-p", p], 4)
+        f = pout.split()
+        st = "状态 %s 已运行 %s CPU %s%%" % tuple(f) if prc == 0 and len(f) == 3 else "状态读不到"
+        bits.append("监听进程 %s(%s) %s" % (name, p, st))
+elif rc == 0:
+    bits.append("无进程监听")
+else:
+    bits.append("监听进程读不到（%s）" % (out if rc is None else "rc=%s" % rc))
+rc, out = sh(["/usr/sbin/sysctl", "-n", "kern.waketime"], 4)
+m = re.search(r"sec = (\d+)", out) if rc == 0 else None
+bits.append("距上次唤醒 %ds" % (time.time() - int(m.group(1))) if m and int(m.group(1)) > 0 else "唤醒时刻读不到")
+print("；".join(bits))
+' "$PROXY_URL" 2>&1)
+    log "WARN" "   ↳ 取证：${_f##*$'\n'}"
+}
 # 定出站方式（代理 / 直连）并导出相应环境变量。Step 2 被输入闸拒绝后重试前会再调一次——代理恢复了就切回代理。
 _configure_outbound() {
 _proxy_ok=0
@@ -487,6 +558,21 @@ if [ "$PROXY_URL" != "none" ]; then
             [ "$_probe_i" -gt 1 ] && log "INFO" "🌐 代理第 ${_probe_i} 次探活通过（前 $((_probe_i - 1)) 次失败）"
             break
         fi
+        # v0.45.878：每次探活失败先取证，再按 PROXY_PROBE_QUICK_DELAYS 快速重探；快速重探通过就算这次通过
+        _probe_forensics
+        _probe_k=0
+        for _probe_d in ${PROXY_PROBE_QUICK_DELAYS-}; do
+            _probe_k=$((_probe_k + 1))
+            log "WARN" "   ↳ 第 ${_probe_i} 次探活没通（${_PROBE_WHY:-原因未知}），${_probe_d}s 后快速重探（第 ${_probe_k} 下）"
+            sleep "$_probe_d"
+            if _probe_proxy_once; then
+                _proxy_ok=1
+                log "INFO" "🌐 代理快速重探通过（第 ${_probe_i} 次探活的快速重探第 ${_probe_k} 下）"
+                break
+            fi
+        done
+        unset _probe_k _probe_d
+        [ "$_proxy_ok" = "1" ] && break
         [ "$_probe_i" -ge "$PROXY_PROBE_ATTEMPTS" ] && break
         log "WARN" "⚠️ 代理 $PROXY_URL 探活失败（第 ${_probe_i}/${PROXY_PROBE_ATTEMPTS} 次）：${_PROBE_WHY:-原因未知}，${PROXY_PROBE_INTERVAL}s 后重探"
         sleep "$PROXY_PROBE_INTERVAL"

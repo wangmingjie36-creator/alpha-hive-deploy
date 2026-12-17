@@ -65,6 +65,8 @@ def _run(proxy_setting: str, extra_env=None):
         "ALPHA_HIVE_PROXY": proxy_setting,
         # v0.45.504：探活失败会间隔重探（缺省 4 次 × 60s）；测试对准拒连端口，间隔置 0 免得白等 3 分钟
         "ALPHA_HIVE_PROXY_PROBE_INTERVAL": "0",
+        # v0.45.878：快速重探的节奏在 test_scan_price_gate::TestProxyReprobe 里测；这里关掉，行数断言照旧
+        "ALPHA_HIVE_PROXY_PROBE_QUICK_DELAYS": "",
     }
     # 用户 site（numpy / requests 等）按 HOME 解析，conftest 钉的 PYTHONUSERBASE 要带上
     for k in ("PYTHONUSERBASE",):
@@ -216,3 +218,74 @@ def test_bare_unset_is_not_direct_when_system_proxy_on():
                         "import urllib.request;print(sorted(urllib.request.getproxies()))"],
                        env=env, capture_output=True, text=True, timeout=30)
     assert "https" in r.stdout, r.stdout
+
+
+# ---- v0.45.878：探活失败那一刻的取证（真解释器、真 netstat，不出网） ----
+
+def _forensics_lines(stdout):
+    return [ln for ln in stdout.splitlines() if "↳ 取证：" in ln]
+
+
+def test_forensics_logged_once_per_failed_attempt_on_refused_port():
+    """拒连端口：每次探活失败各取证一次（4 次），且取证不改变结论（照样退回直连）。"""
+    probe, stdout = _run("http://127.0.0.1:9")
+    lines = _forensics_lines(stdout)
+    assert len(lines) == 4, stdout
+    assert "次全部失败" in stdout and probe["env_proxies"].get("no") == "*"
+    for ln in lines:
+        assert "本进程连两下 ConnectionRefusedError" in ln, ln
+        if sys.platform == "darwin":
+            assert "监听队列 无此端口" in ln and "无进程监听" in ln, ln
+        else:   # 别的平台没有 macOS 的 netstat -L / process:pid 列：必须如实说读不到，不许编
+            assert "读不到" in ln or "无此端口" in ln, ln
+
+
+def test_forensics_names_the_listener_and_its_queue(tmp_path):
+    """端口开着但隧道坏：取证要连得通、读出监听队列和是谁在监听（这里就是本测试进程）。"""
+    import re
+    import socket
+    import threading
+    srv = socket.socket()
+    srv.bind(("127.0.0.1", 0))
+    srv.listen(16)
+
+    def serve():
+        while True:
+            try:
+                conn, _ = srv.accept()
+            except OSError:
+                return
+            conn.close()
+
+    threading.Thread(target=serve, daemon=True).start()
+    try:
+        _, stdout = _run(f"http://127.0.0.1:{srv.getsockname()[1]}")
+    finally:
+        srv.close()
+    lines = _forensics_lines(stdout)
+    assert len(lines) == 4, stdout
+    # 至少有一行两下都连通（单次撞上回环卡顿不该让这条红）
+    assert any(re.search(r"本进程连两下 通 \d+ms / 通 \d+ms", ln) for ln in lines), lines
+    if sys.platform == "darwin":
+        for ln in lines:
+            assert re.search(r"监听队列 \d+/\d+/16(；| )", ln), ln
+            # 测试会话套着写沙箱，setuid 的 /bin/ps 在里面 exec 不了 ⇒ 状态如实写「读不到」，进程号照样要有
+            assert re.search(rf"监听进程 \S+\({os.getpid()}\) ", ln), ln
+            assert re.search(r"距上次唤醒 \d+s", ln), ln
+
+
+def test_forensics_crash_never_changes_the_verdict(tmp_path):
+    """取证脚本自己崩：探活结论不变、日志只留最后一行、不摊 traceback。"""
+    fake = tmp_path / "fakepy"
+    fake.write_text(
+        "#!/bin/bash\n"
+        'if [ "$1" = "-c" ] && [[ "$2" == *kern.waketime* ]]; then '
+        'printf "Traceback\\n  File x\\nForensicBoom: no\\n" >&2; exit 1; fi\n'
+        f'exec "{sys.executable}" "$@"\n'
+    )
+    fake.chmod(0o755)
+    probe, stdout = _run("http://127.0.0.1:9", {"PYTHON3": str(fake)})
+    lines = _forensics_lines(stdout)
+    assert len(lines) == 4 and all(ln.endswith("取证：ForensicBoom: no") for ln in lines), stdout
+    assert "Traceback" not in stdout and "次全部失败" in stdout
+    assert probe["env_proxies"].get("no") == "*"
