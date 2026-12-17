@@ -488,17 +488,22 @@ PROXY_PROBE_QUICK_DELAYS="${ALPHA_HIVE_PROXY_PROBE_QUICK_DELAYS-2 7}"
 # ① 代理端口 × 对照端口（本脚本临时开的回环监听）× 两个程序（本解释器 / `/usr/bin/nc`）四格连通与耗时——
 #    对照也不通 ⇒ 回环整体坏；对照通而代理端口不通 ⇒ 代理或只针对这个端口的拦截；nc 通而解释器不通 ⇒ 按程序拦
 #    （本机装着 LuLu 与 VPN，待验证）② 该端口的监听队列（macOS `netstat -L`：已排队/未完成/上限）
-# ③ 谁在监听（`netstat -anv` 的 process:pid）、进程状态 / 运行时长 / CPU ④ 距上次唤醒几秒。
-# 每个外部命令都有超时，最坏约 30 秒；读不到的项如实写「读不到」。
+# ③ 谁在监听（`netstat -anv` 的 process:pid）、进程状态 / 运行时长 / CPU ④ 距上次唤醒几秒 ⑤ 电源（交流 / 电池、电量）。
+# 每个外部命令都有超时（最坏约 50 秒，正常约 0.6 秒）；读不到的项如实写「读不到」，认不出的写「认不出」，不写成「没有」。
+# 命令按 PATH 找（launchd 的 PATH 含 /usr/sbin；找不到再退回系统路径），测试才能换成假的 netstat 核对认不出时怎么写。
 _probe_forensics() {
     local _f
     _f=$("$PYTHON3" -c '
-import re, socket, subprocess, sys, time
+import ipaddress, os, re, shutil, socket, subprocess, sys, time
 url = sys.argv[1]
 host = url.split("//")[-1].split("/")[0]
 h, _, prt = host.partition(":")
 prt = prt or "80"
 def sh(cmd, t):
+    exe = shutil.which(cmd[0], path=os.environ.get("PATH", "") + ":/usr/sbin:/usr/bin:/bin:/sbin")
+    if not exe:
+        return None, "找不到 " + cmd[0]
+    cmd = [exe] + cmd[1:]
     try:
         r = subprocess.run(cmd, capture_output=True, text=True, timeout=t)
         return r.returncode, r.stdout
@@ -515,7 +520,7 @@ def conn(hh, pp):
         s.close()
 def nc(hh, pp):
     t0 = time.monotonic()
-    rc, out = sh(["/usr/bin/nc", "-z", "-G", "3", "-w", "3", hh, str(pp)], 6)
+    rc, out = sh(["nc", "-z", "-G", "3", "-w", "3", hh, str(pp)], 6)
     el = time.monotonic() - t0
     if rc == 0:
         return "通 %dms" % (el * 1000)
@@ -533,34 +538,58 @@ finally:
 time.sleep(0.5)
 p2 = conn(h, prt)
 bits.append("解释器连代理端口 %s（0.5s 后再连 %s）、连对照端口 %s；nc 连代理端口 %s、连对照端口 %s" % (p1, p2, c1, n1, n2))
-rc, out = sh(["/usr/sbin/netstat", "-Lan", "-p", "tcp"], 4)
-if rc == 0:
+try:
+    local = h == "localhost" or ipaddress.ip_address(h).is_loopback
+except ValueError:
+    local = False
+rc, out = sh(["netstat", "-Lan", "-p", "tcp"], 4)
+if not local:
+    bits.append("代理不在本机回环地址，不查监听队列与监听进程")
+elif rc == 0:
     rows = [ln.split()[0] for ln in out.splitlines() if ln.split() and ln.split()[-1].endswith("." + prt)]
     bits.append("监听队列 " + (" ".join(rows) if rows else "无此端口"))
 else:
     bits.append("监听队列读不到（%s）" % (out if rc is None else "rc=%s" % rc))
 # 谁在监听：`netstat -anv` 带 process:pid 列，看得见 root 的进程（lsof 以普通用户跑看不见 Clash 内核的监听）
-rc, out = sh(["/usr/sbin/netstat", "-anv", "-p", "tcp"], 4)
-procs = []
-for ln in (out.splitlines() if rc == 0 else []):
+rc, out = sh(["netstat", "-anv", "-p", "tcp"], 4)
+procs, listen_rows = [], 0
+for ln in (out.splitlines() if rc == 0 and local else []):
     tk = ln.split()
     if len(tk) > 3 and tk[3].endswith("." + prt) and "LISTEN" in tk:
-        i = tk.index("LISTEN") + 5
-        if i < len(tk) and ":" in tk[i]:
-            procs.append(tuple(tk[i].rsplit(":", 1)))
-if procs:
+        listen_rows += 1
+        # LISTEN 之后第一个「名字:数字」的格子就是 process:pid（不按固定列号取：别的 macOS 版本列数可能不同）
+        for t in tk[tk.index("LISTEN") + 1:]:
+            m = re.fullmatch(r"(.+):(\d+)", t)
+            if m:
+                procs.append((m.group(1), m.group(2)))
+                break
+if not local:
+    pass
+elif procs:
     for name, p in procs[:3]:
-        prc, pout = sh(["/bin/ps", "-o", "stat=,etime=,%cpu=", "-p", p], 4)
+        prc, pout = sh(["ps", "-o", "stat=,etime=,%cpu=", "-p", p], 4)
         f = pout.split()
         st = "状态 %s 已运行 %s CPU %s%%" % tuple(f) if prc == 0 and len(f) == 3 else "状态读不到"
         bits.append("监听进程 %s(%s) %s" % (name, p, st))
+elif rc == 0 and listen_rows:
+    bits.append("有 %d 个监听但认不出进程（netstat -anv 没有 process:pid 格）" % listen_rows)
 elif rc == 0:
     bits.append("无进程监听")
 else:
     bits.append("监听进程读不到（%s）" % (out if rc is None else "rc=%s" % rc))
-rc, out = sh(["/usr/sbin/sysctl", "-n", "kern.waketime"], 4)
+rc, out = sh(["sysctl", "-n", "kern.waketime"], 4)
 m = re.search(r"sec = (\d+)", out) if rc == 0 else None
-bits.append("距上次唤醒 %ds" % (time.time() - int(m.group(1))) if m and int(m.group(1)) > 0 else "唤醒时刻读不到")
+if m and int(m.group(1)) > 0:
+    bits.append("距上次唤醒 %ds" % (time.time() - int(m.group(1))))
+elif m:
+    bits.append("唤醒时刻为 0（开机后可能没睡过）")
+else:
+    bits.append("唤醒时刻读不到")
+# 电源：12-11、12-16 15:00 前机器在用电池（12-16 电量 1% 睡过去）；12-14 接着电源照样全败 ⇒ 不像主因，记下来好排除
+rc, out = sh(["pmset", "-g", "batt"], 4)
+src = re.search(r"drawing from .(AC Power|Battery Power|UPS Power).", out) if rc == 0 else None
+pct = re.search(r"(\d+)%", out) if rc == 0 else None
+bits.append("电源 %s%s" % (src.group(1) if src else "读不到", " %s%%" % pct.group(1) if pct else ""))
 print("；".join(bits))
 ' "$PROXY_URL" 2>&1)
     log "WARN" "   ↳ 取证：${_f##*$'\n'}"

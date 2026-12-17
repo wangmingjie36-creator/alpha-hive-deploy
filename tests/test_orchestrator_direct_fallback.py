@@ -278,6 +278,7 @@ def test_forensics_names_the_listener_and_its_queue(tmp_path):
             # 测试会话套着写沙箱，setuid 的 /bin/ps 在里面 exec 不了 ⇒ 状态如实写「读不到」，进程号照样要有
             assert re.search(rf"监听进程 \S+\({os.getpid()}\) ", ln), ln
             assert re.search(r"距上次唤醒 \d+s", ln), ln
+            assert re.search(r"电源 (AC Power|Battery Power|UPS Power)( \d+%)?$", ln), ln
 
 
 def test_forensics_crash_never_changes_the_verdict(tmp_path):
@@ -295,3 +296,46 @@ def test_forensics_crash_never_changes_the_verdict(tmp_path):
     assert len(lines) == 4 and all(ln.endswith("取证：ForensicBoom: no") for ln in lines), stdout
     assert "Traceback" not in stdout and "次全部失败" in stdout
     assert probe["env_proxies"].get("no") == "*"
+
+
+def _fake_tools(tmp_path, netstat_anv: str, waketime: str):
+    """在 PATH 最前面放假的 netstat / sysctl（取证按 PATH 找命令）。别的命令照常走真的。"""
+    d = tmp_path / "bin"
+    d.mkdir(exist_ok=True)
+    (d / "netstat").write_text(
+        "#!/bin/bash\n"
+        'case "$*" in *-anv*) cat <<\'EOF\'\n' + netstat_anv + "\nEOF\n;; *) echo 'Listen  Local Address';; esac\n")
+    (d / "sysctl").write_text("#!/bin/bash\necho '" + waketime + "'\n")
+    for f in d.iterdir():
+        f.chmod(0o755)
+    return {"PATH": f"{d}:{os.environ.get('PATH', '/usr/bin:/bin')}"}
+
+
+def test_forensics_says_unrecognised_not_absent_when_netstat_format_changes(tmp_path):
+    """netstat 的列变了、认不出 process:pid ⇒ 必须写「认不出」，不许写成「无进程监听」（那是另一个结论）。"""
+    anv = ("Proto Recv-Q Send-Q  Local Address          Foreign Address        (state)\n"
+           "tcp4       0      0  127.0.0.1.9            *.*                    LISTEN     0 0 131072 131072")
+    stdout = _run_without_stall("http://127.0.0.1:9", run=lambda u: _run(u, _fake_tools(tmp_path, anv, "{ sec = 0, usec = 0 }")))
+    lines = _forensics_lines(stdout)
+    assert len(lines) == 4, stdout
+    for ln in lines:
+        assert "有 1 个监听但认不出进程" in ln and "无进程监听" not in ln, ln
+        assert "唤醒时刻为 0" in ln and "读不到" not in ln.split("；")[-1], ln
+
+
+def test_forensics_reads_listener_from_any_column_position(tmp_path):
+    """process:pid 不在 LISTEN 后第 5 格（别的 macOS 版本）也认得出；名字里带冒号也照样拆对。"""
+    anv = "tcp4  0  0  127.0.0.1.9  *.*  LISTEN  0 0  my:proxy:4242  00180"
+    stdout = _run_without_stall("http://127.0.0.1:9", run=lambda u: _run(u, _fake_tools(tmp_path, anv, "{ sec = 1, usec = 0 }")))
+    lines = _forensics_lines(stdout)
+    assert len(lines) == 4 and all("监听进程 my:proxy(4242) " in ln for ln in lines), stdout
+
+
+def test_forensics_skips_listener_checks_for_non_loopback_proxy():
+    """代理不在回环地址 ⇒ 本机的监听队列 / 监听进程说明不了它，不查、明说，不写「无此端口」「无进程监听」。
+    0.0.0.0:9 在本机秒拒，不出网。"""
+    stdout = _run_without_stall("http://0.0.0.0:9")
+    lines = _forensics_lines(stdout)
+    assert len(lines) == 4, stdout
+    for ln in lines:
+        assert "代理不在本机回环地址" in ln and "无此端口" not in ln and "无进程监听" not in ln, ln
