@@ -211,9 +211,14 @@ def build_report(shadow_root: Path, prod_db: Path, today: Optional[str] = None) 
     cdiffs = [abs(p["llm_score"] - p["prod_score"]) for p in cpairs]
     desc["generation"] = gen
     desc["other_generation_days"] = len(all_days) - len(days)
-    desc["missing_run_days"] = missing_run_days(
+    from llm_shadow_daily import DISABLE_FILENAME
+    desc["stopped"] = (Path(shadow_root) / DISABLE_FILENAME).exists()
+    missing_days = missing_run_days(
         prod_db, [d["date"] for d in days], days[0]["date"] if days else None,
         today or date.today().isoformat())
+    if desc["stopped"] and days:      # v0.45.882：用户停用之后没跑是有意的，不算缺口；停用之前漏掉的照列
+        missing_days = [d for d in missing_days if d <= days[-1]["date"]]
+    desc["missing_run_days"] = missing_days
     desc["noise_control_days"] = len(cdays)
     desc["noise_control_pairs"] = len(cpairs)
     desc["noise_mean_abs_score_diff"] = round(sum(cdiffs) / len(cdiffs), 4) if cdiffs else None
@@ -242,6 +247,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     print(f"当前代 {d['generation']}（另有 {d['other_generation_days']} 个旧代 LLM 日不计入）")
     print(f"LLM 日 {d['run_days']}（健康 {d['healthy_days']} / 不健康 {d['unhealthy_days']}）| 成对标的日 {d['pairs']} | "
           f"累计花费 ${d['spend_usd']:.2f}")
+    if d["stopped"]:
+        print("⏹ 已停用（影子根有 DISABLED 文件）：不再每天付费跑；缺口只数到最后一个 LLM 日")
     if d["retried_days"]:
         print(f"ℹ️ 有 {d['retried_days']} 天先失败（零花费）后同日重跑，旧记录在该日状态的 previous_attempts 里")
     if d["missing_run_days"]:

@@ -267,6 +267,7 @@ def _llm_shadow(log_dir, today: date) -> Dict[str, Any]:
                      f"方向不一致且 T+7 已出 {rep['discordant_decided']}/{t['min_discordant']}"
                      + (f"；生产有扫描而没跑 {len(miss)} 天" if miss else "")
                      + f"；累计花费 ${d['spend_usd']:.2f}"
+                     + ("；已停用，不再付费跑" if d.get("stopped") else "")
                      + ("；**已就绪**，结果看 `llm_shadow_report.py`" if rep["ready"] else ""))}
 
 

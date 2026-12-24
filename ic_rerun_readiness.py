@@ -3271,6 +3271,11 @@ def _forward_test_attention(key: str, d: Dict) -> List[Dict]:
     return out
 
 
+#: 用户 2026-12-24 定（选项原文「情绪检验到 2027-10 没过就删打分」）。挂在「已出结论」那条提醒上，到期自己冒出来，不靠人记。
+_H1_FAIL_DECISION = ("用户 2026-12-24 定：没过就删打分代码（先列方案给用户看，拆之前要核的依赖见 "
+                     "experiments/scoring_freeze_queue.md 顶部）")
+
+
 def _dim_ic_attention(d: Dict) -> List[Dict]:
     """维度 IC 协议执行器的条目。与 `dim_ic_forward_test.status_line` 读同一批字段，但**逐项**列出，
     其中 H1 锚点「待登记」带截止日 `forward_start`（协议 §13.4：锚点边界须早于窗口起点，否则 H1 回退）——
@@ -3283,7 +3288,7 @@ def _dim_ic_attention(d: Dict) -> List[Dict]:
         # 无法判定时截断 / 权重 / 陈旧都无从谈起，只剩锚点（`dim_ic_forward_status` 已补算，见那里）
         out.append(item(f"{iid}.cannot_judge", "warn", f"{name}无法判定：{d.get('reason') or '（执行器未给原因）'}"))
     elif st == "concluded":
-        out.append(item(f"{iid}.checkpoint", "info", f"{name}已出结论 —— {run_it}"))
+        out.append(item(f"{iid}.checkpoint", "info", f"{name}已出结论 —— {run_it}；{_H1_FAIL_DECISION}"))
     elif st == "in_progress":
         looks = "/".join(d.get("looks_done") or []) or "?"
         out.append(item(f"{iid}.checkpoint", "info", f"{name}已过 {looks} 检视 —— {run_it}"))

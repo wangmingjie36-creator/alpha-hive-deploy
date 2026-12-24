@@ -277,6 +277,20 @@ class TestProgress:
         for leak in ("37", "19", "0.0123", "0.777", "0.3141"):
             assert leak not in line, f"月报漏出了 LLM 影子的结果 {leak!r}：{line}"
 
+    @pytest.mark.parametrize("stopped", [True, False])
+    def test_llm_shadow_says_when_it_is_stopped(self, monkeypatch, tmp_path, stopped):
+        """v0.45.882：主动停用要写明；不写的话，月报读者会把「没再跑」当成任务坏了。"""
+        import llm_shadow_report as lr
+        import llm_shadow_scan
+        (tmp_path / lr.STATUS_DIRNAME).mkdir()
+        monkeypatch.setattr(llm_shadow_scan, "default_shadow_root", lambda home: tmp_path)
+        monkeypatch.setattr(lr, "build_report", lambda root, db, today=None: {
+            "describe": {"generation": "g2", "healthy_days": 40, "spend_usd": 79.04, "missing_run_days": [],
+                         "stopped": stopped},
+            "discordant_decided": 225, "thresholds": {"min_healthy_days": 20, "min_discordant": 60},
+            "ready": True, "result": {}})
+        assert ("已停用" in mr._llm_shadow(None, date(2027, 1, 1))["line"]) is stopped
+
     def test_sell_strike_row_only_points_elsewhere(self):
         """卖权火墙（`tests/test_sell_strike_integration.py`）：月报既不 import 卖权模块、也不碰它的状态目录——
         这一行只指路，不取数、不报错（那两条火墙测试会在本模块越界时变红）。"""

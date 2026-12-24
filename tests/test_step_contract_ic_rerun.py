@@ -574,6 +574,18 @@ class TestOkPath:
                 if x["id"] == "ic_rerun.dim_ic.buzz_v1_self_proof"]
         assert "不出结论" not in a["message"] and "不影响 H1" in a["message"], a["message"]
 
+    def test_concluded_reminder_carries_the_users_decision(self):
+        """用户 2026-12-24 定「没过就删打分」：出结论那天的提醒自己带上，不靠人记；还没出结论时不带。
+        指过去的队列文件里必须真有这条决定，不许指空。"""
+        def checkpoint(**kw):
+            (a,) = [x for x in rr._dim_ic_attention({**_DIM_BASE, **kw}) if x["id"] == "ic_rerun.dim_ic.checkpoint"]
+            return a["message"]
+        done = checkpoint(status="concluded")
+        assert "没过就删打分代码" in done and "scoring_freeze_queue.md" in done, done
+        assert "没过就删" not in checkpoint(status="in_progress", looks_done=["中检"])
+        queue = (REPO_ROOT / "experiments" / "scoring_freeze_queue.md").read_text(encoding="utf-8")
+        assert "情绪检验到 2027-10 没过就删打分" in queue
+
     def test_detail_whitelist_carries_preconditions(self):
         """白名单漏了键 ⇒ 执行器给了也到不了 `_dim_ic_attention`（v0.45.554 的指纹守卫就是这样漏的）。"""
         assert {"input_code_guard", "buzz_v1_self_proof"} <= set(rr._DIM_DETAIL_KEYS)
