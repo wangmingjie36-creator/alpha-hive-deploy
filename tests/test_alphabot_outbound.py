@@ -89,6 +89,69 @@ class TestConfigure:
         assert st["mode"] == "proxy" and env["HTTPS_PROXY"] == URL
 
 
+class _Clock:
+    """假时钟：`sleep` 推进时间；每次探活另耗 `probe_cost` 秒。"""
+
+    def __init__(self, results, probe_cost=0.0):
+        self.now, self.slept, self.results, self.calls, self.cost = 0.0, [], list(results), [], probe_cost
+
+    def __call__(self):
+        return self.now
+
+    def sleep(self, sec):
+        self.slept.append(sec)
+        self.now += sec
+
+    def probe(self, url):
+        self.calls.append(self.now)
+        self.now += self.cost
+        return self.results.pop(0) if len(self.results) > 1 else self.results[0]
+
+
+class TestColdStartRetry:
+    """v0.45.881：刚开机时代理比 Alpha Bot 晚起 ⇒ 重试约一分钟（全用假时钟，不真等）。"""
+
+    def _run(self, clk, retry_sec=ob.COLD_START_RETRY_SEC):
+        env, waits = {}, []
+        st = ob.configure(env, probe=clk.probe, retry_sec=retry_sec, sleep=clk.sleep, clock=clk, on_wait=waits.append)
+        return st, env, waits
+
+    def test_proxy_coming_up_late_is_used(self):
+        clk = _Clock(["端口连不上（ConnectionRefusedError）", "HTTPS 隧道不可用（x）", None])
+        st, env, waits = self._run(clk)
+        assert st["mode"] == "proxy" and env["HTTPS_PROXY"] == URL
+        assert len(clk.calls) == 3 and "共探 3 次" in st["detail"]
+        assert len(waits) == 1 and "ConnectionRefusedError" in waits[0], "开始等时要说一声，否则那一分钟日志是空的"
+
+    def test_first_probe_ok_never_waits(self):
+        clk = _Clock([None])
+        st, _, waits = self._run(clk)
+        assert st["mode"] == "proxy" and len(clk.calls) == 1 and clk.slept == [] and waits == []
+        assert "共探" not in st["detail"]
+
+    @pytest.mark.parametrize("cost", [0.0, 3.0, 11.0])
+    def test_gives_up_within_budget_and_leaves_environment_alone(self, cost):
+        clk = _Clock(["端口连不上（TimeoutError）"], probe_cost=cost)
+        st, env, _ = self._run(clk)
+        assert st["mode"] == "unchanged" and env == {}
+        assert "TimeoutError" in st["detail"] and f"共探 {len(clk.calls)} 次" in st["detail"]
+        assert "重启 Alpha Bot" in st["detail"]
+        assert ob.COLD_START_RETRY_SEC - (ob.RETRY_INTERVAL_SEC + cost) < clk.calls[-1] <= ob.COLD_START_RETRY_SEC
+
+    def test_default_is_a_single_probe(self):
+        clk = _Clock(["x"])
+        ob.configure({}, probe=clk.probe, sleep=clk.sleep, clock=clk)
+        assert len(clk.calls) == 1 and clk.slept == []
+
+    def test_worst_case_fits_inside_launcher_ready_timeout(self):
+        """超出去 ⇒ 代理没开会被启动器 / 自启任务报成「服务启动失败」。留 10 秒给载入代码。"""
+        import inspect
+        from alphabot import launcher as LA
+        d = {k: p.default for k, p in inspect.signature(ob.probe_proxy).parameters.items()}
+        worst = ob.COLD_START_RETRY_SEC + d["connect_timeout"] + d["https_timeout"]
+        assert worst + 10 <= LA.READY_TIMEOUT_SEC
+
+
 class TestProbeProxyLocal:
     """真探活函数，只连本机回环。"""
 
@@ -140,7 +203,7 @@ class TestWiring:
         class Stop(Exception):
             pass
 
-        monkeypatch.setattr(ob, "configure", lambda: order.append("outbound") or
+        monkeypatch.setattr(ob, "configure", lambda **k: order.append("outbound") or
                             {"mode": "proxy", "proxy": URL, "detail": "x"})
 
         def fake_service(*a, **k):
@@ -152,11 +215,31 @@ class TestWiring:
             m.main(["--no-poll"])
         assert order == ["outbound", "service"]
 
+    @pytest.mark.parametrize("extra,want", [([], ob.COLD_START_RETRY_SEC), (["--autostart"], ob.COLD_START_RETRY_SEC),
+                                            (["--from-app"], ob.COLD_START_RETRY_SEC), (["--inherit-fd", "9"], 0.0)])
+    def test_only_cold_start_retries(self, monkeypatch, extra, want):
+        """原地重启时端口留着没人答：等一分钟会让双击 .app 与自启核对误报「端口被占」。"""
+        import alphabot.__main__ as m
+
+        class Stop(Exception):
+            pass
+
+        seen = {}
+
+        def fake(**k):
+            seen.update(k)
+            raise Stop
+
+        monkeypatch.setattr(ob, "configure", fake)
+        with pytest.raises(Stop):
+            m.main(["--no-poll", *extra])
+        assert seen["retry_sec"] == want
+
     def test_demo_mode_does_not_probe(self, monkeypatch):
         import alphabot.__main__ as m
         import alphabot.server as server
 
-        monkeypatch.setattr(ob, "configure", lambda: pytest.fail("演示模式不该探代理"))
+        monkeypatch.setattr(ob, "configure", lambda **k: pytest.fail("演示模式不该探代理"))
 
         class Stop(Exception):
             pass

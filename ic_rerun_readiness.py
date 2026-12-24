@@ -1300,6 +1300,7 @@ _COHORT_HISTORY = [
 _SCORING_FREEZE = {
     "since": "2026-11-09",          # 冻结起点 = 当前世代起点（v0.45.750）
     "since_version": "v0.45.750",
+    # 2026-12-24 用户定「不再加因子」后，到期怎么处理见 experiments/scoring_freeze_queue.md 顶部
     "until": "IC 重跑出结果（ic_rerun_readiness 判就绪并跑完，闸门当时估 ≈2027-05-05，缺扫描周顺延）",
     "decided": "2026-11-10 用户：「Add the guard」（评估见 CHANGELOG 0.45.757）",
     "lifted": "",                   # 解冻时填「YYYY-MM-DD 用户原话」
@@ -3271,6 +3272,25 @@ def _forward_test_attention(key: str, d: Dict) -> List[Dict]:
     return out
 
 
+#: 用户 2026-12-24 定（选项原文「情绪检验到 2027-10 没过就删打分」）。到期自己冒出来，不靠人记。三处带它：已出结论、
+#: H1 被不可解除地截断、过了期限仍没结论（`_h1_user_deadline_attention`）。
+_H1_FAIL_DECISION = ("用户 2026-12-24 定：没过就删打分代码（先给用户看结果和拆除方案再动手，依赖清单见 "
+                     "experiments/scoring_freeze_queue.md 顶部）")
+#: 「到 2027-10」的最后一天。漏扫会把 52 周的终检推过这天，作废会让终检永远等不到——只挂在「已出结论」上就没人提醒。
+_H1_USER_DEADLINE = "2027-10-31"
+
+
+def _h1_user_deadline_attention(dim: Dict, today: Optional[str]) -> List[Dict]:
+    """过了用户定的期限仍没出结论 ⇒ 列一条。已出结论的由 `checkpoint` 那条带决定，不重复。
+    `today` 用外壳业务日，不读执行器给的：执行器加载不起来（cannot_judge、没有 today）时也要能提醒。"""
+    if not today or today <= _H1_USER_DEADLINE or (dim or {}).get("status") == "concluded":
+        return []
+    return [step_contract.attention_item(
+        "ic_rerun.dim_ic.user_deadline", "info",
+        f"情绪因子检验（维度 IC 协议 H1）过了用户定的期限 2027-10 仍没出结论 —— {_H1_FAIL_DECISION}",
+        deadline=_H1_USER_DEADLINE)]
+
+
 def _dim_ic_attention(d: Dict) -> List[Dict]:
     """维度 IC 协议执行器的条目。与 `dim_ic_forward_test.status_line` 读同一批字段，但**逐项**列出，
     其中 H1 锚点「待登记」带截止日 `forward_start`（协议 §13.4：锚点边界须早于窗口起点，否则 H1 回退）——
@@ -3283,7 +3303,7 @@ def _dim_ic_attention(d: Dict) -> List[Dict]:
         # 无法判定时截断 / 权重 / 陈旧都无从谈起，只剩锚点（`dim_ic_forward_status` 已补算，见那里）
         out.append(item(f"{iid}.cannot_judge", "warn", f"{name}无法判定：{d.get('reason') or '（执行器未给原因）'}"))
     elif st == "concluded":
-        out.append(item(f"{iid}.checkpoint", "info", f"{name}已出结论 —— {run_it}"))
+        out.append(item(f"{iid}.checkpoint", "info", f"{name}已出结论 —— {run_it}；{_H1_FAIL_DECISION}"))
     elif st == "in_progress":
         looks = "/".join(d.get("looks_done") or []) or "?"
         out.append(item(f"{iid}.checkpoint", "info", f"{name}已过 {looks} 检视 —— {run_it}"))
@@ -3292,7 +3312,8 @@ def _dim_ic_attention(d: Dict) -> List[Dict]:
     tr = d.get("truncation") or {}
     h1 = tr.get("H1") or {}
     if h1.get("date"):
-        layer = "只触及冻结层，冻结评分器自证通过后可解除" if h1.get("layer") == "frozen" else "触及输入层，不可解除"
+        layer = "只触及冻结层，冻结评分器自证通过后可解除" if h1.get("layer") == "frozen" else (
+            f"触及输入层，不可解除；截断后凑不满终检的周数就等不到结论 —— {_H1_FAIL_DECISION}")
         out.append(item(f"{iid}.h1_truncated", "warn", f"{name}：H1 已于 {h1['date']}（{h1.get('version')}）截断，{layer}"))
     anc, fs = d.get("h1_anchor"), d.get("forward_start")
     state = anc.get("state") if isinstance(anc, dict) else None
@@ -3472,7 +3493,7 @@ def _pooled_recheck_segment(today: Optional[str]) -> Optional[str]:
 def build_attention(res: Dict, bev: Dict, fwd: Dict, fg: Dict, dim: Dict,
                     today: Optional[str] = None) -> List[Dict]:
     """本工具的全部 `attention` 条目。`fwd` / `fg` / `dim` 是三个执行器的结构化结果（`_take_detail`）。
-    `today` = 外壳业务日，只给刻意池化的复检提醒用。"""
+    `today` = 外壳业务日，给刻意池化的复检提醒和情绪检验的用户期限用。"""
     item = step_contract.attention_item
     out = []
     if res.get("ready"):
@@ -3487,6 +3508,7 @@ def build_attention(res: Dict, bev: Dict, fwd: Dict, fg: Dict, dim: Dict,
     out += _forward_test_attention("resonance_forward", fwd)
     out += _forward_test_attention("fg_exposure_gate_forward", fg)
     out += _dim_ic_attention(dim)
+    out += _h1_user_deadline_attention(dim, today)
     out += _pooled_recheck_attention(today)
     return out
 
@@ -3614,6 +3636,9 @@ def main() -> int:
         pooled = _pooled_recheck_segment(date)
         if pooled:
             line += "｜" + pooled
+        # 第七段（v0.45.882）= 情绪检验过了用户定的期限仍没结论，**只在过期后出现**，同样以 ⏰ 开头、按业务日判
+        for late in _h1_user_deadline_attention(dim_detail, date):
+            line += "｜⏰ " + late["message"]
         print(line)
         return 0 if res["ready"] else 1
 

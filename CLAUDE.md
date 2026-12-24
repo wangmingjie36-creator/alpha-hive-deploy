@@ -76,7 +76,7 @@
   - 新账本 / 状态写入走 `ledger_io`（可再生缓存走 `hive_logger.atomic_json_write`）；读到坏行抛 `LedgerCorrupt`，**不跳过、不当新账本**
   - 财报日只经 `earnings_calendar`（`earnings_cache/{T}_date.json` 不得被别处读）；yfinance 日线只经 `yf_daily`（**别用 `actions=False` 代替**）
   - 给 H1 通道加取数源 = 在 `observation_archive.KINDS` 登记 + 取数处 `observe`；输入层指纹守卫的 `EXEMPT_DEPS` **别拿来消红**；日健康 `day_health` 的故障日只告警 + 敏感性分析、不排除，改 `scan_coverage_gate.FIELDS` 会让冻结指纹变
-- **LLM 影子 A/B**（`llm_shadow_*`）：生产永远 `--no-llm`；影子由 launchd `com.alpha.hive.llmshadow` 每个工作日**自动付费**跑，**全仓只有 `llm_shadow_daily.py` 替用户设 `ALPHA_HIVE_LLM_SHADOW_SPEND`**；首次真跑必须先问用户（费用 / 上限常量在 `llm_shadow_scan.py`）；停：`touch ~/alpha-hive-llm-shadow/DISABLED` 或 `launchctl bootout gui/$(id -u)/com.alpha.hive.llmshadow` → `.claude/rules/llm-shadow.md`
+- **LLM 影子 A/B**（`llm_shadow_*`）：生产永远 `--no-llm`；付费影子跑**自 2026-12-24 起停用**（用户定，检验没看出 LLM 有帮助）：launchd `com.alpha.hive.llmshadow` 已 disable + bootout，影子根另有 `DISABLED` 开关；**恢复前先问用户费用**；**全仓只有 `llm_shadow_daily.py` 替用户设 `ALPHA_HIVE_LLM_SHADOW_SPEND`** → `.claude/rules/llm-shadow.md`
 - **生产代码 = 独立克隆 `~/alpha-hive-prod`**（`~/Desktop/Alpha Hive` 是开发检出）：⚠️ **不要在生产克隆里开会话、改文件、提交**；改代码 = 开发检出开 worktree → 推 origin/main → 下一个扫描日自动快进。判「下一轮生产跑哪版」：`git -C ~/alpha-hive-prod fetch -q origin && git -C ~/alpha-hive-prod rev-list --left-right --count main...origin/main`（refs 不与开发仓库共享）→ `.claude/rules/production-ops.md`
 - **编排器**：唯一真相 = 仓库 `scripts/alpha-hive-orchestrator.sh`；launchd 跑的是部署副本 `~/.claude/scripts/alpha-hive-orchestrator.sh`——⚠️ **不许直接改部署副本**；合入 origin/main 后下一扫描日自动部署、从第二个扫描日起执行（与 Python 耦合的改动要兼容一轮）；**回滚 = 在 main 上 revert 那次合入** → `.claude/rules/production-ops.md`
 
@@ -160,7 +160,7 @@ v0.45.727 起，投研人设、三级任务模式（闪电 / 标准 / 深度）�
 ### 候选机会综合分（Opportunity Score）
 `Opportunity Score = Σ wᵢ × 维度分`，五个维度：signal / catalyst / sentiment / odds / risk_adj。**`config.EVALUATION_WEIGHTS` 是权重的「配置意图」唯一真相**；判断「生产实际用了哪套权重」看 `swarm.dimension_weights`，不看 config。v0.45.172 起权重已改——用户看过完整证据强度后的主动决定，**不要读成「已验证有效」**；v0.45.176 断开 `adapted_weights` 旁路后 config 才真是唯一真相；蜂后 ML 反馈 v0.45.537 已停用，**勿接回，也勿把 `ML_FEEDBACK_CONFIG` 的 enable_* 改成 False**（共振加成检验重放旧记录靠它们）。沿革、扫描期观测点、世代边界 → `.claude/rules/scoring-weights.md`
 
-**⚠️ 评分冻结期（2026-11-09 起，到 IC 重跑出结果）**：`final_score` 上游、作废不为 0 条的设计改动**不进 main**，记进 `experiments/scoring_freeze_queue.md`；真 bug 须用户点头后登 `ic_rerun_readiness._FREEZE_EXCEPTIONS`。守卫 `TestScoringFreeze`
+**⚠️ 评分冻结期（2026-11-09 起，到 IC 重跑出结果）**：`final_score` 上游、作废不为 0 条的设计改动**不进 main**，记进 `experiments/scoring_freeze_queue.md`；真 bug 须用户点头后登 `ic_rerun_readiness._FREEZE_EXCEPTIONS`。守卫 `TestScoringFreeze`。**用户 2026-12-24 定：不再加因子；情绪检验（维度 IC 协议 H1）到 2027-10 没过就删打分代码——删之前先给用户看结果和方案**；扫描照跑，期权账本与 Alpha Bot 靠它供数（细节与登记者的读法在队列文件顶部）
 
 说明：
 - Signal: 披露与基本面共振强度

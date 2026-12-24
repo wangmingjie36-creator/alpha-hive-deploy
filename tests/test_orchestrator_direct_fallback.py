@@ -277,7 +277,8 @@ def test_forensics_names_the_listener_and_its_queue(tmp_path):
             assert re.search(r"监听队列 \d+/\d+/16(；| )", ln), ln
             # 测试会话套着写沙箱，setuid 的 /bin/ps 在里面 exec 不了 ⇒ 状态如实写「读不到」，进程号照样要有
             assert re.search(rf"监听进程 \S+\({os.getpid()}\) ", ln), ln
-            assert re.search(r"距上次唤醒 \d+s", ln), ln
+            # 开机后没睡过 ⇒ kern.waketime 是 0，取证如实写另一句（v0.45.881：12-23 重启后这条一直红）
+            assert re.search(r"距上次唤醒 \d+s|唤醒时刻为 0（开机后可能没睡过）", ln), ln
             assert re.search(r"电源 (AC Power|Battery Power|UPS Power)( \d+%)?$", ln), ln
 
 

@@ -12,13 +12,18 @@
 - 探不通 ⇒ **环境不改**（`unchanged`：yfinance 照旧直连，urllib 仍可能经 macOS 系统代理），
   并且失败要看得见：WARNING 日志 + `/api/meta` 的 `outbound` + 页面横幅。
 
-⚠️ 只在启动时探一次（Alpha Bot 常驻一整天）：代理晚于 Alpha Bot 起来 ⇒ 要重启 Alpha Bot 才走代理；
+⚠️ 只在启动时探（Alpha Bot 常驻一整天）：等完还没通 ⇒ 之后代理起来了也要重启 Alpha Bot 才走代理；
 横幅就是为这种情况写的。不在运行中改环境变量——别的线程正拿着已建好的会话。
+
+冷启动时探不通会重试约一分钟（v0.45.881，`COLD_START_RETRY_SEC`）：2026-12-23 交易时段里开机，自启任务 07:55:36 起
+Alpha Bot、Clash 内核 07:55:37 才起 ⇒ 探活被拒、之后一直直连。⚠️ **页面点「重启」（原地重启）不重试**：那时监听套接字
+留着、没人应答，等一分钟会让双击 .app 与自启核对都误报「端口被别的程序占着」（`launcher.BUSY_*` / `autostart.RECHECK_SEC`）。
 """
 from __future__ import annotations
 
 import os
 import socket
+import time
 import urllib.error
 import urllib.request
 from typing import Callable, MutableMapping, Optional
@@ -29,6 +34,10 @@ PROBE_URL = "https://cdn.cboe.com/"          # 与编排器同一个目标：几
 #: 2026-11-04 实测只设 http_proxy 时 yfinance 照样直连、429（v0.45.713 二次检查）。
 HTTPS_PROXY_VARS = ("HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy")
 LOOPBACK_NO_PROXY = "localhost,127.0.0.1,::1,.local"
+#: 冷启动探不通时，最后一次重试最晚在多少秒后开始。加上那一次探活自己的时限（约 11 秒）与载入代码，
+#: 必须小于启动器等服务应答的 `launcher.READY_TIMEOUT_SEC`（90 秒），否则代理没开就成了「服务启动失败」
+COLD_START_RETRY_SEC = 60.0
+RETRY_INTERVAL_SEC = 3.0
 
 
 def probe_proxy(url: str, connect_timeout: float = 3.0, https_timeout: float = 8.0) -> Optional[str]:
@@ -52,8 +61,12 @@ def probe_proxy(url: str, connect_timeout: float = 3.0, https_timeout: float = 8
 
 
 def configure(environ: Optional[MutableMapping[str, str]] = None,
-              probe: Callable[[str], Optional[str]] = probe_proxy) -> dict:
-    """定本进程出站方式，必要时改 `environ`（缺省 `os.environ`）。返回 `{"mode", "proxy", "detail"}`。"""
+              probe: Callable[[str], Optional[str]] = probe_proxy, *, retry_sec: float = 0.0,
+              sleep: Callable[[float], None] = time.sleep, clock: Callable[[], float] = time.monotonic,
+              on_wait: Callable[[str], None] = lambda msg: None) -> dict:
+    """定本进程出站方式，必要时改 `environ`（缺省 `os.environ`）。返回 `{"mode", "proxy", "detail"}`。
+
+    `retry_sec`：探不通时在这么多秒内每隔 `RETRY_INTERVAL_SEC` 再探（0 = 只探一次）；开始等时调一次 `on_wait`。"""
     env = os.environ if environ is None else environ
     inherited = next((k for k in HTTPS_PROXY_VARS if env.get(k)), None)
     if inherited:
@@ -61,10 +74,16 @@ def configure(environ: Optional[MutableMapping[str, str]] = None,
     url = (env.get("ALPHA_HIVE_PROXY") or DEFAULT_PROXY).strip()
     if url.lower() == "none":
         return {"mode": "disabled", "proxy": None, "detail": "ALPHA_HIVE_PROXY=none，显式不走代理"}
-    why = probe(url)
+    start, tries, why = clock(), 1, probe(url)
+    if why is not None and retry_sec > 0:
+        on_wait(f"代理 {url} 探活失败：{why} —— 可能还没起来，最多再等约 {retry_sec:.0f} 秒")
+        while why is not None and clock() - start + RETRY_INTERVAL_SEC <= retry_sec:
+            sleep(RETRY_INTERVAL_SEC)
+            tries, why = tries + 1, probe(url)
+    waited = f"（共探 {tries} 次、历时 {clock() - start:.0f} 秒）" if tries > 1 else ""
     if why is not None:
         return {"mode": "unchanged", "proxy": url,
-                "detail": f"代理 {url} 探活失败：{why} —— 本进程不走代理，yfinance 直连（直连常被 Yahoo 限流）；"
+                "detail": f"代理 {url} 探活失败{waited}：{why} —— 本进程不走代理，yfinance 直连（直连常被 Yahoo 限流）；"
                           "代理起来后重启 Alpha Bot"}
     for k in ("HTTPS_PROXY", "https_proxy"):
         env[k] = url
@@ -74,4 +93,4 @@ def configure(environ: Optional[MutableMapping[str, str]] = None,
     for k in ("NO_PROXY", "no_proxy"):
         have = [x for x in (env.get(k) or "").split(",") if x.strip()]
         env[k] = ",".join(have + [x for x in LOOPBACK_NO_PROXY.split(",") if x not in have])
-    return {"mode": "proxy", "proxy": url, "detail": f"探活通过，出站走代理 {url}"}
+    return {"mode": "proxy", "proxy": url, "detail": f"探活通过{waited}，出站走代理 {url}"}

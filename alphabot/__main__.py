@@ -129,7 +129,11 @@ def main(argv=None) -> int:
                   "（与编排器同址；数据根在别处请 export ALPHA_HIVE_HOME=<数据根>）", file=sys.stderr)
         # v0.45.713：先定出站方式再建服务——yfinance 的会话在第一次取数时建，建之前环境变量必须就位
         from alphabot import outbound as ob
-        outbound = ob.configure()
+        # v0.45.881：冷启动时代理可能还没起来（刚开机）⇒ 重试约一分钟。原地重启不等：端口留着没人答，等久了别处会误报
+        # 「端口被占」（理由见 `alphabot.outbound` docstring）
+        outbound = ob.configure(
+            retry_sec=ob.COLD_START_RETRY_SEC if args.inherit_fd is None else 0.0,
+            on_wait=lambda msg: print(f"alphabot: {msg}", file=sys.stderr, flush=True))
         _report_outbound(outbound)
         svc = AlphaBotService()
         poller = None if args.no_poll else IntradayPoller(svc)

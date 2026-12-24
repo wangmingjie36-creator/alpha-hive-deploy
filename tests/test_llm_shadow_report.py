@@ -345,6 +345,19 @@ class TestMissingRunDays:
         d = rep.build_report(root, db, today="2026-10-24")["describe"]
         assert d["missing_run_days"] == ["2026-10-23"]
 
+    def test_days_after_the_user_stopped_it_are_not_missing(self, tmp_path):
+        """v0.45.882：停用（`DISABLED`）之后没跑是有意的，不算缺口；停用之前漏掉的那天照列。"""
+        from llm_shadow_daily import DISABLE_FILENAME
+        root = tmp_path / "shadow"
+        for day in ("2026-10-22", "2026-10-26"):
+            _write(root, _status(day, {"A": _pt(6.0, "bullish")}, generation="g2"))
+        db = self._db(tmp_path, ["2026-10-22", "2026-10-23", "2026-10-26", "2026-10-27", "2026-10-28"])
+        d = rep.build_report(root, db, today="2026-10-29")["describe"]
+        assert d["stopped"] is False and d["missing_run_days"] == ["2026-10-23", "2026-10-27", "2026-10-28"]
+        (root / DISABLE_FILENAME).write_text("", encoding="utf-8")
+        d = rep.build_report(root, db, today="2026-10-29")["describe"]
+        assert d["stopped"] is True and d["missing_run_days"] == ["2026-10-23"]
+
 
 class TestNoiseBaseline:
     def test_control_days_measure_input_noise_against_production(self, tmp_path):
@@ -378,6 +391,19 @@ class TestCli:
         out = capsys.readouterr().out
         assert "未达预注册样本量" in out and "McNemar" not in out
         assert db.exists()
+
+    def test_main_says_when_it_is_stopped(self, tmp_path, capsys, monkeypatch):
+        from llm_shadow_daily import DISABLE_FILENAME
+        root = tmp_path / "shadow"
+        _write(root, _status("2026-10-19", {"A": _pt(7.0, "bullish")}))
+        (tmp_path / "prod").mkdir()
+        monkeypatch.setenv("ALPHA_HIVE_HOME", str(tmp_path / "prod"))
+        monkeypatch.delenv("ALPHA_HIVE_DB_PATH", raising=False)
+        assert rep.main(["--shadow-root", str(root)]) == 0
+        assert "已停用" not in capsys.readouterr().out
+        (root / DISABLE_FILENAME).write_text("", encoding="utf-8")
+        assert rep.main(["--shadow-root", str(root)]) == 0
+        assert "已停用" in capsys.readouterr().out
 
     def test_subprocess_smoke(self, tmp_path):
         import os
