@@ -347,7 +347,14 @@ class TestWiring:
         txt = _brief(data_quality=dq, prereg_progress=[{"name": "甲", "line": "1/2", "as_of": None, "stale": False, "error": None}])
         i, j, k = txt.index("## 三.五、数据质量"), txt.index("## 三.六、预注册检验进度"), txt.index("## 四、分析任务")
         assert i < j < k
-        assert "### 任务 5：数据质量 → 修复待办" in txt and "不要从中推断任何效应" in txt
+        assert "### 任务 3：数据质量 → 修复待办" in txt and "不要从中推断任何效应" in txt
+
+    @pytest.mark.parametrize("full", [True, False])
+    def test_does_not_ask_for_new_signals(self, full):
+        """用户 2026-12-24 定不再加因子 ⇒ 月报不再要新信号假说，并写明这条限制（全量与单票两种形状都要）。"""
+        kw = {"data_quality": {"available": False, "reason": "测试"}, "prereg_progress": []} if full else {}
+        txt = _brief(**kw)
+        assert "用户已定不再加因子" in txt and "新信号假说" not in txt and "最值得实现的信号" not in txt
 
     def test_sections_absent_when_not_given(self):
         txt = _brief()
