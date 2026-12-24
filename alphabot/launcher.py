@@ -510,8 +510,11 @@ def run(ui, *, port: Optional[int] = None, python: Optional[str] = None, browser
         return 0
     proc, log_path = spawn_server(mode, port, python=python)
     _log(f"起服务 pid={proc.pid} {'演示模式' if mode['demo'] else 'ALPHA_HIVE_HOME=' + mode['home']}")
-    wait_ready(proc, port, log_path)
-    return _present(ui, url, port, use_window=use_window, stop_on_close=True, drift=drift)
+    ready = wait_ready(proc, port, log_path)
+    # 应答的不一定是刚起的这个：自启任务起的那个可能正在等代理（端口还空着、最长约一分钟，v0.45.881）、抢先占了端口，
+    # 刚起的这个随即退出 ⇒ 关窗停不停看应答的是谁
+    return _present(ui, url, port, use_window=use_window, stop_on_close=ready["info"].get("from_app") is True,
+                    drift=drift)
 
 
 def _log(msg: str) -> None:

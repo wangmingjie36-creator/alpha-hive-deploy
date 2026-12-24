@@ -15,8 +15,8 @@
 
 数据根：与双击 .app 同一份 `launcher.json`（`launcher.config_state`）。没配过 / 目录不在 ⇒ **不起**（无人值守时没法
 问人）、记 `no_data_root`；配置成演示模式 ⇒ 不起（演示不拍快照）。
-出站：不在 plist 里放代理变量——服务启动时自己探本机代理（`alphabot.outbound`，与双击同一条路）；那一刻代理没开 ⇒
-当天 Yahoo 走直连，页面挂「未走代理」横幅。
+出站：不在 plist 里放代理变量——服务启动时自己探本机代理（`alphabot.outbound`，与双击同一条路）；探不通会重试
+约一分钟（v0.45.881，刚开机时代理常比本任务晚起），还不通 ⇒ 当天 Yahoo 走直连，页面挂「未走代理」横幅。
 
 「这个失败，谁会红」：每次结局写 `~/Library/Application Support/Alpha Bot/autostart.json`（`/api/meta.autostart`
 原样报出、页脚显示）；结局变了才打一行日志（`~/Library/Logs/Alpha Bot/autostart.log`）；失败的结局每天弹一次本机通知。

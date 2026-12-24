@@ -68,7 +68,7 @@ class TestExecRestart:
         """`env0` 必须在 `outbound.configure`（会往 os.environ 写代理变量）之前取。"""
         src = (REPO / "alphabot" / "__main__.py").read_text(encoding="utf-8")
         body = src[src.index("def main("):]
-        assert body.index("env0 = dict(os.environ)") < body.index("ob.configure()")
+        assert body.index("env0 = dict(os.environ)") < body.index("ob.configure(")
         assert "exec_restart(argv, keep, env0)" in body
 
 

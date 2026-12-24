@@ -1073,7 +1073,18 @@ class TestShellDrift:
         monkeypatch.setattr(LA, "probe", lambda *a, **k: {
             "state": state, "detail": "别人的程序", "info": {"version": "t", "demo": True, "from_app": False}})
         monkeypatch.setattr(LA, "spawn_server", lambda *a, **k: (type("P", (), {"pid": 1})(), PurePath("server.log")))
-        monkeypatch.setattr(LA, "wait_ready", lambda *a, **k: None)
+        monkeypatch.setattr(LA, "wait_ready", lambda *a, **k: {
+            "state": "alphabot", "info": {"version": "t", "demo": True, "from_app": False}})
+
+    @pytest.mark.parametrize("from_app", [True, False])
+    def test_closing_stops_only_the_service_that_answered(self, home, monkeypatch, from_app):
+        """v0.45.881：冷启动等代理那一分钟端口空着 ⇒ 双击会再起一个，应答的可能是自启任务起的那个——关窗不许停它。"""
+        self._serve(monkeypatch)
+        monkeypatch.setattr(LA, "wait_ready", lambda *a, **k: {"state": "alphabot", "info": {"from_app": from_app}})
+        seen = {}
+        monkeypatch.setattr(LA, "_present", lambda *a, **k: seen.update(k) or 0)
+        assert LA.main(["--port", str(_free_port())], ui=FakeUI(answers=[LA.DEMO])) == 0
+        assert seen["stop_on_close"] is from_app
 
     @pytest.mark.parametrize("path, ui_kw, state, expected", [
         ("窗口已开 ⇒ 调到前面", {"window": True}, "free", ["activate", "notice"]),
