@@ -941,8 +941,9 @@ def _strip_pooled_recheck(segs):
     """世代边界那几条用例的 `--today` 在 2099 年，早过了刻意池化的复检日——v0.45.589 起那时摘要行末尾恒有一段
     ⏰（登记表读不到则 ⚠️）。它们只管世代边界那一段，把复检段剥掉再数；复检段自己的契约在
     `tests/test_dim_ic_forward_test.py::_check_quiet_segments` 与 `test_step_contract_ic_rerun.py`。"""
-    if segs and segs[-1].startswith(("⏰ 刻意池化复检到期：", "⚠️ 刻意池化复检核对不了")):
-        return segs[:-1]
+    # v0.45.882：情绪检验过了用户期限的那段同理（契约在 test_step_contract_ic_rerun.py）
+    while segs and segs[-1].startswith(("⏰ 刻意池化复检到期：", "⚠️ 刻意池化复检核对不了", "⏰ 情绪因子检验")):
+        segs = segs[:-1]
     return segs
 
 

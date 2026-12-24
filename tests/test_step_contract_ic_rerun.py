@@ -582,9 +582,43 @@ class TestOkPath:
             return a["message"]
         done = checkpoint(status="concluded")
         assert "没过就删打分代码" in done and "scoring_freeze_queue.md" in done, done
+        assert "先给用户看" in done, "删代码前必须先问用户，提醒里不能只写「删」"
         assert "没过就删" not in checkpoint(status="in_progress", looks_done=["中检"])
         queue = (REPO_ROOT / "experiments" / "scoring_freeze_queue.md").read_text(encoding="utf-8")
         assert "情绪检验到 2027-10 没过就删打分" in queue
+
+    @pytest.mark.parametrize("layer,expect", [("input", True), ("frozen", False)])
+    def test_unrecoverable_truncation_carries_the_users_decision(self, layer, expect):
+        """H1 被截断且不可解除 ⇒ 终检多半等不到，「已出结论」那条不会响；可解除的那种不带。"""
+        cut = {"H1": {"date": "2027-02-01", "version": "vX", "layer": layer}, "weighted_composite": None}
+        (a,) = [x for x in rr._dim_ic_attention({**_DIM_BASE, "truncation": cut}) if x["id"].endswith(".h1_truncated")]
+        assert ("没过就删打分代码" in a["message"]) is expect, a["message"]
+
+    @pytest.mark.parametrize("state,today,expect", [
+        ({"status": "not_ready"}, "2027-10-31", False),                              # 期限当天还没过
+        ({"status": "not_ready"}, "2027-11-01", True),                               # 漏扫把终检推过了期限
+        ({"status": "in_progress", "looks_done": ["中检"]}, "2027-11-01", True),
+        ({"status": "concluded"}, "2027-11-01", False),                              # 已出结论：checkpoint 那条带
+        ({"status": "not_ready"}, None, False),
+        (None, "2027-11-01", True),                                                  # 执行器加载不起来：没有 today / 锚点
+    ])
+    def test_user_deadline_fires_even_without_a_conclusion(self, state, today, expect):
+        """用户说的是「到 2027-10」：终检顺延或作废时「已出结论」永远不响，得有一条按日期响的。
+        走 `build_attention`，接线断了也会红。"""
+        dim = {"status": "cannot_judge", "reason": "执行器加载失败"} if state is None else {**_DIM_BASE, **state}
+        items = rr.build_attention({}, {}, {"status": "not_ready"}, {"status": "not_ready"}, dim, today)
+        got = [a for a in items if a["id"] == "ic_rerun.dim_ic.user_deadline"]
+        assert bool(got) is expect, items
+        if expect:
+            assert got[0]["deadline"] == "2027-10-31" and "没过就删打分代码" in got[0]["message"]
+
+    @pytest.mark.parametrize("today,expect", [("2027-10-31", False), ("2027-11-01", True)])
+    def test_user_deadline_reaches_the_quiet_line(self, tmp_path, today, expect):
+        """周度任务只抄 `--quiet` 那一行、不读 attention[] ⇒ 只进外壳等于没人看见（v0.45.589 的教训）。真跑命令行。"""
+        rc, env, out, err = _run(tmp_path, _make_db(tmp_path / "home", []), "--today", today, "--quiet")
+        segs = [x for x in _quiet_segments(out) if x.startswith("⏰ 情绪因子检验")]
+        assert bool(segs) is expect, (out, err)
+        assert ("ic_rerun.dim_ic.user_deadline" in {a["id"] for a in env["attention"]}) is expect
 
     def test_detail_whitelist_carries_preconditions(self):
         """白名单漏了键 ⇒ 执行器给了也到不了 `_dim_ic_attention`（v0.45.554 的指纹守卫就是这样漏的）。"""
