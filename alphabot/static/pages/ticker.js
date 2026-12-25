@@ -50,6 +50,8 @@ function fetchLive(t, force) {
   return me.promise;
 }
 
+const serviceDown = (e) => ({ data_available: false, reason: `连不上本机服务或它出错了（${e.message}）` });
+
 export async function renderTicker(root, t, tab, alive, force = false) {
   if (!alive()) return;              // 过期的调用（点完「加入自选」就切走、还没载入完就换页）不许盖掉新页面；放在 begin 之前，别取消新页面的重试
   retry.begin(t);
@@ -64,14 +66,17 @@ export async function renderTicker(root, t, tab, alive, force = false) {
     await api("/api/settings", { body: { favorites: next } });
     await refreshMeta(); renderTicker(root, t, tab, alive);
   } }, favText());
-  const refresh = h("button", { class: "btn", type: "button", onclick: () => {
+  const retryNote = h("p", { class: "small muted" });      // 失败页上「会不会自动重试」那句
+  // 按钮与限流后的自动重试共用。服务断了 / 回了 500：旧内容还在，但要说清楚这次没拉到（否则按钮变回来、数还是旧的，看着像刷新成功）
+  const reload = () => {
     fetching(true);
-    // 服务断了 / 回了 500：旧内容还在，但要说清楚这次没拉到（否则按钮变回来、数还是旧的，看着像刷新成功）
     renderTicker(root, t, tab, alive, true).catch((e) => {
       console.error(e); fetching(false);
+      fill(retryNote, RETRY_NOTE.manual);      // 一开始重拉，排着的那次自动重试就取消了：别还写着「会自动重试」
       fill(oops, h("p", { class: "callout warn" }, `重新拉取失败：${e.message}。下面还是上一次的内容。`));
     });
-  } }, "重新拉取");
+  };
+  const refresh = h("button", { class: "btn", type: "button", onclick: reload }, "重新拉取");
   // 取的时候（首次打开等链时也算）按钮保持灰色：服务端对强制重拉不合并，点一次就多排一次整套重取，页头要等最后那次才有结论
   const fetching = (on) => { refresh.disabled = on; refresh.textContent = on ? "拉取中…" : "重新拉取"; };
   const tabs = h("nav", { class: "tabs", "aria-label": "标的子页" },
@@ -103,7 +108,7 @@ export async function renderTicker(root, t, tab, alive, force = false) {
     const chain = { d: null, waiting: [], onArrive(fn) { if (!this.d) this.waiting.push(fn); } };
     const load = async (f) => {
       let d;
-      try { d = await fetchLive(t, f); } catch (e) { d = { data_available: false, reason: `exception:${e.message}` }; }
+      try { d = await fetchLive(t, f); } catch (e) { d = serviceDown(e); }
       if (!alive() || !headBox.isConnected) return;      // 页面切走，或点了「重新拉取」换了一套壳
       if (d.data_available) {
         retry.ok(t);
@@ -138,17 +143,17 @@ export async function renderTicker(root, t, tab, alive, force = false) {
   let d;
   try { d = await fetchLive(t, force); } catch (e) {
     if (force) throw e;              // 旧内容还在：由按钮那边写「重新拉取失败」
-    d = { data_available: false, reason: `连不上本机服务或它出错了（${e.message}）` };      // 首次打开：导航留着，能换子页、能重拉
+    d = serviceDown(e);              // 首次打开：导航留着，能换子页、能重拉
   } finally { fetching(false); }
   if (!alive() || (!force && !body.isConnected)) return;
   if (force) show();
   if (!d.data_available) {
-    const plan = planRetry(d, () => renderTicker(root, t, tab, alive, true));
+    fill(retryNote, RETRY_NOTE[planRetry(d, reload)]);
     fill(headBox, plainHead(null));
     fill(body, panel(null, {}, h("div", { class: "empty" }, "这只标的现在拿不到期权链。"),
       h("p", { class: "callout warn" }, `原因：${fetchReasonText(d.reason, d.retry_after_sec)}`),
       d.reason === "yf_rate_limited"
-        ? h("p", { class: "small muted" }, RETRY_NOTE[plan])
+        ? retryNote
         : h("p", { class: "small muted" }, "CBOE 延迟行情覆盖挂牌期权的美股 / ETF，指数只接了左侧「指数」里的几只（其他指数在 CBOE 上的写法没验证过）。"),
       h("p", { class: "small muted" }, "不靠期权链的子页照常能看：",
         ...TABS.filter(([k]) => CHAINLESS.has(k)).map(([k, label]) => h("a", { class: "chip", href: `#/t/${t}/${k}` }, label)))));

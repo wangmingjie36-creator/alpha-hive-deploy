@@ -356,13 +356,33 @@ say({{ bad, cleared: !root.textContent.includes("重新拉取失败") }});
         assert f"重新拉取失败：{said}。下面还是上一次的内容" in o["bad"]["text"] and "三个期限视图" in o["bad"]["text"]
         assert o["bad"]["again"] is False and o["cleared"]
 
-    def test_first_open_with_the_service_down_keeps_the_tabs_and_can_recover(self, tmp_path):
-        o = _run(tmp_path, """
-routes["/api/live/"] = () => { throw new Error("连不上"); };
-let err = null; await renderTicker(root, "NVDA", "term", () => true).catch((e) => { err = String(e); }); await settle();
+    @pytest.mark.parametrize("how", ["人点", "自动"])
+    def test_a_retry_that_cannot_reach_the_service_takes_back_the_promise(self, tmp_path, how):
+        """限流页写着「会自动重试一次」。一开始重拉，排着的那次就取消了；这时本机服务正好断开 ⇒ 那句不能还留着。
+        自动重试自己碰上断开也一样要写没拉到——此前它没人接，页面一个字都不说。"""
+        o = _run(tmp_path, f"const how = {json.dumps(how)};\n" + """
+const timers = []; globalThis.setTimeout = (f, ms) => { timers.push([f, ms]); return timers.length; };
+let loose = null; process.on("unhandledRejection", (e) => { loose = String(e); }); console.error = () => {};
+routes["/api/live/"] = () => ({ data_available: false, reason: "yf_rate_limited", retry_after_sec: 5 });
+renderTicker(root, "NVDA", "term", () => true); await settle();
+const before = root.textContent.includes("就会自动重试一次");
+const down = later(); routes["/api/live/"] = async () => { await down.p; throw new Error("连不上"); };
+if (how === "人点") byText("BUTTON", "重新拉取")[0].click(); else timers.find(([, ms]) => ms === 8000)[0]();
+await settle(); const grey = byText("BUTTON", "拉取中…").map((b) => b.disabled);
+down.done(); await settle();
+say({ before, grey, loose, text: root.textContent, stuck: byText("BUTTON", "重新拉取")[0]?.disabled });
+""")
+        assert o["before"] and o["grey"] == [True] and o["loose"] is None and o["stuck"] is False
+        assert "重新拉取失败：连不上" in o["text"] and "过一会儿再点「重新拉取」" in o["text"] and "自动重试一次" not in o["text"]
+
+    @pytest.mark.parametrize("tab,back", [("term", "三个期限视图"), ("price", "正 gamma")])
+    def test_first_open_with_the_service_down_keeps_the_tabs_and_can_recover(self, tmp_path, tab, back):
+        o = _run(tmp_path, f"const tab = {json.dumps(tab)}, back = {json.dumps(back)};\n" + """
+routes["/api/live/"] = () => { throw new Error("连不上"); }; routes["/api/bars/"] = () => BARS;
+let err = null; await renderTicker(root, "NVDA", tab, () => true).catch((e) => { err = String(e); }); await settle();
 const bad = { err, tabs: tabNames().length, text: root.textContent };
 routes["/api/live/"] = () => ({ ...LIVE, expiries: [] }); byText("BUTTON", "重新拉取")[0].click(); await settle();
-say({ bad, ok: root.textContent.includes("三个期限视图") });
+say({ bad, ok: root.textContent.includes(back) && !root.textContent.includes("连不上") });
 """)
         assert o["bad"]["err"] is None and o["bad"]["tabs"] == 9 and "连不上本机服务或它出错了（连不上）" in o["bad"]["text"] and o["ok"]
 
