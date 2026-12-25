@@ -118,8 +118,8 @@ function drawTicker(root, d, pick) {
       t.iv_rank_source === "hv_proxy" ? h("span", { class: "chip warn", title: "用历史波动率的分位顶替，不是真正的 IV Rank" }, "HV 代") : null),
       dl.available && dl.iv_rank_comparable === false ? (dl.iv_rank_note || "两次比不了") : (isNum(dl.iv_rank) ? `${signed(dl.iv_rank, 0)}（${was(p.iv_rank, 0)}）` : null), tone(dl.iv_rank)),
     kpi("IV / RV30", `${isNum(t.iv_current) ? num(t.iv_current, 1) : "—"} / ${isNum(t.rv_30d) ? num(t.rv_30d, 1) : "—"}`,
-      isNum(dl.iv_current) ? `IV ${signed(dl.iv_current, 2)}` : null, tone(dl.iv_current)),
-    kpi("IV Skew（虚值 put ÷ call）", num(t.skew, 3), isNum(dl.skew) ? `${signed(dl.skew, 3)}（${was(p.skew, 3)}）` : null, tone(dl.skew)),
+      dl.iv_note || (isNum(dl.iv_current) ? `IV ${signed(dl.iv_current, 2)}` : null), tone(dl.iv_current)),
+    kpi("IV Skew（虚值 put ÷ call）", num(t.skew, 3), dl.iv_note || (isNum(dl.skew) ? `${signed(dl.skew, 3)}（${was(p.skew, 3)}）` : null), tone(dl.skew)),
     kpi("P/C（近端窗口）", num(t.pc_ratio, 2), p ? was(p.pc_ratio) : null),
     kpi("窗口 OI（4 个到期日）", oiShort(t.total_oi), p && isNum(p.total_oi) ? `上一次 ${oiShort(p.total_oi)}` : null),
     kpi("Max Pain（近 7 天）", num(t.max_pain, 2), isNum(dl.max_pain) && dl.max_pain !== 0 ? `${signed(dl.max_pain, 2)}` : null));

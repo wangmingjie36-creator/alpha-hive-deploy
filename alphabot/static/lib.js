@@ -22,6 +22,16 @@ export async function api(path, opts = {}) {
   return data;
 }
 
+// 一只票的页面还在用的请求共用一个取消信号，换到别的票时一起断开：浏览器到本机只有 6 条连接，开盘头二十分钟每条都要挂很久，
+// 不断开的话连翻几只票，后面那只的 K 线请求发不出去（服务端那边照算，只是不再占连接）
+let scope = null;                 // { t, ctl }
+export function enterTicker(t) {
+  if (scope && scope.t === t) return;
+  if (scope) scope.ctl.abort();
+  scope = { t, ctl: new AbortController() };
+}
+export const tickerSignal = (t) => (scope && scope.t === t ? scope.ctl.signal : undefined);
+
 export function h(tag, attrs, ...children) {
   const el = document.createElement(tag);
   for (const [k, v] of Object.entries(attrs || {})) {
@@ -122,6 +132,7 @@ export const FETCH_REASON_LABEL = {
   payload_unavailable: "CBOE 取数失败（网络不通或文件不可达）",
   price_unavailable: "标的价取不到",
   yf_rate_limited: "Yahoo 正在限流：这只票的 CBOE 文件陈旧，要靠 Yahoo 备用源，但它现在被拒绝了",
+  yf_queue_timeout: "这只票的 CBOE 文件陈旧，要靠 Yahoo 备用源，但排队超过 60 秒（本机自己给 Yahoo 限了速，一次要的太多；不是被拒绝）",
   yf_oi_stale: "Yahoo 的未平仓量（OI）这一场没发布，整份链拒收（帮助页有说明）",
   yf_oi_unjudgeable: "Yahoo 这条链最近成交的合约太少，判不了 OI 是否可靠，整份链拒收",
   yf_no_expiries: "Yahoo 没有这只票的期权到期日",

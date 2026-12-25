@@ -1,7 +1,7 @@
 // 标的页：水平 / 希腊值 / 期限 / 卖权 / 价格。一次现算（服务端 60 秒缓存）喂全部子页。
 import { api, h, helpLink, num, money, pct, pctPts, usdShort, signedPct, distPct, signChip, seg, table, panel, isNum,
   downloadCSV, loading, pref, setPref, timeAgo, SIGN_LABEL, CURVE_LABEL, ROUTE_LABEL, STRUCT_LABEL, TENOR_LABEL,
-  EARN_LABEL, SOURCE_LABEL, fill, plain, reasonInfo, fetchReasonText } from "../lib.js";
+  EARN_LABEL, SOURCE_LABEL, fill, plain, reasonInfo, fetchReasonText, enterTicker, tickerSignal } from "../lib.js";
 import { strikeBars, gammaCurve, lines, columns, payoff, candles, release, C } from "../charts.js";
 import { minutePrice } from "./price_minute.js";
 import { profilePanel } from "./price_profile.js";
@@ -36,15 +36,15 @@ const retry = createRetryGate();
 const CHAINLESS = new Set(["price", "flow", "occ"]);
 
 // 还没回来的期权链请求：同一只票共用一个。浏览器对本机服务只开 6 条连接，开盘头二十分钟每个 /api/live 要挂半分钟，
-// 连切几个子页、连翻几只票就把连接占满，连 K 线自己的请求都发不出去。换到别的票 ⇒ 取消上一只的
-let pendingLive = null;            // { t, force, ctl, promise }
+// 连切几个子页就把连接占满，连 K 线自己的请求都发不出去。换到别的票 ⇒ 上一只的请求全部断开（`enterTicker`）
+let pendingLive = null;            // { t, force, promise }
 function fetchLive(t, force) {
   const p = pendingLive;
   if (p && p.t === t && (p.force || !force)) return p.promise;      // 强制重拉的能给普通的用，反过来不行
-  if (p && p.t !== t) p.ctl.abort();
-  const me = { t, force, ctl: new AbortController() };
-  me.promise = api(`/api/live/${encodeURIComponent(t)}${force ? "?force=1" : ""}`, { signal: me.ctl.signal })
-    .catch((e) => { if (me.ctl.signal.aborted) return { data_available: false, reason: "superseded" }; throw e; })   // 已换票：谁也不会画它
+  const signal = tickerSignal(t);
+  const me = { t, force };
+  me.promise = api(`/api/live/${encodeURIComponent(t)}${force ? "?force=1" : ""}`, { signal })
+    .catch((e) => { if (signal?.aborted) return { data_available: false, reason: "superseded" }; throw e; })   // 已换票：谁也不会画它
     .finally(() => { if (pendingLive === me) pendingLive = null; });
   pendingLive = me;
   return me.promise;
@@ -53,27 +53,34 @@ function fetchLive(t, force) {
 export async function renderTicker(root, t, tab, alive, force = false) {
   if (!alive()) return;              // 过期的调用（点完「加入自选」就切走、还没载入完就换页）不许盖掉新页面；放在 begin 之前，别取消新页面的重试
   retry.begin(t);
-  const main = h("div", {}), headBox = h("div", {}), body = h("div", {});
-  const favs = state.meta?.settings?.favorites || [];
+  enterTicker(t);
+  const main = h("div", {}), headBox = h("div", {}), oops = h("div", {}), body = h("div", {});
+  const favs = () => state.meta?.settings?.favorites || [];
+  const favText = () => (favs().includes(t) ? "移出自选" : "加入自选");
   // 指数常驻侧栏「指数」组，不进自选（服务端也会把它们从自选里滤掉）⇒ 不给按钮
   const inWatch = (state.meta?.watchlist?.watchlist || []).includes(t) || (state.meta?.watchlist?.indices || []).includes(t);
   const favBtn = inWatch ? null : h("button", { class: "btn", type: "button", onclick: async () => {
-    const next = favs.includes(t) ? favs.filter((x) => x !== t) : [...favs, t];
+    const cur = favs(), next = cur.includes(t) ? cur.filter((x) => x !== t) : [...cur, t];
     await api("/api/settings", { body: { favorites: next } });
     await refreshMeta(); renderTicker(root, t, tab, alive);
-  } }, favs.includes(t) ? "移出自选" : "加入自选");
+  } }, favText());
   const refresh = h("button", { class: "btn", type: "button", onclick: () => {
     fetching(true);
-    renderTicker(root, t, tab, alive, true).catch((e) => { console.error(e); fetching(false); });     // 出错时旧内容还在：让人能再点
+    // 服务断了 / 回了 500：旧内容还在，但要说清楚这次没拉到（否则按钮变回来、数还是旧的，看着像刷新成功）
+    renderTicker(root, t, tab, alive, true).catch((e) => {
+      console.error(e); fetching(false);
+      fill(oops, h("p", { class: "callout warn" }, `重新拉取失败：${e.message}。下面还是上一次的内容。`));
+    });
   } }, "重新拉取");
-  // 取的时候按钮保持灰色：服务端对强制重拉不合并，连点几次就一次次整套重取
+  // 取的时候（首次打开等链时也算）按钮保持灰色：服务端对强制重拉不合并，点一次就多排一次整套重取，页头要等最后那次才有结论
   const fetching = (on) => { refresh.disabled = on; refresh.textContent = on ? "拉取中…" : "重新拉取"; };
   const tabs = h("nav", { class: "tabs", "aria-label": "标的子页" },
     TABS.map(([k, label]) => h("a", { href: `#/t/${t}/${k}`, "aria-current": k === tab ? "page" : null }, label)));
   // 子页导航任何时候都在：期权链没到、拿不到时也能换到不靠它的子页
   const show = () => {
+    if (favBtn) favBtn.textContent = favText();      // 重拉期间可能点过自选：壳是早先造的，字要按现在的名单写
     fill(root, h("div", { class: "with-side" }, sidebar(t, `#/t/{T}/${tab}`), main));
-    fill(main, headBox, tabs, body);
+    fill(main, headBox, oops, tabs, body);
   };
   const tools = () => h("div", { class: "controls" }, helpLink(TAB_HELP[tab] || "levels"), favBtn, refresh);
   const plainHead = (note) => h("div", { class: "page-head" },
@@ -107,13 +114,18 @@ export async function renderTicker(root, t, tab, alive, force = false) {
       }
       const plan = planRetry(d, () => load(true));
       fill(headBox, plainHead(`期权链现在拿不到：${fetchReasonText(d.reason, d.retry_after_sec)}。这一页不靠期权链，照常能看`
-        + `${tab === "price" ? "，只是图上没有今天的水平" : ""}。${RETRY_NOTE[plan]}`));
+        + `${tab === "price" ? "，只是补不上此刻的水平" : ""}。${RETRY_NOTE[plan]}`));
     };
     show();
     fill(headBox, plainHead("期权链读取中…（这一页不等它）"));
-    fetching(force);
+    fetching(true);
     const chainDone = load(force);
-    try { await draw(body, chain, t, alive, force); } finally { chainDone.then(() => fetching(false)); }
+    try { await draw(body, chain, t, alive, force); } catch (e) {
+      if (alive() && body.isConnected) {      // 换票断开的不算出错
+        console.error(e);
+        fill(body, panel(null, {}, h("p", { class: "callout warn" }, `这一页的数据没取到：${e.message}。点「重新拉取」再试。`)));
+      }
+    } finally { chainDone.then(() => fetching(false)); }
     return;
   }
 
@@ -121,8 +133,13 @@ export async function renderTicker(root, t, tab, alive, force = false) {
     show();
     fill(headBox, plainHead(null));
     fill(body, loading("拉取期权链…"));
+    fetching(true);
   }
-  const d = await fetchLive(t, force);
+  let d;
+  try { d = await fetchLive(t, force); } catch (e) {
+    if (force) throw e;              // 旧内容还在：由按钮那边写「重新拉取失败」
+    d = { data_available: false, reason: `连不上本机服务或它出错了（${e.message}）` };      // 首次打开：导航留着，能换子页、能重拉
+  } finally { fetching(false); }
   if (!alive() || (!force && !body.isConnected)) return;
   if (force) show();
   if (!d.data_available) {
@@ -466,7 +483,10 @@ function levelMarks(d) {
 async function price(body, chain, t, alive) {
   if (priceMode() === "minute") return minutePrice(body, chain, t, alive, () => priceSwitch(body, chain, t, alive, "minute"));
   fill(body, h("div", { class: "empty" }, "加载日线…"));
-  const b = await api(`/api/bars/${encodeURIComponent(t)}`);
+  const signal = tickerSignal(t);
+  const url = `/api/bars/${encodeURIComponent(t)}`;
+  // 先要「不等开高低」的那份：开高低是一次 Yahoo 请求，开盘头二十分钟要和备用期权链排同一道限流闸。先用收盘价画出来，取到了再换成完整 K 线
+  let b = await api(`${url}?ohlc=cached`, { signal });
   if (!alive() || !body.isConnected) return;
   if (!b.available) {
     const profBox = h("div", {});     // 分布不靠日线（日线只用来逐日对账，缺了照画、标「未对账」）
@@ -477,51 +497,77 @@ async function price(body, chain, t, alive) {
     profilePanel(profBox, t, alive);
     return;
   }
-  const bars = b.bars || [];
-  const el = h("div", { class: "chart tall" });
-  const o = b.ohlc || {};
+  const el = h("div", { class: "chart tall" }), subEl = h("span", {}), noteBox = h("div", {});
+  const evBox = h("div", {}, h("p", { class: "note" }, "正在读事件（财报 / 除息 / 宏观发布 / 期权到期）…"));
+  const profBox = h("div", {});      // 价格档成交分布（v0.45.835）：另一个请求，失败只影响这一块
+  const rsBox = h("div", {});        // 相对 SPY 强弱（v0.45.839）：另一个请求，失败只影响这一块
+  fill(body, panel("日 K 线与今日水平", { right: priceSwitch(body, chain, t, alive, "daily"), sub: subEl }, el, evBox, noteBox), rsBox, profBox);
+  const here = () => alive() && el.isConnected;
+  // 图要画几次：先画收盘价，开高低、今日水平（期权链）、事件谁先到谁先补。重画时保留用户已经缩放的范围
+  let chart = null, extra = {}, evSeq = 0;
+  const redraw = () => {
+    const z = chart?.getOption()?.dataZoom?.[0];
+    if (chart) release(chart);
+    chart = candles(el, { bars: b.bars || [], ...levelMarks(chain.d), yFmt: (x) => num(x, 2), ...extra, zoom: z ? { start: z.start, end: z.end } : undefined });
+  };
+  const show = () => { const d = barsNote(b); fill(subEl, d.sub); fill(noteBox, ...d.notes); redraw(); };
+  // 事件标记（v0.45.834）：另一个请求、到了再重画——这块失败只影响标记，不影响 K 线
+  const loadEvents = async () => {
+    const mine = ++evSeq;
+    let ev;
+    try { ev = await api(`/api/price-events/${encodeURIComponent(t)}`, { signal }); } catch (e) { ev = { available: false, reason: e?.message || "请求失败" }; }
+    if (!here() || mine !== evSeq) return;
+    if (!ev?.available) {
+      fill(evBox, h("p", { class: "note" }, `事件标记不可得（${ev?.reason || "原因不明"}），K 线不受影响。`));
+      return;
+    }
+    extra = { events: ev.on_chart || [] };
+    redraw();
+    fill(evBox, ...eventNotes(ev));
+  };
+  show();
+  chain.onArrive(() => { if (here()) redraw(); });
+  loadEvents();
+  const rest = () => { rsPanel(rsBox, t, alive); profilePanel(profBox, t, alive); };
+  if (b.ohlc?.reason === "pending") {
+    // 不等它：图已经在了（「重新拉取」的灰色只跟期权链那次请求走）。下面两块也要打 Yahoo，排在开高低后面发：换票只断得开浏览器这头，
+    // 服务端照跑——每只票少挂两个，连翻一串票时不至于把服务端的线程和 Yahoo 的名额都占满
+    fill(rsBox, h("p", { class: "note" }, "相对 SPY 强弱、成交分布：等开高低取完再取…"));
+    loadFull().then(() => { if (here()) rest(); });
+  } else rest();
+  async function loadFull() {
+    let full;
+    try { full = await api(url, { signal }); } catch (e) { full = { ...b, ohlc: { ...b.ohlc, reason: e?.message || "请求失败" } }; }
+    if (!here()) return;
+    b = full.available ? full : { ...b, ohlc: { ...b.ohlc, reason: full.reason || "原因不明" } };
+    show();
+    loadEvents();                    // 过去的除息日随这一次的日线回来，再问一次（只读本机，不多打外站）
+  }
+}
+
+// 日线图上方与下方的说明：两个来源、有几根是完整 K 线、开高低为什么没有
+function barsNote(b) {
+  const bars = b.bars || [], o = b.ohlc || {};
   const nFull = bars.filter((r) => isNum(r.open) && isNum(r.high) && isNum(r.low)).length;
   const src = o.source && o.source !== b.source ? `收盘与成交量 ${b.source || ""}，开高低 ${o.source}` : (b.source || "");
   const kind = nFull === bars.length ? "日 K 线：实体 = 开盘 → 收盘，影线 = 最低 ~ 最高，收高于开为绿、低于开为红"
     : nFull > 0 ? `${nFull} 根是日 K 线（实体 = 开盘 → 收盘，带影线），其余 ${bars.length - nFull} 根没有开高低、画成前收 → 收盘的无影线柱`
       : "每根 = 前一日收盘 → 当日收盘，涨绿跌红，没有影线（不是完整 K 线）";
   const notes = [];
-  if (!nFull) {
+  if (!nFull && o.reason === "pending") {
+    notes.push(h("p", { class: "note" }, "开盘 / 最高 / 最低还在取（要排 Yahoo 的限速），先画收盘对前收的涨跌柱，取到了自动换成 K 线。"));
+  } else if (!nFull) {
     const why = o.reason === "rate_limited" ? `Yahoo 限流${isNum(o.retry_after_sec) ? `，约 ${num(o.retry_after_sec, 0)} 秒后重开本页再试` : ""}`
-      : o.reason === "index_not_supported" ? "指数票暂不取开高低"
-        : o.reason === "no_bar_matched" ? "取到了，但没有一根的收盘与日线对得上" : (o.reason || "原因不明");
+      : o.reason === "queue_timeout" ? "排队超过 60 秒：本机自己给 Yahoo 限了速、一次要的太多，不是被拒绝；重开本页再试"
+        : o.reason === "index_not_supported" ? "指数票暂不取开高低"
+          : o.reason === "no_bar_matched" ? "取到了，但没有一根的收盘与日线对得上" : (o.reason || "原因不明");
     notes.push(h("p", { class: "callout warn" }, `开盘 / 最高 / 最低没取到（${why}），本图退回收盘对前收的涨跌柱。`));
   } else if (o.close_mismatch || o.missing) {
     notes.push(h("p", { class: "note" }, `${(o.close_mismatch || 0) + (o.missing || 0)} 根没拼上开高低：`
       + `${o.missing || 0} 根 ${o.source} 没有这一天，${o.close_mismatch || 0} 根两个源的收盘相差超过 ${num((o.close_tol || 0) * 100, 1)}%（口径不同，不硬拼）。`));
   }
-  const evBox = h("div", {}, h("p", { class: "note" }, "正在读事件（财报 / 除息 / 宏观发布 / 期权到期）…"));
-  const profBox = h("div", {});      // 价格档成交分布（v0.45.835）：另一个请求，失败只影响这一块
-  const rsBox = h("div", {});        // 相对 SPY 强弱（v0.45.839）：另一个请求，失败只影响这一块
-  fill(body, panel("日 K 线与今日水平", { right: priceSwitch(body, chain, t, alive, "daily"),
-    sub: `最近 ${bars.length} 个交易日（${src}）；${kind}；滚轮可缩放。水平与 ±1σ 带只是今天的，历史水平叠其后价格的图在检验冻结前不提供（见口径页）` }, el, evBox, ...notes), rsBox, profBox);
-  rsPanel(rsBox, t, alive);
-  profilePanel(profBox, t, alive);
-  // 图要画两三次：先画 K 线，今日水平（期权链）与事件谁先到谁先补。重画时保留用户已经缩放的范围
-  let chart = null, extra = {};
-  const redraw = () => {
-    const z = chart?.getOption()?.dataZoom?.[0];
-    if (chart) release(chart);
-    chart = candles(el, { bars, ...levelMarks(chain.d), yFmt: (x) => num(x, 2), ...extra, zoom: z ? { start: z.start, end: z.end } : undefined });
-  };
-  redraw();
-  chain.onArrive(() => { if (alive() && el.isConnected) redraw(); });
-  // 事件标记（v0.45.834）：K 线先画，事件另一个请求、到了再重画——这块失败只影响标记，不影响 K 线
-  let ev = null;
-  try { ev = await api(`/api/price-events/${encodeURIComponent(t)}`); } catch (e) { ev = { available: false, reason: e?.message || "请求失败" }; }
-  if (!alive() || !el.isConnected) return;
-  if (!ev?.available) {
-    fill(evBox, h("p", { class: "note" }, `事件标记不可得（${ev?.reason || "原因不明"}），K 线不受影响。`));
-    return;
-  }
-  extra = { events: ev.on_chart || [] };
-  redraw();
-  fill(evBox, ...eventNotes(ev));
+  const sub = `最近 ${bars.length} 个交易日（${src}）；${kind}；滚轮可缩放。水平与 ±1σ 带只是今天的，历史水平叠其后价格的图在检验冻结前不提供（见口径页）`;
+  return { sub, notes };
 }
 
 // 价格页事件标记的图下说明：图例、接下来、判不了的原因、没画上的事件、怎么读。文字由服务端给，这里只排版

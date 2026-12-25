@@ -86,9 +86,12 @@ const routes = {}, calls = [];
 const aborted = [];
 globalThis.fetch = async (path, init) => { calls.push(String(path));
   const k = Object.keys(routes).filter((p) => String(path).startsWith(p)).sort((a, b) => b.length - a.length)[0];
-  const cut = new Promise((_, no) => init?.signal?.addEventListener("abort", () => { aborted.push(String(path)); no(new Error("aborted")); }));
-  const body = k ? await Promise.race([routes[k](String(path)), cut]) : { available: false, reason: "test_stub" };
-  return { ok: true, status: 200, json: async () => body }; };
+  let open = true;                                    // 已经回来的请求再取消没有作用（与浏览器一致）
+  const cut = new Promise((_, no) => init?.signal?.addEventListener("abort", () => { if (open) { aborted.push(String(path)); no(new Error("aborted")); } }));
+  let body;
+  try { body = k ? await Promise.race([routes[k](String(path)), cut]) : { available: false, reason: "test_stub" }; } finally { open = false; }
+  const status = body?.__status || 200;               // `{ __status: 500, error }` = 服务端出错；路由函数抛错 = 连不上
+  return { ok: status === 200, status, json: async () => body }; };
 const points = (ch) => Object.fromEntries((ch.opt.series || []).map((s) => [s.name, (s.data || []).filter((x) => x !== "-" && x !== null).length]));   // 画得出来的点数
 const later = () => { let done; const p = new Promise((r) => { done = r; }); return { p, done }; };
 const settle = async (n = 40) => { for (let i = 0; i < n; i++) await new Promise((r) => setImmediate(r)); };
@@ -144,7 +147,7 @@ say({ waiting, charts: shown().length, text: root.textContent, tabs: tabNames() 
         assert w["charts"] == 1 and w["head"] and w["tabs"] == NINE, "期权链还没回来，K 线与导航就该在了"
         assert not any(str(m).startswith(("ZG", "Major")) for m in w["marks"])
         assert o["charts"] == 1 and o["tabs"] == NINE
-        assert "期权链现在拿不到" in o["text"] and "CBOE 的文件还停在上一个交易日" in o["text"] and "没有今天的水平" in o["text"]
+        assert "期权链现在拿不到" in o["text"] and "CBOE 的文件还停在上一个交易日" in o["text"] and "补不上此刻的水平" in o["text"]
 
     def test_levels_are_added_when_the_chain_arrives_and_zoom_is_kept(self, tmp_path):
         o = _run(tmp_path, """
@@ -162,6 +165,45 @@ say({ n: shown().length, marks: marks(shown()[0]), zoom: shown()[0].zoom, before
         assert {"ZG 96.50", "Major+ 105", "Major− 95"} <= set(o["marks"])
         assert o["zoom"] == {"start": 40, "end": 90}, "补画水平不能把用户缩放过的范围弹回去"
         assert o["head"] and o["lives"] == 1
+
+    PENDING = """
+const CLOSES = { ...BARS, ohlc: { available: false, source: "yfinance", reason: "pending" }, bars: BARS.bars.map(({ date, close, volume }) => ({ date, close, volume })) };
+const full = later(); routes["/api/bars/"] = (p) => (p.includes("ohlc=cached") ? CLOSES : full.p);
+"""
+
+    def test_closes_are_drawn_first_and_become_candles_when_ohlc_arrives(self, tmp_path):
+        """开高低是一次 Yahoo 请求，开盘头二十分钟和备用期权链排同一道限流闸：等它的话，第二只票要约 20 秒才出图。"""
+        o = _run(tmp_path, self.PENDING + """
+let evs = 0; const first = later(); routes["/api/live/"] = () => LIVE;
+routes["/api/price-events/"] = () => (++evs === 1 ? first.p : EVENTS);
+renderTicker(root, "NVDA", "price", () => true); await settle();
+const now = { n: shown().length, pts: points(shown()[0]), k: shown()[0].opt.series[0].data[1], said: root.textContent.includes("还在取"), grey: byText("BUTTON", "重新拉取")[0]?.disabled };
+shown()[0].zoom = { start: 40, end: 90 };
+const early = calls.filter((c) => c.includes("relative-strength") || c.includes("volume-profile")).length;
+full.done(BARS); await settle();
+const later2 = calls.filter((c) => c.includes("relative-strength") || c.includes("volume-profile")).length;
+first.done({ available: true, on_chart: [], upcoming: [], status: {}, kinds: {}, notes: {}, horizon: "x" }); await settle();
+say({ now, evs, early, later2, pts: points(shown()[0]), k: shown()[0].opt.series[0].data[1], zoom: shown()[0].zoom, marks: marks(shown()[0]), left: root.textContent.includes("还在取"), kind: root.textContent.includes("日 K 线：实体") });
+""")
+        now = o["now"]
+        assert now["n"] == 1 and now["pts"]["日线"] == 3 and now["said"], "收盘价到了就该有图"
+        assert now["grey"] is False, "开高低还没到，不该把「重新拉取」一直占着"
+        assert now["k"] != o["k"] and o["kind"] and not o["left"] and o["zoom"] == {"start": 40, "end": 90} and "ZG 96.50" in o["marks"]
+        assert (o["early"], o["later2"]) == (0, 2), "另外两块也要打 Yahoo：排在开高低后面"
+        assert o["evs"] == 2 and o["pts"]["事件"] == 1, "过去的除息日随完整日线回来：要再问一次，而且先问的那次晚到不许盖掉它"
+
+    @pytest.mark.parametrize("answer,said", [
+        ('full.done({ ...CLOSES, ohlc: { available: false, source: "yfinance", reason: "queue_timeout" } })', "不是被拒绝"),
+        ('full.done({ ...CLOSES, ohlc: { available: false, source: "yfinance", reason: "rate_limited", retry_after_sec: 90 } })', "Yahoo 限流，约 90 秒后"),
+        ('full.done({ __status: 500, error: "接口出错" })', "没取到（接口出错）")])
+    def test_when_ohlc_never_comes_the_closes_stay_with_the_reason(self, tmp_path, answer, said):
+        o = _run(tmp_path, self.PENDING + f"""
+routes["/api/live/"] = () => LIVE;
+renderTicker(root, "NVDA", "price", () => true); await settle();
+{answer}; await settle();
+say({{ n: shown().length, pts: points(shown()[0])["日线"], text: root.textContent }});
+""")
+        assert o["n"] == 1 and o["pts"] == 3 and said in o["text"] and "还在取" not in o["text"]
 
     def test_events_that_arrive_after_the_chain_are_still_added(self, tmp_path):
         o = _run(tmp_path, """
@@ -258,16 +300,90 @@ say({{ grey, forced, back: byText("BUTTON", "重新拉取")[0].disabled }});
 """)
         assert o == {"grey": [True], "forced": 1, "back": False}
 
+    @pytest.mark.parametrize("tab", ["price", "levels"])
+    def test_button_is_grey_during_the_first_load_too(self, tmp_path, tab):
+        o = _run(tmp_path, f"""
+const live = later(); routes["/api/live/"] = () => live.p; routes["/api/bars/"] = () => BARS;
+renderTicker(root, "NVDA", {json.dumps(tab)}, () => true); await settle();
+const b = byText("BUTTON", "拉取中…"); b.forEach((x) => x.click()); await settle();
+const waiting = {{ n: b.length, calls: calls.filter((c) => c.startsWith("/api/live/")).length }};
+live.done(FAIL); await settle();
+say({{ waiting, after: byText("BUTTON", "重新拉取")[0].disabled }});
+""")
+        assert o == {"waiting": {"n": 1, "calls": 1}, "after": False}
+
+    def test_watchlist_button_shows_the_current_state_after_a_refetch(self, tmp_path):
+        """重拉还没回来时点了「加入自选」：数据回来换的那层壳是早先造的，字不能退回「加入自选」。"""
+        o = _run(tmp_path, """
+const { state } = await import("./static/app.js");
+let live = later(); routes["/api/live/"] = () => live.p; routes["/api/settings"] = () => { state.meta.settings.favorites = ["AMD"]; return {}; };
+renderTicker(root, "AMD", "term", () => true); live.done({ ...LIVE, expiries: [] }); await settle();
+live = later(); byText("BUTTON", "重新拉取")[0].click(); await settle();
+byText("BUTTON", "加入自选")[0].click(); await settle();
+live.done({ ...LIVE, expiries: [] }); await settle();
+say({ add: byText("BUTTON", "加入自选").length, remove: byText("BUTTON", "移出自选").length });
+""")
+        assert o == {"add": 0, "remove": 1}
+
+    @pytest.mark.parametrize("ohlc,cut", [
+        ('{ available: true, source: "yfinance" }', ["live", "price-events", "relative-strength", "volume-profile"]),
+        # 开高低还在排队：另外两块排在它后面、还没发出去（换票只断得开浏览器这头，服务端照跑，少挂两个是两个）
+        ('{ available: false, reason: "pending" }', ["bars", "live", "price-events"])])
+    def test_changing_ticker_drops_every_request_of_the_old_one(self, tmp_path, ohlc, cut):
+        """不只期权链：上一只的日线、相对 SPY、成交分布也占着连接，连翻几只票后面那只的 K 线照样发不出去。"""
+        o = _run(tmp_path, f"const PENDING = {ohlc};\n" + """
+const never = new Promise(() => {}); for (const p of ["/api/live/", "/api/bars/", "/api/relative-strength/", "/api/volume-profile/", "/api/price-events/"]) routes[p] = () => never;
+let ohlc = PENDING; routes["/api/bars/NVDA?ohlc=cached"] = () => ({ ...BARS, ohlc });
+let cur = 0; const open = (t) => { const me = ++cur; return renderTicker(root, t, "price", () => me === cur); };
+let bad = null; console.error = (e) => { bad = String(e); };
+open("NVDA"); await settle(); open("AMD"); await settle();
+say({ cut: [...new Set(aborted.map((p) => p.split("?")[0]))].sort(), bad });
+""")
+        assert o == {"cut": [f"/api/{x}/NVDA" for x in cut], "bad": None}
+
+    @pytest.mark.parametrize("fail,said", [("({ __status: 500, error: '内部错误' })", "内部错误"), ("{ throw new Error('连不上'); }", "连不上")])
+    def test_a_failed_refetch_says_so_and_keeps_the_old_content(self, tmp_path, fail, said):
+        """服务断了 / 回了 500：按钮变回来、数还是旧的、一个字不说 ⇒ 看着像刷新成功。"""
+        o = _run(tmp_path, f"""
+routes["/api/live/"] = () => ({{ ...LIVE, expiries: [] }});
+renderTicker(root, "NVDA", "term", () => true); await settle();
+console.error = () => {{}}; routes["/api/live/"] = () => {fail};
+byText("BUTTON", "重新拉取")[0].click(); await settle();
+const bad = {{ text: root.textContent, again: byText("BUTTON", "重新拉取")[0].disabled }};
+routes["/api/live/"] = () => ({{ ...LIVE, expiries: [] }}); byText("BUTTON", "重新拉取")[0].click(); await settle();
+say({{ bad, cleared: !root.textContent.includes("重新拉取失败") }});
+""")
+        assert f"重新拉取失败：{said}。下面还是上一次的内容" in o["bad"]["text"] and "三个期限视图" in o["bad"]["text"]
+        assert o["bad"]["again"] is False and o["cleared"]
+
+    def test_first_open_with_the_service_down_keeps_the_tabs_and_can_recover(self, tmp_path):
+        o = _run(tmp_path, """
+routes["/api/live/"] = () => { throw new Error("连不上"); };
+let err = null; await renderTicker(root, "NVDA", "term", () => true).catch((e) => { err = String(e); }); await settle();
+const bad = { err, tabs: tabNames().length, text: root.textContent };
+routes["/api/live/"] = () => ({ ...LIVE, expiries: [] }); byText("BUTTON", "重新拉取")[0].click(); await settle();
+say({ bad, ok: root.textContent.includes("三个期限视图") });
+""")
+        assert o["bad"]["err"] is None and o["bad"]["tabs"] == 9 and "连不上本机服务或它出错了（连不上）" in o["bad"]["text"] and o["ok"]
+
+    def test_a_chainless_tab_whose_own_data_fails_keeps_the_tabs(self, tmp_path):
+        o = _run(tmp_path, """
+console.error = () => {}; routes["/api/live/"] = () => LIVE; routes["/api/bars/"] = () => ({ __status: 500, error: "日线接口出错" });
+let err = null; await renderTicker(root, "NVDA", "price", () => true).catch((e) => { err = String(e); }); await settle();
+say({ err, tabs: tabNames().length, text: root.textContent, grey: byText("BUTTON", "重新拉取")[0].disabled });
+""")
+        assert o["err"] is None and o["tabs"] == 9 and "这一页的数据没取到：日线接口出错" in o["text"] and o["grey"] is False
+
     def test_one_request_per_ticker_and_the_old_ticker_is_cancelled(self, tmp_path):
         """浏览器对本机只开 6 条连接：每切一次子页就多挂一个半分钟的请求 ⇒ 切到「价格」时 K 线自己的请求发不出去。"""
         o = _run(tmp_path, """
 const nv = later(), amd = later();
 routes["/api/live/NVDA"] = () => nv.p; routes["/api/live/AMD"] = () => amd.p; routes["/api/bars/"] = () => BARS;
-let cur = 0; const open = (t, tab) => { const me = ++cur; return renderTicker(root, t, tab, () => me === cur); };
+let cur = 0; const open = (t, tab) => { const me = ++cur; return renderTicker(root, t, tab, () => me === cur); }; const cutLive = () => aborted.filter((p) => p.startsWith("/api/live/"));
 for (const tab of ["levels", "greeks", "term", "sell", "price"]) { open("NVDA", tab); await settle(5); }
-const same = calls.filter((c) => c.startsWith("/api/live/")).length, cut0 = aborted.length;
+const same = calls.filter((c) => c.startsWith("/api/live/")).length, cut0 = cutLive().length;
 open("AMD", "levels"); await settle();
-const cut1 = [...aborted]; amd.done({ ...LIVE, ticker: "AMD", underlying_price: 222 }); await settle();
+const cut1 = cutLive(); amd.done({ ...LIVE, ticker: "AMD", underlying_price: 222 }); await settle();
 say({ same, cut0, cut1, head: root.textContent.includes("$222.00"), errors: root.textContent.includes("出错") });
 """)
         assert o == {"same": 1, "cut0": 0, "cut1": ["/api/live/NVDA"], "head": True, "errors": False}

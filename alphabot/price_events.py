@@ -15,8 +15,8 @@
 取自扫描记录的日期（财报；日线没带股息记录时的除息）只认「**事前最后一次写了日期的观测**仍写着这一天」（`confirmed`）：
 Yahoo 日历早期给的是估计日，后来会挪；把历次观测里出现过的日期取并集，会把挪走了的旧估计也画上去。
 所以一个日期 D 只有在「D 当天或之前、最近一份**写了日期**的扫描」里还写着 D，且那份扫描离 D 不超过
-`RULES["confirm_window_days"]` 个日历日，才算这只票在 D 有这件事。空表不算「改了日期」：实测 Yahoo 会在事件前
-几天到当天把除息日从表里拿掉（NVDA 2026-09-09 当天、JNJ 2026-08-24 前 10 天），空表若算数，这些真实除息日都会丢。
+`RULES["confirm_window_days"]` 个日历日，才算这只票在 D 有这件事。空表不算「改了日期」：扫描在它记下的那天就把那一行当过期丢掉
+（`days_until` < 0；NVDA 2026-09-09），限流的日子又整天是空表（JNJ 2026-08-14 起），空表若算数，这些真实除息日都会丢。
 
 判不了 ≠ 没有：
   · 票不在每日扫描名单里（指数、临时查的票）⇒ 财报与接下来的除息「判不了」，不是「没有」（过去的除息日日线里有，照标）；
@@ -36,7 +36,7 @@ from typing import Callable, Dict, Iterable, List, Mapping, Optional, Sequence, 
 
 RULES = {
     # 财报 / 除息：事前最后一次「写了日期」的观测离事件日最多几个日历日（再远就当「事前没看到」，不画）。
-    # 21 而不是更短：实测 Yahoo 日历会提前一两周把除息日从表里拿掉（JNJ 2026-08-24：08-13 还写着、08-14 起空表）
+    # 21 而不是更短：限流加漏扫会让一两周没有观测（JNJ 2026-08-24 除息：08-13 还写着、08-14 整天空表、之后到 08-24 没有扫描）
     "confirm_window_days": 21,
     # 图下「接下来」：最近一次观测离今天超过这么多日历日 ⇒ 当「记录过旧、判不了」
     "upcoming_stale_days": 10,
@@ -63,6 +63,9 @@ EXDIV_SHIFT_NOTE = "已加回一天：扫描按本机时区换算这个日期，
 #: 2026-05-28 ~ 07-06 这台电脑在东八区（扫描写下的本机钟比文件的 UTC 修改时刻早 8 小时，与那段时间提交的时区一致）；
 #: 2026-10-12 是次日重放写回的（10 只票 16 个日期都比前后两天的记录晚一天，有真值可对的 3 只全对）
 EXDIV_AS_RECORDED = (("2026-05-28", "2026-07-06"), ("2026-10-12", "2026-10-12"))
+#: 这天起的扫描记录才写了带时区的时刻、推得出当时的时区。更早的（上表那段除外）电脑都在美洲，逐日比对过，固定加一天——
+#: 不按「本机此刻的时区」猜，免得电脑换到东八区后这些天又退回早一天
+OFFSET_RECORDED_SINCE = "2026-09-04"
 
 NOTES = {
     "earnings": "财报日取自扫描时记下的 Yahoo 财报日历，只画「事前最后一次记录仍写着这一天」的；"
@@ -97,7 +100,8 @@ def exdiv_shift(utcoffset: Optional[timedelta]) -> int:
 
     Yahoo 给的是那一天的 **UTC 零点**（2026-12-24 实测 T：`exDividendDate` = 2027-01-11 00:00 UTC），yfinance 1.2.0
     （`scrapers/quote.py` 的 `datetime.fromtimestamp(...).date()`）按**本机时区**换成日期 ⇒ 本机在 UTC 以西就早一天
-    （温哥华：T 被记成 2027-01-10，周日）。财报日也走同一段换算，但 Yahoo 给的是带钟点的时刻、换完日期不变，不用加。
+    （温哥华：T 被记成 2027-01-10，周日）。财报日也走同一段换算，但 Yahoo 给的是带钟点的时刻：本机在美洲时换完日期不变，不用加；
+    在东八区，盘后公布的会记成次日（05-28 ~ 07-06 的记录里 8 只票如此；后来的扫描已写回对的日子，页面上没有因此画错的）。
     ⚠️ 只在展示时加回，**不改扫描的取数**：`days_until` 会进 Chronos 分（评分冻结期）。yfinance 哪天改对了，
     `tests/test_alphabot_price_events.py` 里直接跑它解析代码的那条会红，到时把这里拿掉。"""
     return 1 if utcoffset is not None and utcoffset < timedelta(0) else 0
@@ -129,11 +133,15 @@ def scan_utcoffset(results) -> Optional[timedelta]:
 
 def day_shift(scan_day: str, results, now_offset: Optional[timedelta]) -> int:
     """**这一份**扫描记录的除息 / 派息日要加回几天。⚠️ 别拿「本机此刻的时区」套所有日子（v0.45.883 复查查出）：
-    换过时区、事后重放过的日子会被加错。先从记录自己推；推不出时，登记过「本来就对」的不加，其余按本机此刻的时区。"""
+    换过时区、事后重放过的日子会被加错。先从记录自己推；推不出时，登记过「本来就对」的不加，记录里还没有那个时刻的老日子固定加一天，
+    其余按本机此刻的时区。
+    ⚠️ 哪天扫描那边把日期取对了（冻结队列里登记着），从那天起的记录就不能再加、更早的照旧加：两处要同一次改。"""
     off = scan_utcoffset(results)
     if off is None:
         if any(a <= scan_day <= b for a, b in EXDIV_AS_RECORDED):
             return 0
+        if scan_day < OFFSET_RECORDED_SINCE:
+            return 1
         off = now_offset
     return exdiv_shift(off)
 
@@ -189,7 +197,7 @@ def confirmed(series: Sequence[Tuple[str, Optional[List[str]]]], start: str, end
     """`[start, end]` 内「事前最后一次写了日期的观测仍写着这一天」的事件日 → `[{date, observed_on, listed}]`。
 
     `listed` = 那次观测里一共写了几个日期（Yahoo 偶尔给一个区间的两端，>1 时页面写明）。
-    没有观测（None）与空表都跳过：前者是那天没记录，后者实测是 Yahoo 提前拿掉了快到的日期，都不是「日期改了」。"""
+    没有观测（None）与空表都跳过：前者是那天没记录，后者是扫描把当天的当过期丢了、或那天整天没取到日历，都不是「日期改了」。"""
     obs = sorted((d, v) for d, v in series if v)
     cands = sorted({x for _, v in obs for x in v if start <= x <= end})
     out = []
@@ -209,7 +217,7 @@ def latest_upcoming(series: Sequence[Tuple[str, Optional[List[str]]]], today: st
     """最近一次观测里 ≥ today 的日期 → `(观测日, 日期表)`；最近一次观测离今天超过 `window_days` ⇒ `(观测日, [])`
     且由调用方写「记录过旧」。一次观测都没有 ⇒ `(None, [])`。
 
-    最近一次是**空表**时与 `confirmed` 同一口径（空表不算改期——实测 Yahoo 在事件前一两周就把它拿掉）：退回最近一次
+    最近一次是**空表**时与 `confirmed` 同一口径（空表不算改期，成因见模块说明）：退回最近一次
     写了日期的观测，只收离那次观测 ≤ `confirm_days` 天的日期（到那天 `confirmed` 也会画上它）。v0.45.834 二次检查：
     原先空表直接当「接下来没有」，JNJ 除息前十来天「接下来」一栏一直是空的（实测扫描记录里 68 次）。"""
     obs = [(d, v) for d, v in series if v is not None and d <= today]

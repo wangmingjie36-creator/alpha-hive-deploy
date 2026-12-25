@@ -174,7 +174,7 @@ def create_app(service: Optional[AlphaBotService] = None, *, poller: Optional[In
 
     @api
     def bars(request):
-        return svc.bars(request.path_params["ticker"])
+        return svc.bars(request.path_params["ticker"], cached_ohlc=request.query_params.get("ohlc") == "cached")
 
     @api
     def price_events(request):

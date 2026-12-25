@@ -123,6 +123,21 @@ class TestFetch:
         rows, info = PO.fetch_ohlc("NVDA", yf_module=_FakeYF(exc=RuntimeError("boom")))
         assert rows == {} and info == {"n": 0, "reason": "exception:RuntimeError"}
 
+    def test_waiting_in_our_own_queue_is_not_called_a_refusal(self, monkeypatch):
+        """闸门排队超过 60 秒也抛 `YFRateLimited`，但那是本机自己限速、一次要的太多，不是被 Yahoo 拒绝（页面别叫人干等冷却）。
+        用闸门真抛的那个异常：它的说法哪天改了，这里会红。"""
+        import yf_gate
+        from alphabot import yf_chain as Y
+        monkeypatch.setattr(yf_gate, "_limiter", lambda: type("L", (), {"acquire": lambda self, timeout=None: False})())
+        monkeypatch.setattr(yf_gate, "_check_cooldown", lambda: None)
+        with pytest.raises(yf_gate.YFRateLimited) as ei:
+            yf_gate._gated(lambda: None, "Ticker.history")()
+        assert PO.fetch_ohlc("NVDA", yf_module=_FakeYF(exc=ei.value)) == ({}, {"n": 0, "reason": "queue_timeout"})
+        busy = type("Y", (), {"Ticker": lambda self, t: (_ for _ in ()).throw(ei.value)})()
+        assert Y.fetch_yf_raw_contracts("NVDA", yf_module=busy) == (None, "yf_queue_timeout")
+        refused = yf_gate.YFRateLimited("yfinance 限流冷却中，还剩 90s")
+        assert PO.fetch_ohlc("NVDA", yf_module=_FakeYF(exc=refused))[1]["reason"] == "rate_limited"
+
     def test_index_tickers_are_not_guessed(self):
         fake = _FakeYF()
         assert PO.fetch_ohlc("_SPX", yf_module=fake) == ({}, {"n": 0, "reason": "index_not_supported"})
@@ -156,6 +171,50 @@ class TestServiceWiring:
         assert s.stats["ohlc_failures"] == 1
         s.bars("NVDA")
         assert len(calls) == 2, "失败不入缓存：下次打开要再试"
+
+    def test_closes_can_be_had_without_waiting_for_ohlc(self, tmp_path):
+        """价格页先画收盘价：这一问不许去取开高低（那是一次 Yahoo 请求，开盘头二十分钟要排队），也不算一次失败；取到之后再问就带上。"""
+        calls = []
+
+        def ok(t):
+            calls.append(t)
+            return OHLC, {"n": 3, "reason": None}
+        s = _svc(tmp_path, ohlc_fn=ok)
+        first = s.bars("NVDA", cached_ohlc=True)
+        assert first["available"] and len(first["bars"]) == 3 and all("open" not in r for r in first["bars"])
+        assert first["ohlc"] == {"available": False, "source": "yfinance", "reason": "pending"} and calls == [] and s.stats["ohlc_failures"] == 0
+        full = s.bars("NVDA")
+        assert s.bars("NVDA", cached_ohlc=True)["bars"] == full["bars"] and calls == ["NVDA"]
+        assert _svc(tmp_path).bars("NVDA", cached_ohlc=True)["ohlc"]["reason"] == "not_wired", "没有取开高低的来源就别写「还在取」"
+
+    def test_two_questions_at_once_fetch_once(self, tmp_path):
+        import threading
+        calls, gate = [], threading.Event()
+
+        def slow(t):
+            calls.append(t)
+            gate.wait(5)
+            return OHLC, {"n": 3, "reason": None}
+        s = _svc(tmp_path, ohlc_fn=slow)
+        out = []
+        ts = [threading.Thread(target=lambda: out.append(s.bars("NVDA")["ohlc"]["available"])) for _ in range(3)]
+        for x in ts:
+            x.start()
+        while not calls:
+            pass
+        gate.set()
+        for x in ts:
+            x.join(10)
+        assert out == [True] * 3 and calls == ["NVDA"]
+
+    def test_the_route_passes_it_on(self, tmp_path):
+        from starlette.testclient import TestClient
+
+        from alphabot.server import create_app
+        s = _svc(tmp_path, ohlc_fn=lambda t: (OHLC, {"n": 3, "reason": None}))
+        c = TestClient(create_app(s, port=8765), base_url="http://127.0.0.1:8765")
+        assert c.get("/api/bars/NVDA?ohlc=cached").json()["ohlc"]["reason"] == "pending"
+        assert c.get("/api/bars/NVDA").json()["ohlc"]["available"] is True
 
     def test_success_is_cached_for_the_day(self, tmp_path):
         calls = []

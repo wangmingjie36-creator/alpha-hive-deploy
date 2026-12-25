@@ -147,11 +147,26 @@ class TestCompare:
         ("cboe", None, "real_iv_84d", True),                        # 老记录没写来源：照比
         ("cboe", "yfinance", "hv_proxy", True)])                    # 拿已实现波动率排的，与期权链来自哪家无关
     def test_iv_rank_is_not_compared_across_chain_sources(self, today, prev, src, ok):
-        """Yahoo 的 IV 系统性高于 CBOE：2026-12-10 换回 CBOE 那天，17 只比得了的里 13 只「单日变化 ≥ 20 点」，全是换源造成的。"""
+        """两家对同一个合约给的 IV 能差好几个点：2026-12-10 那天换了源的有 17 只，「单日变化 ≥ 20 点」的 13 只全在里面。"""
         t, p = (OC.day_view(_res(ivr=v, src=src, **({"chain_source": c} if c else {}))) for v, c in ((70.0, today), (40.0, prev)))
         d = OC.compare(t, p)
         assert d["iv_rank_comparable"] is ok and bool([a for a in OC.alerts(t, p, d) if a["key"] == "iv_rank"]) is ok
         assert ok or ("期权链换了来源" in d["iv_rank_note"] and "CBOE" in d["iv_rank_note"] and "Yahoo" in d["iv_rank_note"])
+
+    def test_iv_and_skew_are_not_compared_across_chain_sources_either(self):
+        """三样都从 IV 算：只拦 IV Rank 的话，同页下一行还在写「IV 比上一次低 12.79」、挂着「IV Skew 单日 +0.155」。"""
+        def day(src, **kw):
+            return OC.day_view(_res(src="real_iv_84d", chain_source=src, **kw))
+        t, p = day("cboe", skew=1.30), day("yfinance", skew=1.00) | {"iv_current": 60.0}
+        d = OC.compare(t, p)
+        assert d["iv_current"] is None and d["skew"] is None and "期权链换了来源" in d["iv_note"]
+        assert "skew" not in {a["key"] for a in OC.alerts(t, p, d)}
+        r = {x["key"]: x["change"] for x in OC.readings(t, p, d)}
+        assert r["iv_rv"] == r["skew"] == r["iv_rank"] == d["iv_note"]
+        same = OC.compare(t, p | {"chain_source": "cboe"})
+        assert same["iv_note"] is None and same["iv_current"] == -20.0 and same["skew"] == pytest.approx(0.3)
+        js = (STATIC / "pages" / "compare.js").read_text(encoding="utf-8")
+        assert js.count("dl.iv_note ||") == 2, "IV 与 Skew 两张卡都要写原因"
 
     def test_real_iv_labels_from_consecutive_scans_all_compare(self):
         """连着 30 个扫描日的真实写法：一对都不许判成「口径不同」。"""

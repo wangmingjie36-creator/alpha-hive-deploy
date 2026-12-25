@@ -1,7 +1,7 @@
 // 标的 · 资金（v0.45.795）：个股按单笔金额分档的资金流（东方财富）+ SPY 与 11 只板块 SPDR 的申购赎回（道富）。
 // 数都由 /api/money-flow 算好（口径见帮助页 #/help/flow）；合计、按周都在服务端，这里只排版、上色。
 // 两半各自取、各自失败：一半取不到不影响另一半。请求量的上限在服务端（缓存 + 失败冷却），本页不定时续刷。
-import { api, h, num, isNum, panel, seg, table, downloadCSV, pref, setPref, fill, loading, timeAgo, usdShort, signedPct } from "../lib.js";
+import { api, tickerSignal, h, num, isNum, panel, seg, table, downloadCSV, pref, setPref, fill, loading, timeAgo, usdShort, signedPct } from "../lib.js";
 import { columns } from "../charts.js";
 
 const PREF_KEY = "flow.tier";
@@ -16,7 +16,7 @@ export async function flow(body, d, t, routeAlive, force) {
   let r;
   fill(body, loading("取资金流…"));
   try {
-    r = await api(`/api/money-flow/${encodeURIComponent(t)}${force ? "?refresh=1" : ""}`);
+    r = await api(`/api/money-flow/${encodeURIComponent(t)}${force ? "?refresh=1" : ""}`, { signal: tickerSignal(t) });
   } catch (e) {
     if (!alive()) return;
     fill(body, h("div", { class: "empty err" }, `资金页取不到：${e.message}`));

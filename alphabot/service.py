@@ -3116,13 +3116,15 @@ class AlphaBotService:
         return clean_json(out)
 
     # ── 价格
-    def bars(self, ticker) -> dict:
+    def bars(self, ticker, *, cached_ohlc: bool = False) -> dict:
+        """日线 + 开高低。`cached_ohlc=True`（价格页先画用，v0.45.883）：开高低只用已经取到的，没取到不等，回
+        `ohlc.reason = "pending"`——那一步是一次 Yahoo 请求，开盘头二十分钟要和备用期权链排同一道限流闸（第二只票等约 20 秒才出图）。"""
         t = norm_ticker(ticker)
         key = (t, now_et().date().isoformat())
         res = self._plain_bars(t, key)
         if not res.get("available"):
             return clean_json({**res, "ticker": t})
-        return clean_json({**self._with_ohlc(t, key, res), "ticker": t})
+        return clean_json({**self._with_ohlc(t, key, res, cached_only=cached_ohlc), "ticker": t})
 
     def _plain_bars(self, t: str, key: Optional[tuple] = None) -> dict:
         """Twelve Data 共享入口的日线（按美东日缓存，失败不入缓存），**不拼开高低**。只要日期 / 收盘 / 成交量的地方
@@ -3137,7 +3139,7 @@ class AlphaBotService:
                 self._bars_cache[key] = res
             return self._bars_cache[key]
 
-    def _with_ohlc(self, t: str, key: tuple, res: dict) -> dict:
+    def _with_ohlc(self, t: str, key: tuple, res: dict, *, cached_only: bool = False) -> dict:
         """给日线拼上开 / 高 / 低（纯新增字段 + `ohlc` 说明块）。取不到不影响日线本身：`ohlc.available=False` + 原因，
         页面退回「前收 → 收盘」的涨跌柱并照实写；失败计 `stats.ohlc_failures`。"""
         bars = res.get("bars") or []
@@ -3151,15 +3153,19 @@ class AlphaBotService:
             fn = price_ohlc.fetch_ohlc
         from alphabot import price_ohlc as PO
         if key not in self._ohlc_cache:
-            try:
-                rows, info = fn(t)
-            except Exception as exc:  # noqa: BLE001 - 注入的函数抛了也不能拖垮日线
-                rows, info = {}, {"n": 0, "reason": f"exception:{type(exc).__name__}"}
-            if not rows:
-                self.stats["ohlc_failures"] += 1
-                return {**res, "ohlc": {"available": False, "source": PO.SOURCE, **info}}
-            self._ohlc_cache[key] = rows
-            self._ohlc_divs[key] = info.get("dividends")        # 同一份日线自带的股息记录，给事件标记用（`price_events`）
+            if cached_only:
+                return {**res, "ohlc": {"available": False, "source": PO.SOURCE, "reason": "pending"}}      # 还没去取，不算失败
+            with self._lock_for("ohlc:" + t):         # 同一只票同时问两次（日线 / 盘中来回切）：后到的等前一次、直接用它的结果
+                if key not in self._ohlc_cache:
+                    try:
+                        rows, info = fn(t)
+                    except Exception as exc:  # noqa: BLE001 - 注入的函数抛了也不能拖垮日线
+                        rows, info = {}, {"n": 0, "reason": f"exception:{type(exc).__name__}"}
+                    if not rows:
+                        self.stats["ohlc_failures"] += 1
+                        return {**res, "ohlc": {"available": False, "source": PO.SOURCE, **info}}
+                    self._ohlc_divs[key] = info.get("dividends")        # 同一份日线自带的股息记录，给事件标记用（`price_events`）
+                    self._ohlc_cache[key] = rows
         merged, n = PO.merge(bars, self._ohlc_cache[key])
         ok = n["matched"] > 0
         if not ok:

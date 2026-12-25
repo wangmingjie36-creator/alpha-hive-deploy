@@ -1,7 +1,7 @@
 """Alpha Bot 价格页日 K 线事件标记（v0.45.834）的守卫。全部离线：扫描结果写进 tmp 目录，日线 / 今天注入。
 
 每组回答一句「谁会红」：
-  · 财报 / 除息只认「事前最后一次写了日期的观测」：挪走了的旧估计不画；空表（Yahoo 提前拿掉）不算改期；
+  · 财报 / 除息只认「事前最后一次写了日期的观测」：挪走了的旧估计不画；空表（扫描当过期丢掉 / 那天没取到）不算改期；
     离事件太远的观测不算（`TestConfirmed`）；
   · 除息日不早一天：过去的以日线自带的股息记录为准，还没到的把扫描少记的那一天加回；财报日不加（`TestExdivDay`）；
   · 月度到期：第三个周五、休市往前挪（2026-06-19 六月节是真例子）、季度月标出（`TestMonthlyExpiry`）；
@@ -322,7 +322,10 @@ class TestShiftIsPerScanDay:
             assert PE.day_shift(day, plain, self.WEST) == 0, day
         for day in ("2026-05-27", "2026-07-07", "2026-10-09", "2026-10-13"):
             assert PE.day_shift(day, plain, self.WEST) == 1, day
-        assert PE.day_shift("2026-10-09", plain, self.EAST) == 0, "推不出又没登记：只能按本机此刻的时区"
+        # 记录里还没有那个时刻的老日子：逐日比对过、电脑都在美洲 ⇒ 固定加一天，不随本机此刻的时区翻转
+        for day in ("2026-05-27", "2026-07-07", "2026-08-10", "2026-09-03"):
+            assert PE.day_shift(day, plain, self.EAST) == 1, day
+        assert PE.day_shift("2026-09-24", plain, self.EAST) == 0, "之后仍推不出、又没登记：只能按本机此刻的时区"
 
     def test_the_note_only_appears_where_a_day_was_added(self):
         days = _days({"2026-09-10": {"AAA": _entry(exdiv=["2026-09-13"])}}, 1) + _days({"2026-09-29": {"AAA": _entry(exdiv=["2026-10-06"])}}, 0)

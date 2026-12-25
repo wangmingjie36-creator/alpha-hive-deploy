@@ -1,6 +1,6 @@
 // 标的 · 账户（v0.45.867）：OCC 按账户类型（客户 / 自营 / 做市商）的每日期权成交量。
 // 数都由 /api/occ-volume 算好（口径见帮助页 #/help/occ）；本页只排版。请求量的上限、间隔、冷却都在服务端，本页不定时续刷。
-import { api, h, num, isNum, panel, table, downloadCSV, fill, loading } from "../lib.js";
+import { api, tickerSignal, h, num, isNum, panel, table, downloadCSV, fill, loading } from "../lib.js";
 import { columns } from "../charts.js";
 
 const pctFmt = (v) => (isNum(v) ? `${num(v, 1)}%` : "—");
@@ -39,7 +39,7 @@ export async function occ(body, d, t, routeAlive, force, round = 1) {
   if (round === 1) fill(body, loading("取 OCC 按账户类型的成交量…（第一次打开某只票要分几批补最近二十个交易日，每批约二十秒）"));
   let r;
   try {
-    r = await api(`/api/occ-volume/${encodeURIComponent(t)}${force && round === 1 ? "?refresh=1" : ""}`);
+    r = await api(`/api/occ-volume/${encodeURIComponent(t)}${force && round === 1 ? "?refresh=1" : ""}`, { signal: tickerSignal(t) });
   } catch (e) {
     if (!alive()) return;
     if (round === 1) fill(body, h("div", { class: "empty err" }, `账户页取不到：${e.message}`));

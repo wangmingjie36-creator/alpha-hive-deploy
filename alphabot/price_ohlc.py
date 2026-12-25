@@ -115,6 +115,8 @@ def fetch_ohlc(ticker: str, *, yf_module=None) -> Tuple[Dict[str, Dict[str, floa
                 pass
         rows, divs = _fetch(yf_module, t, ensure)
     except Exception as exc:  # noqa: BLE001 - 取不到只是没有影线，页面照实写
+        if BL._queue_timed_out(exc):
+            return {}, {"n": 0, "reason": "queue_timeout"}
         if BL._rate_limited(exc):
             return {}, {"n": 0, "reason": "rate_limited", "retry_after_sec": BL._retry_after()}
         return {}, {"n": 0, "reason": f"exception:{type(exc).__name__}"}

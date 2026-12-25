@@ -8,7 +8,7 @@
 //   · 被 Yahoo 限流 ⇒ 停掉续刷，交给共用的 retry_gate：每一轮限流最多自动重试一次，仍被限流就停下、交给用户点「再试」
 //     （连着撞只会多挨几条 429，还会连累 Alpha Bot 里别的走 Yahoo 的功能）；
 //   · 定时器只有一个心跳（setInterval），到点才取数；页面不在了它自己清掉。
-import { api, h, num, signedPct, panel, isNum, fill, pathSourceNote } from "../lib.js";
+import { api, tickerSignal, h, num, signedPct, panel, isNum, fill, pathSourceNote } from "../lib.js";
 import { candles, priceRange, release, C } from "../charts.js";
 import { state } from "../app.js";
 import { createRetryGate } from "../retry_gate.js";
@@ -68,7 +68,7 @@ export async function minutePrice(body, chain, t, routeAlive, makeSwitch) {
     retry.begin(KEY);
     let m;
     try {
-      try { m = await api(`/api/minute-bars/${encodeURIComponent(t)}${day ? `?date=${day}` : ""}`); }
+      try { m = await api(`/api/minute-bars/${encodeURIComponent(t)}${day ? `?date=${day}` : ""}`, { signal: tickerSignal(t) }); }
       catch (e) { m = { available: false, reason: "exception", detail: String(e.message || e), bars: [], level_path: [] }; }
       // 盯盘：看的是今天、在交易时段 ⇒ 续期；离开这页没人续，服务端自己到期停
       liveToday = !!(m.is_today && m.session_live);

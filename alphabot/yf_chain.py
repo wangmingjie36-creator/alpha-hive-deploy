@@ -178,6 +178,9 @@ def fetch_yf_raw_contracts(ticker: str, *, as_of: Optional[str] = None, now_et: 
             "n_iv_missing": sum(1 for c in kept if c["iv"] is None),
         }, None
     except Exception as exc:  # noqa: BLE001 - 取数层的任何异常都是「这次取不到」，如实报原因
+        from alphabot.beta_long import _queue_timed_out
+        if _queue_timed_out(exc):
+            return None, "yf_queue_timeout"
         if _is_rate_limited(exc):
             return None, "yf_rate_limited"
         return None, f"yf_exception:{type(exc).__name__}"
