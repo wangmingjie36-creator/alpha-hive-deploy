@@ -52,6 +52,12 @@ def _is_rate_limited(exc: BaseException) -> bool:
         return type(exc).__name__ in ("YFRateLimited", "YFRateLimitError")
 
 
+def _is_queue_timeout(exc: BaseException) -> bool:
+    """限流闸自己抛的「排队等令牌超过 60 秒」（`yf_gate._gated`）：本机给 Yahoo 限了速、一次要的太多，不是被 Yahoo 拒绝。
+    日线开高低那边（`price_ohlc`）有同一判据的另一份；两处都用闸门真抛的异常测（`tests/test_alphabot_price_ohlc.py`）。"""
+    return "等待 yfinance 限流令牌" in str(exc)
+
+
 def _num(v) -> Optional[float]:
     try:
         f = float(v)
@@ -178,8 +184,7 @@ def fetch_yf_raw_contracts(ticker: str, *, as_of: Optional[str] = None, now_et: 
             "n_iv_missing": sum(1 for c in kept if c["iv"] is None),
         }, None
     except Exception as exc:  # noqa: BLE001 - 取数层的任何异常都是「这次取不到」，如实报原因
-        from alphabot.beta_long import _queue_timed_out
-        if _queue_timed_out(exc):
+        if _is_queue_timeout(exc):
             return None, "yf_queue_timeout"
         if _is_rate_limited(exc):
             return None, "yf_rate_limited"
