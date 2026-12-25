@@ -47,7 +47,8 @@ SCOUT = "ScoutBeeNova"
 RULES = {
     "score_jump": 1.5,            # 综合分单日变化 ≥ 此值
     "pc_jump": 0.25,              # 全链 P/C 单日变化 ≥ 此值
-    "iv_rank_jump": 20.0,         # IV Rank 单日变化 ≥ 此值（百分位点）；两天口径不同（source 变了）不比
+    "iv_rank_jump": 20.0,         # IV Rank 单日变化 ≥ 此值（百分位点）；两天比不了的情形见 `iv_rank_pair`
+    "iv_rank_window_grow": 3,     # 真 IV 历史的窗口两次之间最多多几天还算同一个窗口（平时每个扫描日多 1 天）
     "skew_jump": 0.10,            # IV Skew 比值单日变化 ≥ 此值
     "oi_jump_pct": 15.0,          # 全链 OI 单日变化 ≥ 此百分比
     "centroid_shift_pct": 2.5,    # Call 成交量重心迁移 ≥ 现价的此百分比
@@ -354,8 +355,11 @@ def dealer_view(result, prev_result=None) -> dict:
     if flip is not None and out["flip_dist_pct"] is not None:
         side = "上方" if flip > spot else "下方"
         near = "，离得近" if abs(out["flip_dist_pct"]) < RULES["flip_near_pct"] else ""
-        facts.append(f"翻转位 {flip:g}（净 gamma 按行权价由正转负的最近一档），在现价{side} {abs(out['flip_dist_pct']):.1f}%{near}。"
-                     "越过它，上面说的对冲方向会反过来。")
+        # v0.45.883：扫描的 `gex_flip` 是「相邻行权价的净 GEX 变号」里离现价最近的一档，`regime` 却是全链总和的符号——
+        # 这里原先写「越过它，上面说的对冲方向会反过来」，用存档链在那个价位重算，约九成不成立（总和没有变号）。
+        # 只改说法，不动 advanced_analyzer（它在评分上游）
+        facts.append(f"翻转位 {flip:g}（逐个行权价看，净 gamma 在这一档变号、离现价最近），在现价{side} {abs(out['flip_dist_pct']):.1f}%{near}。"
+                     "它不是总净 gamma 归零的价位：股价越过它，上面说的对冲方向多半不变。总净 gamma 在哪里归零，看标的页「水平」里的 Zero Gamma。")
     if cw is not None and pw is not None:
         at = lambda k: f"（距现价 {dist(k):+.1f}%）" if dist(k) is not None else ""  # noqa: E731 - 没有现价就不写距离
         facts.append(f"gamma 最集中的两个行权价：Call 侧 {cw:g}{at(cw)}，Put 侧 {pw:g}{at(pw)}。股价靠近这两档时，对冲交易量最大。")
@@ -545,9 +549,10 @@ def readings(today: dict, prev: Optional[dict], d: dict) -> List[dict]:
     def chg(val, fmt, up, down, flat="与上一次相同"):
         if not ok or val is None:
             return None
-        if val == 0:
+        shown = fmt.format(abs(val))
+        if not any(c in "123456789" for c in shown):      # 按显示精度就是 0：别写「比上一次高 0.00」
             return flat
-        return (up if val > 0 else down).format(fmt.format(abs(val)))
+        return (up if val > 0 else down).format(shown)
     out = []
 
     def add(key, label, now, change):
@@ -572,7 +577,7 @@ def readings(today: dict, prev: Optional[dict], d: dict) -> List[dict]:
     win = "过去一年" if today.get("iv_rank_source") == "hv_proxy" else "所用历史窗口"      # 真 IV 历史的窗口是自攒的天数，不是一年
     ivr_now = None if ivr is None else (f"{ivr:.0f}{src}" + (f"：等于{win}的最高值" if ivr >= 100 else f"：等于{win}的最低值" if ivr <= 0 else ""))
     add("iv_rank", "IV Rank", ivr_now,
-        "两次的口径不同，不比" if ok and d.get("iv_rank_comparable") is False
+        d.get("iv_rank_note") if ok and d.get("iv_rank_comparable") is False
         else chg(d.get("iv_rank"), "{:.0f} 点", "比上一次高 {}", "比上一次低 {}"))
     iv, rv = today.get("iv_current"), today.get("rv_30d")
     add("iv_rv", "IV / RV30",
@@ -613,7 +618,7 @@ def day_view(result) -> Optional[dict]:
         "options_available": has, "options_data_quality": o.get("data_quality"),
         "spot": spot, "spot_source": spot_source,
         "pc_ratio": _num(o.get("put_call_ratio")), "full_pc_ratio": _num(_dig(o, "full_chain_oi", "full_pc_ratio")),
-        "iv_rank": _num(o.get("iv_rank")), "iv_rank_source": o.get("iv_rank_source"),
+        "iv_rank": _num(o.get("iv_rank")), "iv_rank_source": o.get("iv_rank_source"), "chain_source": o.get("chain_source"),
         "iv_current": _num(o.get("iv_current")), "rv_30d": _num(o.get("rv_30d")),
         "iv_rv_spread": _num(o.get("iv_rv_spread")),
         "skew": _num(o.get("iv_skew_ratio")),
@@ -728,12 +733,46 @@ def _pct(a: Optional[float], b: Optional[float]) -> Optional[float]:
     return round((a / b - 1) * 100, 2) if a is not None and b else None
 
 
+CHAIN_SOURCE_ZH = {"cboe": "CBOE", "yfinance": "Yahoo", "sample": "样本数据"}
+
+
+def _real_iv_days(src: str) -> Optional[int]:
+    """来源标签 `real_iv_84d` → 84（所用 IV 历史的天数）；别的写法 ⇒ None。"""
+    n = src[len("real_iv_"):-1] if src.startswith("real_iv_") and src.endswith("d") else ""
+    return int(n) if n.isdigit() else None
+
+
+def iv_rank_pair(today: dict, prev: dict) -> Tuple[bool, Optional[str]]:
+    """两天的 IV Rank 能不能相减 → `(能不能, 不能的原因（人话）)`。
+
+    口径只有两类：`hv_proxy`（拿已实现波动率的排名顶替）与真 IV 历史（其余写法），与 `signal_archive` 同一分法。
+    ⚠️ 别拿来源标签整个相等来判（v0.45.883 之前就是这么判的）：真 IV 的标签带着窗口天数 `real_iv_83d` → `real_iv_84d`，
+    每个扫描日加 1 ⇒ 天天「不相等」，30 只票的 IV Rank 变化与提示一条都不出，页面还写「口径不同」。
+    窗口天数只用来认出「历史被清理过 / 补录过」：变少，或一次多出超过 `iv_rank_window_grow` 天 ⇒ 高低点是在另一段历史上排的，不比。
+    当天的 IV 取自哪家的期权链也算口径：Yahoo 的 IV 系统性高于 CBOE（2026-11-29 实测 14/14 只偏高），换源那天的变化是换尺子
+    （2026-12-10 由 Yahoo 换回 CBOE：17 只比得了的里 13 只「单日变化 ≥ 20 点」，全是换源造成的）。没记来源的老记录照比。"""
+    if today.get("iv_rank") is None:
+        return False, "这次没有 IV Rank"
+    if prev.get("iv_rank") is None:
+        return False, "上一次没有 IV Rank，不比"
+    a, b = str(today.get("iv_rank_source") or ""), str(prev.get("iv_rank_source") or "")
+    if (a == "hv_proxy") != (b == "hv_proxy"):
+        return False, "两次的口径不同，不比"
+    ca, cb = today.get("chain_source"), prev.get("chain_source")
+    if a != "hv_proxy" and ca and cb and ca != cb:
+        return False, f"期权链换了来源（{CHAIN_SOURCE_ZH.get(cb, cb)} → {CHAIN_SOURCE_ZH.get(ca, ca)}），两家的 IV 口径不同，不比"
+    na, nb = _real_iv_days(a), _real_iv_days(b)
+    if na is not None and nb is not None and not 0 <= na - nb <= RULES["iv_rank_window_grow"]:
+        return False, f"IV 历史的窗口变了（{nb} 天 → {na} 天），不比"
+    return True, None
+
+
 def compare(today: dict, prev: Optional[dict]) -> dict:
-    """两天的读数相减。任何一边缺 ⇒ 那一项 None（不当成 0 变化）。IV Rank 两天口径不同（source 不一样）⇒ 不比、
-    写明 `iv_rank_comparable: False`。"""
+    """两天的读数相减。任何一边缺 ⇒ 那一项 None（不当成 0 变化）。IV Rank 比不了（`iv_rank_pair`）⇒ 不减、
+    写明 `iv_rank_comparable: False` 与原因 `iv_rank_note`。"""
     if not prev:
         return {"available": False}
-    same_ivr = today.get("iv_rank_source") == prev.get("iv_rank_source")
+    same_ivr, ivr_note = iv_rank_pair(today, prev)
     tc, pc = _dig(today, "flow_summary", "call_centroid"), _dig(prev, "flow_summary", "call_centroid")
     spot = today.get("spot")
     grid = same_grid(today.get("oi_grid"), prev.get("oi_grid"))
@@ -750,7 +789,7 @@ def compare(today: dict, prev: Optional[dict]) -> dict:
         "full_pc_ratio": _delta(today.get("full_pc_ratio"), prev.get("full_pc_ratio"), 3),
         "window_pc_ratio": _delta(today.get("pc_ratio"), prev.get("pc_ratio")),
         "iv_rank": _delta(today.get("iv_rank"), prev.get("iv_rank"), 1) if same_ivr else None,
-        "iv_rank_comparable": same_ivr,
+        "iv_rank_comparable": same_ivr, "iv_rank_note": ivr_note,
         "iv_current": _delta(today.get("iv_current"), prev.get("iv_current")),
         "skew": _delta(today.get("skew"), prev.get("skew"), 3),
         "full_oi_pct": _pct(today.get("full_oi"), prev.get("full_oi")),

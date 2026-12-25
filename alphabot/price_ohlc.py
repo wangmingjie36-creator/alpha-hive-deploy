@@ -54,6 +54,19 @@ def rows_from_history(hist) -> Dict[str, Dict[str, float]]:
     return out
 
 
+def dividends_from_history(hist) -> Optional[dict]:
+    """同一份日线自带的 `Dividends` 列 → `{"rows": {除息日: 每股金额}, "from": 首日, "to": 末日}`；没有这一列 ⇒ None（不知道，不是没有）。
+
+    这一列的日期是交易所时区的，是「除息那天是哪天」的权威记录（v0.45.883）——扫描记的 Yahoo 日历日期会早一天（见
+    `price_events.exdiv_shift`）。⚠️ 除息当天**开盘前**取的那份里没有今天：那时今天只有一行「价格全空、股息有数」，取数入口
+    `yf_daily.history` 会先把这种行剔掉（日线又按天缓存）⇒ 名单内的票由扫描记录补，名单外的票页面写明「日线到哪天、之后判不了」。"""
+    if hist is None or not hasattr(hist, "index") or "Dividends" not in getattr(hist, "columns", ()) or not len(hist.index):
+        return None
+    days = [str(ts)[:10] for ts in hist.index]
+    rows = {d: v for d, v in zip(days, (_num(x) for x in hist["Dividends"])) if v is not None}
+    return {"rows": rows, "from": min(days), "to": max(days)}
+
+
 def merge(bars: List[dict], ohlc: Dict[str, Dict[str, float]], tol: float = CLOSE_TOL) -> Tuple[List[dict], Dict[str, int]]:
     """把开高低按日期拼到主干日线上（纯函数，不改传入的行）。返回 `(新行, {matched, missing, close_mismatch})`。
 
@@ -82,11 +95,12 @@ def _fetch(yf_module, ticker: str, ensure: Callable[[], None]):
     ensure()
     # 末根是不是公司行动空行不用管：只按主干的日期取用（登记的策略 = ignore）。source 必须是字面量（守卫按字面量核对注册表）
     hist, _ = yf_daily.history(yf_module.Ticker(ticker), source="alphabot_price_ohlc", period=PERIOD, auto_adjust=False)
-    return rows_from_history(hist)
+    return rows_from_history(hist), dividends_from_history(hist)
 
 
 def fetch_ohlc(ticker: str, *, yf_module=None) -> Tuple[Dict[str, Dict[str, float]], dict]:
-    """`({日期: {open, high, low, close}}, {n, reason, retry_after_sec?})`。`reason` 为 None = 取到了。永不抛。
+    """`({日期: {open, high, low, close}}, {n, reason, dividends?, retry_after_sec?})`。`reason` 为 None = 取到了。永不抛。
+    `dividends`（`dividends_from_history`）给价格页的除息标记用，同一次请求顺手带回来。
     `yf_module` 只给测试注入（注入时不装限流闸）。"""
     t = str(ticker or "")
     if t.startswith("_"):                 # 指数（_SPX / _XSP）：Yahoo 的写法没验证过，不猜
@@ -99,9 +113,9 @@ def fetch_ohlc(ticker: str, *, yf_module=None) -> Tuple[Dict[str, Dict[str, floa
                 from yf_gate import ensure  # noqa: PLC0415
             except Exception:  # noqa: BLE001 - 闸门不可得不阻断（与 beta_long / wheel_prices 同）
                 pass
-        rows = _fetch(yf_module, t, ensure)
+        rows, divs = _fetch(yf_module, t, ensure)
     except Exception as exc:  # noqa: BLE001 - 取不到只是没有影线，页面照实写
         if BL._rate_limited(exc):
             return {}, {"n": 0, "reason": "rate_limited", "retry_after_sec": BL._retry_after()}
         return {}, {"n": 0, "reason": f"exception:{type(exc).__name__}"}
-    return rows, {"n": len(rows), "reason": None if rows else "unavailable"}
+    return rows, {"n": len(rows), "reason": None if rows else "unavailable", **({"dividends": divs} if rows and divs else {})}

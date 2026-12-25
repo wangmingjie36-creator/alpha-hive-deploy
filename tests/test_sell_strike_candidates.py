@@ -94,11 +94,14 @@ def test_expiring_today_dropped_after_close_kept_intraday(monkeypatch):
     assert [c["expiry"] for c in res["contracts"]] == ["2026-09-30"]
     assert (res["n_raw"], res["n_expiring_today_excluded"], res["n_expired_excluded"],
             res["n_dropped_unparseable"]) == (4, 1, 1, 1)
+    # v0.45.883：被剔除的当天到期合约另放一份（成交榜要数它们当天的成交量），字段与 contracts 同形、绝不混进 contracts
+    assert [(c["expiry"], c["dte"], c["strike"]) for c in res["expired_today"]] == [("2026-09-23", 0, 100.0)]
+    assert set(res["expired_today"][0]) == set(res["contracts"][0])
 
     _serve(monkeypatch, _payload(rows, last_trade="2026-09-23T10:44:00"))
     res2, _ = C.fetch_cboe_raw_contracts("XYZ", as_of="2026-09-23", now_et=INTRADAY)
     assert sorted(c["dte"] for c in res2["contracts"]) == [0, 7]
-    assert res2["n_expiring_today_excluded"] == 0
+    assert res2["n_expiring_today_excluded"] == 0 and res2["expired_today"] == []
     assert res2["underlying_price_source"] == "cboe_intraday"
 
 

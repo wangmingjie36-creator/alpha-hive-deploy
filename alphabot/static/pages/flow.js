@@ -35,7 +35,10 @@ export async function flow(body, d, t, routeAlive, force) {
     const chartEl = h("div", { class: "chart short" });
     const days = [...(s.days || [])].reverse();             // 图按时间正序
     const draw = () => columns(chartEl, { x: days.map((x) => x.date.slice(5) + (x.partial ? "*" : "")), values: days.map((x) => x[tier]) });
-    const tierSeg = seg(Object.entries(TIER), tier, (v) => { tier = v; setPref(PREF_KEY, v); draw(); }, "档位");
+    // 按钮要跟着重画：`seg` 只在建的时候记住「现在是哪一档」，不重建的话高亮停在打开时那一档、点它也没反应（v0.45.883）
+    const segBox = h("div", {});
+    const drawSeg = () => fill(segBox, seg(Object.entries(TIER), tier, (v) => { tier = v; setPref(PREF_KEY, v); drawSeg(); draw(); }, "档位"));
+    drawSeg();
     const tot = s.totals || {};
     const kpi = (k, v, sub) => h("div", { class: "kpi" }, h("div", { class: "k" }, k), h("div", { class: "v" }, v),
       sub ? h("div", { class: "small muted" }, sub) : null);
@@ -64,7 +67,7 @@ export async function flow(body, d, t, routeAlive, force) {
     },
     rf ? h("p", { class: "callout warn" }, `刷新失败（${rf.reason_zh}），下面是 ${timeAgo(s.age_sec)} 取的那一份`) : null,
     kpis,
-    h("div", { class: "controls" }, tierSeg), chartEl,
+    h("div", { class: "controls" }, segBox), chartEl,
     h("h3", {}, "按周"), table(wkCols, s.weeks || [], { class: "flow" }),
     h("details", {}, h("summary", {}, "逐日"), table(dayCols, s.days || [], { class: "flow" })));
     return [el, draw];

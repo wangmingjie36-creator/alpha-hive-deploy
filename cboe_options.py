@@ -821,6 +821,8 @@ def fetch_cboe_raw_contracts(ticker: str, *, as_of: Optional[str], timeout: int 
       · dte == 0 且 not session_live → n_expiring_today_excluded
         那一场收了，当天到期的合约已经结算；按 0.5 天下限算，它的 gamma 约为三日合约的
         2.5 倍，会独占近月视图（next_expiry）。场次进行中它还活着，保留。
+        这些合约另放在 `expired_today`（v0.45.883，纯新增、字段与 `contracts` 同形）：它们当天的成交量是真的，
+        Alpha Bot 成交榜要数它。**任何算 gamma / 选腿的地方都只读 `contracts`，别把两份并起来**。
 
     时效字段（v0.45.333 登记前定稿补）：
       · `payload_last_trade_time`：payload 自带的 last_trade_time 原文 —— 报价**真正**是哪一刻的；
@@ -867,7 +869,8 @@ def fetch_cboe_raw_contracts(ticker: str, *, as_of: Optional[str], timeout: int 
 
     as_of_date = date.fromisoformat(as_of_eff)
     contracts: List[dict] = []
-    n_raw = n_unparseable = n_expired = n_today = 0
+    expired_today: List[dict] = []
+    n_raw = n_unparseable = n_expired = 0
     _dropped_unparseable: list = []
     for o in data.get("options") or []:
         n_raw += 1
@@ -881,14 +884,11 @@ def fetch_cboe_raw_contracts(ticker: str, *, as_of: Optional[str], timeout: int 
         if dte < 0:
             n_expired += 1
             continue
-        if dte == 0 and not session_live:
-            n_today += 1
-            continue
         iv = _qs_num(o.get("iv"))
         delta = _qs_num(o.get("delta"))
         gamma = _qs_num(o.get("gamma"))
         oi = _qs_num(o.get("open_interest"))
-        contracts.append({
+        (expired_today if dte == 0 and not session_live else contracts).append({
             "symbol": o.get("option"),
             "expiry": expiry,
             "cp": cp,
@@ -925,10 +925,11 @@ def fetch_cboe_raw_contracts(ticker: str, *, as_of: Optional[str], timeout: int 
         "payload_last_trade_time": data.get("last_trade_time"),
         "iv30": _qs_num(data.get("iv30")),           # 百分数，原样
         "contracts": contracts,
+        "expired_today": expired_today,
         "n_raw": n_raw,
         "n_dropped_unparseable": n_unparseable,
         "n_expired_excluded": n_expired,
-        "n_expiring_today_excluded": n_today,
+        "n_expiring_today_excluded": len(expired_today),
     }, None
 
 

@@ -8,6 +8,8 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+import pytest
+
 from alphabot import deep_report as DR
 from alphabot import options_compare as OC
 
@@ -139,6 +141,13 @@ class TestReadings:
     def test_incomparable_iv_rank_says_so(self):
         r = self._by_key(TODAY, {**PREV, "iv_rank_source": "real_iv_63d"})
         assert r["iv_rank"]["change"] == "两次的口径不同，不比"
+
+    @pytest.mark.parametrize("delta,want", [(0.4, "与上一次相同"), (-0.4, "与上一次相同"), (0.6, "比上一次高 1 点"), (-3.0, "比上一次低 3 点")])
+    def test_a_change_that_rounds_to_zero_is_not_called_higher(self, delta, want):
+        """按显示精度就是 0 ⇒ 别写「比上一次高 0 点」（P/C 那行原来有「高 0.00：Put 变多了」）。"""
+        real = {"iv_rank_source": "real_iv_84d"}
+        r = self._by_key({**TODAY, **real, "iv_rank": 50.0 + delta}, {**PREV, "iv_rank_source": "real_iv_83d", "iv_rank": 50.0})
+        assert r["iv_rank"]["change"] == want
 
     def test_every_reading_has_a_read_and_the_table_has_no_orphans(self):
         keys = [x["key"] for x in OC.readings(TODAY, PREV, OC.compare(TODAY, PREV))]

@@ -21,7 +21,7 @@ export async function renderFutures(app, routeAlive) {
   const host = h("div", {});
   fill(app, host);
   const alive = () => routeAlive() && host.isConnected;
-  let key = pref(PREF_KEY, "ES");
+  let key = pref(PREF_KEY, "ES", ["ES", "NQ", "YM", "RTY"]);
   let last = null, timer = null, seq = 0, busy = false;
   const charts = [];
 
@@ -104,7 +104,9 @@ export async function renderFutures(app, routeAlive) {
 
     const idxTable = table([
       { label: "品种", render: (x) => h("span", {}, h("b", {}, x.key), ` ${x.name}`,
-        h("span", { class: "sub" }, x.quote.contract ? ` ${x.quote.contract} · ${x.quote.expiry} 到期（${x.quote.days_to_expiry} 天）` : "")) },
+        h("span", { class: "sub" }, x.quote.contract ? ` ${x.quote.contract}`
+          + (x.quote.expiry ? ` · ${x.quote.expiry} 到期（${x.quote.days_to_expiry} 天）` : "")
+          + ({ expiry: "（Yahoo 这次没写合约月份，按到期日推的）", last_seen: "（Yahoo 这次没写合约月份，沿用上次那张）" }[x.quote.contract_from] || "") : "")) },
       { label: "现价", cls: "r", render: (x) => h("b", { class: "num" }, num(x.quote.price, 2)) },
       { label: "涨跌（对 Yahoo 昨收）", cls: "r", render: (x) => h("span", { class: `num ${tone(x.quote.change)}` },
         `${signed(x.quote.change, 2)}（${signedPct(x.quote.change_pct, 2)}）`) },
@@ -125,7 +127,7 @@ export async function renderFutures(app, routeAlive) {
     const ch = r.chart;
     let chartPanel;
     if (!ch || !ch.points?.length) {
-      chartPanel = panel(`${key} 这一场的分钟走势`, {}, h("div", { class: "empty" }, `没取到分钟线${ch?.reason ? `（${r.rules.reasons[ch.reason] || ch.reason}）` : ""}。`));
+      chartPanel = panel(`${key} 这一场的分钟走势`, {}, h("div", { class: "empty" }, `这一场的走势画不出来${ch?.reason ? `：${r.rules.reasons[ch.reason] || ch.reason}` : ""}。`));
     } else {
       const el = h("div", { class: "chart", role: "img", "aria-label": `${key} 期货 ${ch.contract} 这一场的 1 分钟收盘走势` });
       const csub = [`${ch.contract} · 从 ${hm(ch.session_start_et)} ET 开始（CME 一场从美东 ${r.rules.session_open_et} 起）`,
@@ -177,7 +179,7 @@ export async function renderFutures(app, routeAlive) {
 
     const othersPanel = panel("其他期货", {}, table([
       { label: "品种", render: (x) => h("span", {}, h("b", {}, x.key), ` ${x.name}`,
-        h("span", { class: "sub" }, x.quote.contract ? ` ${x.quote.contract} · ${x.quote.expiry} 到期` : "")) },
+        h("span", { class: "sub" }, x.quote.contract ? ` ${x.quote.contract}${x.quote.expiry ? ` · ${x.quote.expiry} 到期` : ""}` : "")) },
       { label: "现价", cls: "r", render: (x) => h("span", {}, h("b", { class: "num" }, num(x.quote.price, x.key === "ZN" ? 4 : 2)), h("span", { class: "sub" }, ` ${x.unit}`)) },
       { label: "涨跌（对 Yahoo 昨收）", cls: "r", render: (x) => h("span", { class: `num ${tone(x.quote.change)}` }, signedPct(x.quote.change_pct, 2)) },
       { label: "最后成交", cls: "r", render: (x) => h("span", {}, hm(x.quote.last_trade_et), h("span", { class: "sub" }, x.quote.live ? ` · ${timeAgo(x.quote.lag_sec)}` : " · 休市 / 暂停")) },

@@ -179,6 +179,38 @@ class TestQuotes:
         idx = FU.quote_row(_yq("^GSPC", 7405.98, 7401.26, 1, qt="INDEX", contract="X"))
         assert idx["contract"] is None and idx["contract_symbol"] is None
 
+    @pytest.mark.parametrize("sym,raw,ok", [
+        ("ES=F", "ESZ26.CME", True), ("YM=F", "YMH27.CBT", True), ("RTY=F", "RTYH27.CME", True), ("CL=F", "CLG27.NYM", True),
+        ("ES=F", "ES.CME", False), ("ES=F", "ESZ26", False), ("ES=F", "NQZ26.CME", False), ("ES=F", "ESA26.CME", False), ("ES=F", None, False)])
+    def test_only_a_dated_contract_of_the_same_root_counts(self, sym, raw, ok):
+        r = FU.quote_row(_yq(sym, 1.0, 1.0, 1, contract=raw))
+        assert (r["contract_symbol"], r["contract_raw"]) == (raw if ok else None, raw)
+
+    def test_resolve_contract(self):
+        def go(raw, exp, seen=None, today="2026-12-05", root="ES"):
+            return FU.resolve_contract(FU.quote_row(_yq(f"{root}=F", 1.0, 1.0, 1, contract=raw, expiry=exp)), root, seen, today)
+        assert go("ESZ26.CME", "2026-12-18T00:00:00Z") == ("ESZ26.CME", "quote")
+        assert go("ES.CME", "2026-12-18T00:00:00Z") == ("ESZ26.CME", "expiry")
+        assert go("YM.CBT", "2027-03-19T00:00:00Z", root="YM") == ("YMH27.CBT", "expiry")
+        # 换月之后：按报价自己的到期日推到新合约，不拿上次那张（旧合约的收盘基差配新合约的价会错约 0.8%）
+        assert go("ES.CME", "2027-03-19T00:00:00Z", {"symbol": "ESZ26.CME", "expiry": "2026-12-18"}, "2026-12-14") == ("ESH27.CME", "expiry")
+        # 到期日也没有：离到期还远才沿用上次那张
+        seen = {"symbol": "ESZ26.CME", "expiry": "2026-12-18"}
+        assert go("ES.CME", None, seen, "2026-12-05") == ("ESZ26.CME", "last_seen")
+        assert go("ES.CME", None, seen, "2026-12-09") == (None, None), "临近换月不猜"
+        assert go("ES.CME", None) == (None, None) and FU.resolve_contract(None, "ES", seen, "2026-12-05") == (None, None)
+        assert go("ES.CME", "2027-01-20T00:00:00Z") == (None, None), "不是季月：认不出就不推"
+        assert go(None, "2026-12-18T00:00:00Z") == (None, None)
+        # 报价写了到期日、只是推不出是哪张 ⇒ 说明它已经不是上次那张了，不许退回去用旧的
+        early = "2026-12-01"
+        for raw, exp in ((None, "2027-03-19T00:00:00Z"), ("ES.CME", "2027-01-20T00:00:00Z")):
+            assert go(raw, exp, seen, early) == (None, None), (raw, exp)
+        # 沿用的界限：离到期恰 10 天不用、11 天才用；上次那张已经过期更不用
+        assert go("ES.CME", None, seen, "2026-12-08") == (None, None) and go("ES.CME", None, seen, "2026-12-07") == ("ESZ26.CME", "last_seen")
+        assert go("ES.CME", None, seen, "2026-12-21") == (None, None)
+        # 报价自己写的到期日已经过了：不拿它推
+        assert go("ES.CME", "2026-12-18T00:00:00Z", None, "2026-12-21") == (None, None)
+
     def test_fetch_quotes_one_request_and_failures(self):
         class R:
             def __init__(self, code, js=None):
@@ -453,6 +485,59 @@ class TestService:
         assert r["vix"]["reason"] is None and r["vix"]["term"]["shape"] == "contango"
         assert {o["key"] for o in r["others"]} == {"CL", "GC", "ZN"}
         assert r["vix_reads"]["contango"]["zh"]
+
+    @staticmethod
+    def _undated(hz, expiry):
+        """2026-12-04 收盘后到 12-06 实际发生过的形状：四只的合约都写成不带月份的 `ES.CME`。"""
+        real = hz.quotes
+
+        def odd(syms):
+            out, meta = real(syms)
+            for f in FU.INDEX_FUTURES:
+                q = _yq(f["symbol"], hz.fut_price, 7415.5, out[f["symbol"]]["time"], contract=f"{f['key']}.CME", expiry=expiry)
+                out[f["symbol"]] = FU.quote_row(q)
+            return out, meta
+        return odd
+
+    def test_undated_contract_is_worked_out_from_the_expiry(self, tmp_path, caplog):
+        hz = Harness(tmp_path, "2026-12-04 00:40")
+        hz.quotes = self._undated(hz, "2026-12-18T00:00:00Z")
+        svc = hz.svc()
+        r = svc.futures("ES")
+        es = next(x for x in r["index"] if x["key"] == "ES")
+        assert es["quote"]["contract"] == "ESZ26" and es["quote"]["contract_from"] == "expiry"
+        assert es["basis"]["basis"] == pytest.approx(8.02) and es["implied_cash"] and r["chart"]["points"], "此前四对整页空着"
+        assert "ES.CME" not in hz.calls["bars"], "不带月份的代码取不到分钟线，别拿去请求"
+        assert svc.stats["futures_contract_odd"] == 4
+        svc.futures("ES")
+        assert sum("合约写法认不出" in m for m in caplog.messages) == 4, "同一种写法每只只记一次日志"
+
+    def test_undated_without_expiry_reuses_the_last_seen_contract(self, tmp_path):
+        hz = Harness(tmp_path, "2026-12-04 00:40")
+        svc = hz.svc()
+        svc.futures("ES")                                   # 先见过一次正常的
+        svc.futures_quotes_fn = self._undated(hz, None)
+        hz.t += FU.RULES["quote_ttl_live_sec"] + 1
+        es = next(x for x in svc.futures("ES")["index"] if x["key"] == "ES")
+        assert (es["quote"]["contract"], es["quote"]["contract_from"]) == ("ESZ26", "last_seen") and es["basis"]["basis"] == pytest.approx(8.02)
+
+    def test_undated_and_nothing_to_go_on_says_so_and_asks_nothing(self, tmp_path):
+        hz = Harness(tmp_path, "2026-12-04 00:40")
+        hz.quotes = self._undated(hz, None)
+        es = next(x for x in hz.svc().futures("ES")["index"] if x["key"] == "ES")
+        assert es["basis"]["reason"] == "no_contract" and es["quote"]["contract"] is None
+        assert not [b for b in hz.calls["bars"] if not b.startswith("^")], "没有可用合约就不发注定失败的请求"
+
+    def test_the_chart_gives_the_same_reason_as_the_table(self, tmp_path):
+        """没去取和没取到是两回事：走势图原先写「没取到分钟线」，像是重试会好。"""
+        hz = Harness(tmp_path, "2026-12-04 00:40")
+        real = hz.quotes
+        hz.quotes = self._undated(hz, None)
+        ch = hz.svc().futures("ES")["chart"]
+        assert ch["reason"] == "no_contract" and ch["points"] == []
+        hz2 = Harness(tmp_path, "2026-12-04 00:40")
+        hz2.bars = lambda sym: ([], {"reason": "x"})
+        assert real and hz2.svc().futures("ES")["chart"]["reason"] == "no_bars"
 
     def test_close_basis_is_computed_once_per_day(self, tmp_path):
         hz = Harness(tmp_path, "2026-12-04 00:40")

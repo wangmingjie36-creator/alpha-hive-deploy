@@ -1813,6 +1813,21 @@ class TestNativeWindow:
         assert LA.main(["--browser", "--port", str(_free_port())], ui=ui2) == 0
         assert ui2.kinds() == ["open"], "--browser 要能绕开窗口"
 
+    def test_window_keeps_page_storage(self, monkeypatch):
+        """pywebview 缺省 `private_mode=True`：macOS 后端建窗时清空网页存储 ⇒ 页面记在本机的选择每次开窗都丢
+        （v0.45.883；不清空的那条路换个进程读得到上次写的，已在 WebKit 里核过）。真窗口在测试里开不了，钉住传给它的参数。"""
+        import types
+
+        from alphabot import window
+        got = {}
+        fake = types.SimpleNamespace(settings={}, create_window=lambda *a, **k: types.SimpleNamespace(destroy=lambda: None),
+                                     start=lambda fn=None, *a, **k: got.update(k))
+        monkeypatch.setitem(sys.modules, "webview", fake)
+        for name in ("_adopt_identity", "_set_dock_icon"):
+            monkeypatch.setattr(window, name, lambda: None)
+        window.run_window("http://127.0.0.1:1/", lambda: True)
+        assert got == {"private_mode": False}
+
     def test_missing_pywebview_is_reported_not_raised(self, monkeypatch):
         from alphabot import window
         monkeypatch.setitem(sys.modules, "webview", None)          # import webview ⇒ ImportError

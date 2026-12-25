@@ -12,6 +12,10 @@
   中间价比内在价值还低（延迟的现价与报价对不上、深度实值报价偏低）⇒ 这张的时间价值记 0、计数（`n_time_value_below_intrinsic`）。
   实际成交价不在链里：**当天到期（0DTE）的合约价格一天里变很多**，按此刻的中间价算会和早些时候的成交价差很远——这一项扣不掉，
   汇总里另给「其中当天到期的占比」让人知道有多少受它影响；
+- **当天到期、已经收盘的合约照样进榜**（v0.45.883）：取链时为了算 gamma 把它们从 `contracts` 剔除，另放在 `expired_today`。
+  它们当天的成交量是真的，而且常占三到七成（2026-12-24 NVDA 收盘后 327 万张里有 166 万）——只排 `contracts` 会让总成交量、
+  Put ÷ Call 和榜首都少掉这一块。但收盘后它们的报价 / IV / Δ 已经没有意义（多是 0.00 / 0.01，还有买卖价倒挂的）⇒ 只取成交量与 OI，
+  时间价值不估（None，不当 0），「约时间价值额」与「当天到期占比」不含它们、由页面写明；
 - 「成交 / OI」的 OI 是前一交易日收盘的，0 时不算（写「—」，不当无穷大），成交量太小时不参与这一列的排序（噪声）。
 只展示，不进评分、不写账本、未经任何检验。
 
@@ -107,13 +111,14 @@ def intrinsic_value(side: str, strike: float, S: float) -> float:
     return max(S - strike, 0.0) if side == "call" else max(strike - S, 0.0)
 
 
-def _row(c: dict, S: float) -> Optional[dict]:
+def _row(c: dict, S: float, expired: bool = False) -> Optional[dict]:
+    """`expired`：当天到期、那一场已经收了（取链层的 `expired_today`）⇒ 收盘后的报价 / IV / Δ 不用，时间价值不估。"""
     cp, k, exp = c.get("cp"), _num(c.get("strike")), c.get("expiry")
     if cp not in ("C", "P") or k is None or k <= 0 or not isinstance(exp, str) or not exp:
         return None
     vol = _num(c.get("volume"))
     oi = _num(c.get("oi"))
-    bid, ask = _num(c.get("bid")), _num(c.get("ask"))
+    bid, ask = (None, None) if expired else (_num(c.get("bid")), _num(c.get("ask")))
     mid = _mid(bid, ask)
     side = "call" if cp == "C" else "put"
     # 虚值程度：正 = 虚值（call 在现价上方 / put 在现价下方），负 = 实值
@@ -131,7 +136,8 @@ def _row(c: dict, S: float) -> Optional[dict]:
         "intrinsic": round(intr, 4), "time_value": round(tv, 4) if tv is not None else None,
         "time_value_below_intrinsic": below,
         "tv_notional_est": round(vol * tv * CONTRACT_MULT, 0) if (vol is not None and tv is not None) else None,
-        "iv": _num(c.get("iv")), "delta": _num(c.get("delta")), "last_trade_time": c.get("last_trade_time"),
+        "iv": None if expired else _num(c.get("iv")), "delta": None if expired else _num(c.get("delta")),
+        "last_trade_time": c.get("last_trade_time"), "expired": expired,
     }
 
 
@@ -142,12 +148,13 @@ def build(raw: Optional[dict]) -> dict:
     S = _num(raw.get("underlying_price"))
     if S is None or S <= 0:
         return {"data_available": False, "reason": "underlying_price_unavailable"}
-    contracts = [c for c in raw.get("contracts") or [] if isinstance(c, dict)]
+    contracts = [(c, False) for c in raw.get("contracts") or [] if isinstance(c, dict)] \
+        + [(c, True) for c in raw.get("expired_today") or [] if isinstance(c, dict)]
     if not contracts:
         return {"data_available": False, "reason": "no_contracts"}
     rows, bad, no_vol = [], 0, 0
-    for c in contracts:
-        r = _row(c, S)
+    for c, expired in contracts:
+        r = _row(c, S, expired)
         if r is None:
             bad += 1
             continue
@@ -168,18 +175,30 @@ def build(raw: Optional[dict]) -> dict:
     }
 
 
+def _tv_side(rows: List[dict], side: str) -> Optional[float]:
+    """一侧的约时间价值额合计。有成交、却一张都估不出（全是已到期的，或整条链没有双边报价）⇒ None（不知道，不是 0）。"""
+    traded = [r for r in rows if r["side"] == side and (r["volume"] or 0) > 0]
+    est = [r["tv_notional_est"] for r in traded if r["tv_notional_est"] is not None]
+    return sum(est, 0.0) if est or not traded else None
+
+
 def _summary(rows: List[dict]) -> dict:
     cv = sum(r["volume"] or 0.0 for r in rows if r["side"] == "call")
     pv = sum(r["volume"] or 0.0 for r in rows if r["side"] == "put")
-    cn = sum(r["tv_notional_est"] or 0.0 for r in rows if r["side"] == "call")
-    pn = sum(r["tv_notional_est"] or 0.0 for r in rows if r["side"] == "put")
+    call_tv, put_tv = _tv_side(rows, "call"), _tv_side(rows, "put")
+    cn, pn = call_tv or 0.0, put_tv or 0.0
     zn = sum(r["tv_notional_est"] or 0.0 for r in rows if r["dte"] is not None and r["dte"] <= 0)
+    gone = [r for r in rows if r["expired"] and (r["volume"] or 0) > 0]
+    ev = sum(r["volume"] for r in gone)
     tot = cv + pv
     return {"call_volume": cv, "put_volume": pv, "total_volume": tot,
             "put_call_volume": round(pv / cv, 2) if cv > 0 else None,
             "call_pct": round(cv / tot * 100, 1) if tot > 0 else None,
-            "call_tv_notional_est": cn, "put_tv_notional_est": pn,
-            "zero_dte_tv_share_pct": round(zn / (cn + pn) * 100, 1) if (cn + pn) > 0 else None,
+            "call_tv_notional_est": call_tv, "put_tv_notional_est": put_tv,
+            # 当天到期的已经收盘 ⇒ 它们的时间价值估不出来，占比就是「不知道」，不是 0
+            "zero_dte_tv_share_pct": round(zn / (cn + pn) * 100, 1) if (cn + pn) > 0 and not gone else None,
+            "expired_volume": ev, "expired_volume_pct": round(ev / tot * 100, 1) if tot > 0 else None,
+            "n_expired_traded": len(gone),
             "n_time_value_below_intrinsic": sum(1 for r in rows if r["time_value_below_intrinsic"]
                                                 and (r["volume"] or 0) > 0),
             "n_traded": sum(1 for r in rows if (r["volume"] or 0) > 0)}

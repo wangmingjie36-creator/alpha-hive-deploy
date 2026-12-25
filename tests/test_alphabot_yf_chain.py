@@ -140,6 +140,17 @@ class TestAdapter:
         after = datetime(2026, 10, 22, 17, 5, tzinfo=ET)
         raw, why = _fetch(FakeYF(expiries=["2026-10-22", "2026-11-06"]), now_et=after)
         assert why is None and raw["session_live"] is False and {c["expiry"] for c in raw["contracts"]} == {"2026-11-06"}
+        # 与 CBOE 那边同名同形的另一份（v0.45.883，成交榜数当天到期合约的成交量用）
+        assert {c["expiry"] for c in raw["expired_today"]} == {"2026-10-22"} and raw["n_expiring_today_excluded"] == len(raw["expired_today"])
+        assert set(raw["expired_today"][0]) == set(raw["contracts"][0])
+
+    def test_expiring_later_today_is_not_called_expired(self):
+        """开盘前：链还是昨天那一场的，今天到期的合约 09:30 才开盘。它们照旧不进 `contracts`（剩余天数口径没动），但不能标「已到期」。"""
+        pre = datetime(2026, 10, 23, 8, 0, tzinfo=ET)
+        raw, why = _fetch(FakeYF(expiries=["2026-10-23", "2026-11-06"]), now_et=pre)
+        assert why is None and raw["vintage_date"] == "2026-10-22" and raw["session_live"] is False
+        assert raw["expired_today"] == [] and raw["n_expiring_today_excluded"] == 10
+        assert {c["expiry"] for c in raw["contracts"]} == {"2026-11-06"}
 
     def test_as_of_mismatch_is_refused(self):
         assert _fetch(FakeYF(), as_of="2026-10-21") == (None, "vintage_mismatch")

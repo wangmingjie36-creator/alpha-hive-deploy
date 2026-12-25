@@ -264,9 +264,13 @@ export function loading(text = "加载中…") { return h("div", { class: "empty
 export function errorBox(e) { return h("div", { class: "empty err" }, `出错了：${e.message || e}`); }
 
 const store = (() => { try { return window.localStorage; } catch { return null; } })();
-export function pref(key, fallback) {
-  try { const v = store && store.getItem(`alphabot:${key}`); return v === null || v === undefined ? fallback : JSON.parse(v); }
+// `allowed`：允许的取值。存着的不在里面（以后某版改过、删过选项名）就用缺省——桌面窗口自 v0.45.883 起一直留着这些选择，
+// 一个认不出的旧值不能让页面每次打开都报错、窗口里又没处清
+export function pref(key, fallback, allowed) {
+  let v;
+  try { v = store && store.getItem(`alphabot:${key}`); v = v === null || v === undefined ? fallback : JSON.parse(v); }
   catch { return fallback; }
+  return allowed && !allowed.includes(v) ? fallback : v;
 }
 export function setPref(key, value) {
   try { store && store.setItem(`alphabot:${key}`, JSON.stringify(value)); } catch { /* 隐私模式等：只是不记住 */ }

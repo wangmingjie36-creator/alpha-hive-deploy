@@ -237,6 +237,7 @@ function catalysts(d) {
     ? `每股收益过去 12 个月 ${num(c.trailing_eps, 2)}，卖方预期未来 12 个月 ${num(c.forward_eps, 2)}。` : "";
   return sec("catalysts", "催化剂",
     c.events.length ? table(cols, c.events) : line("扫描当天没有记到未来的事件。"),
+    c.dividend_shifted ? note("除息日与派息日：扫描按本机时区换算、早了一天，这里已加回。") : null,
     t ? line(`${isNum(c.analysts) ? `${num(c.analysts, 0)} 位分析师的` : "分析师"}目标价均值 ${num(t.mean, 0)}`,
       isNum(c.target_upside_pct) ? `，比现价${c.target_upside_pct >= 0 ? "高" : "低"} ${pctOf(Math.abs(c.target_upside_pct))}` : "",
       isNum(t.low) && isNum(t.high) ? `；最低 ${num(t.low, 0)}，最高 ${num(t.high, 0)}` : "", "。 ", eps) : (eps ? line(eps) : null),

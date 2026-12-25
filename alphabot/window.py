@@ -95,6 +95,9 @@ def run_window(url: str, is_alive: Callable[[], bool], on_quit: Optional[Callabl
         watch_server(is_alive, window.destroy, stop)
 
     try:
-        webview.start(started)
+        # private_mode 缺省 True：macOS 后端建窗时会先清空这个 app 的全部网页存储 ⇒ 页面记在本机的选择（月度 / 周度、期限视图、
+        # 上次看的票、各页筛选、上次那场对话）每次开窗都丢，与帮助页写的「下次打开沿用」相反（v0.45.883）。
+        # 静态文件是 no-cache + ETag，缓存留下来不会让页面变旧
+        webview.start(started, private_mode=False)
     finally:
         stop.set()

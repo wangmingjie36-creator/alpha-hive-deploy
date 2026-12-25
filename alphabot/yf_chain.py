@@ -162,13 +162,17 @@ def fetch_yf_raw_contracts(ticker: str, *, as_of: Optional[str] = None, now_et: 
         if oi_check["stale"]:
             return None, "yf_oi_stale"
         session_live = CB._raw_session_live(vintage, now)
+        # 已到期 = 到期日就是这份链所属的那一场、而且收了。⚠️ 别只看 dte == 0：剩余天数从日历今天算起，链可能还是上一场的
+        # （开盘前就是），今天才到期、还没开盘的合约不能标「已到期」（v0.45.883 复查）
+        expired_today = [c for c in contracts if c["expiry"] == vintage and not session_live]
         kept = [c for c in contracts if not (c["dte"] == 0 and not session_live)]
         if not kept:
             return None, "yf_no_contracts"
         return {
             "ticker": ticker, "as_of": as_of or vintage, "vintage_date": vintage, "underlying_price": S,
             "underlying_price_source": SOURCE, "session_live": session_live, "fetched_at": now.isoformat(),
-            "payload_last_trade_time": newest, "iv30": None, "contracts": kept, "n_raw": len(contracts),
+            "payload_last_trade_time": newest, "iv30": None, "contracts": kept, "expired_today": expired_today,
+            "n_raw": len(contracts),
             "n_dropped_unparseable": 0, "n_expired_excluded": 0, "n_expiring_today_excluded": len(contracts) - len(kept),
             "data_source": "yfinance", "oi_check": oi_check,
             "n_iv_missing": sum(1 for c in kept if c["iv"] is None),

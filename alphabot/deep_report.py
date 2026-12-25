@@ -30,7 +30,7 @@ from __future__ import annotations
 
 import math
 import re
-from typing import List, Optional
+from typing import Callable, List, Optional
 
 from alphabot import options_compare as OC
 
@@ -294,15 +294,26 @@ def _resonance(r: dict) -> dict:
             "arbitration_flipped": bool(r.get("arbitration_flipped"))}
 
 
-def _catalysts(r: dict, spot: Optional[float]) -> dict:
+def _catalysts(r: dict, spot: Optional[float], scan_date: Optional[str] = None, div_shift: int = 0,
+               shift_day: Optional[Callable[[str, int], str]] = None) -> dict:
+    """`div_shift` / `shift_day`（v0.45.883）：扫描记的除息日、派息日早一天（yfinance 按本机时区换算，见 `price_events.exdiv_shift`），
+    展示时加回。「还有几天」一律用日期相减：扫描记的 `days_until` 是「那天零点 − 扫描那一刻」取整，天天少一天。
+    两处都只改展示，不动扫描的记录（它在 Chronos 分的上游）。"""
     c, rv = _details(r, "ChronosBeeHorizon"), _details(r, "RivalBeeVanguard")
-    events = [{"event": e.get("event"), "date": e.get("date"), "days_until": _num(e.get("days_until")),
-               "type": e.get("type"), "severity": e.get("severity")}
-              for e in (c.get("catalysts") if isinstance(c.get("catalysts"), list) else []) if isinstance(e, dict)]
+
+    def row(e: dict) -> dict:
+        day = e.get("date")
+        if div_shift and shift_day and e.get("type") == "dividend" and OC._day_number(day) is not None:
+            day = shift_day(str(day)[:10], div_shift)
+        a, b = OC._day_number(day), OC._day_number(scan_date)
+        return {"event": e.get("event"), "date": day, "type": e.get("type"), "severity": e.get("severity"),
+                "days_until": float(a - b) if a is not None and b is not None else _num(e.get("days_until"))}
+    events = [row(e) for e in (c.get("catalysts") if isinstance(c.get("catalysts"), list) else []) if isinstance(e, dict)]
     at = c.get("analyst_targets") if isinstance(c.get("analyst_targets"), dict) else {}
     targets = {k: _num(at.get(f"target_{k}")) for k in ("mean", "median", "low", "high")}
     eps = rv.get("eps_revision") if isinstance(rv.get("eps_revision"), dict) else {}
-    return {"events": events, "analyst_targets": targets if any(v is not None for v in targets.values()) else None,
+    return {"events": events, "dividend_shifted": bool(div_shift) and any(e["type"] == "dividend" for e in events),
+            "analyst_targets": targets if any(v is not None for v in targets.values()) else None,
             "target_upside_pct": _dist(targets["mean"], spot),
             "analysts": _num(eps.get("num_analyst_opinions")), "recommendation_mean": _num(eps.get("recommendation_mean")),
             "forward_eps": _num(eps.get("forward_eps")), "trailing_eps": _num(eps.get("trailing_eps")),
@@ -412,14 +423,15 @@ def _risks(r: dict) -> dict:
     }
 
 
-def build(ticker: str, date: str, result, rank: Optional[dict] = None, prev=None, prev_date: Optional[str] = None) -> dict:
+def build(ticker: str, date: str, result, rank: Optional[dict] = None, prev=None, prev_date: Optional[str] = None,
+          div_shift: int = 0, shift_day: Optional[Callable[[str, int], str]] = None) -> dict:
     """一只票某天的扫描结果 → 各板块。`result` 不是对象 ⇒ `ticker_not_scanned`。`rank` = `rank_of(那天全部结果, ticker)`。
     `prev` / `prev_date`（v0.45.771）：这只票上一次有记录的扫描结果与日期，只给「做市商与大额成交」板块做隔日对比；没有 ⇒ 那部分写明做不了。"""
     base = {"available": False, "ticker": ticker, "date": date, "rules": public_rules()}
     opt = OC.day_view(result)
     if opt is None:
         return base | {"reason": "ticker_not_scanned", "reason_zh": reason_zh("ticker_not_scanned")}
-    cat = _catalysts(result, opt["spot"])
+    cat = _catalysts(result, opt["spot"], date, div_shift, shift_day)
     optx = _options(result, opt)
     return base | {"available": True, "reason": None, "reason_zh": None,
                    "summary": _summary(result, opt) | {"rank": rank or {"rank": None, "of": None}},

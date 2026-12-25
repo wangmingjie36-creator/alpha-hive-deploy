@@ -12,11 +12,13 @@ export function shotSpan(snaps) {
     + "头一两轮通常拍不到，第一拍在 09:50 前后算正常，更晚多半是那天服务起得晚、网络不通，或这只票当天才加进关注。";
 }
 
+const ID_VIEWS = [["le_45dte", "≤45 天"], ["next_expiry", "下一到期"]];
+
 export async function renderIntraday(root, t, alive) {
   const [dates, meta] = await Promise.all([api(`/api/intraday-dates/${encodeURIComponent(t)}`), refreshMeta()]);
   if (!alive()) return;
   let date = (dates.dates || [])[0] || (meta.session?.date_et);
-  let view = pref("idView", "le_45dte");
+  let view = pref("idView", "le_45dte", ID_VIEWS.map(([k]) => k));
   let basis = "oi";
   let mode = "level";
   const isAct = () => basis === "activity" || basis === "activity_volume";
@@ -40,7 +42,7 @@ export async function renderIntraday(root, t, alive) {
       h("div", { class: "controls" },
         (dates.dates || []).length > 1 ? h("select", { class: "sel", "aria-label": "日期", onchange: (e) => { date = e.target.value; draw(); } },
           dates.dates.map((x) => h("option", { value: x, selected: x === date }, x))) : null,
-        seg([["le_45dte", "≤45 天"], ["next_expiry", "下一到期"]], view, (x) => { view = x; setPref("idView", x); draw(); }, "期限视图")));
+        seg(ID_VIEWS, view, (x) => { view = x; setPref("idView", x); draw(); }, "期限视图")));
 
     const settingsPanel = settingsBlock(t, () => renderIntraday(root, t, alive));
     if (!snaps.length) {

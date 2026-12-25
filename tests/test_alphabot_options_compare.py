@@ -121,6 +121,47 @@ class TestCompare:
         assert not [a for a in OC.alerts(OC.day_view(_res(ivr=90.0, src="hv_proxy")), OC.day_view(_res()), d)
                     if a["key"] == "iv_rank"]
 
+    @pytest.mark.parametrize("today,prev,ok,note", [
+        # 真 IV 的标签每个扫描日加 1：v0.45.883 之前拿整串相等来判 ⇒ 30 只票天天「口径不同」、提示一条都不出
+        ((70.0, "real_iv_84d"), (40.0, "real_iv_83d"), True, None),
+        ((70.0, "real_iv_252d"), (40.0, "real_iv_252d"), True, None),                       # 封顶之后不再加
+        ((70.0, "real_iv_86d"), (40.0, "real_iv_83d"), True, None),
+        ((70.0, "real_iv_87d"), (40.0, "real_iv_83d"), False, "窗口变了（83 天 → 87 天）"),     # 一次多出太多 = 补录过
+        ((70.0, "real_iv_78d"), (40.0, "real_iv_84d"), False, "窗口变了（84 天 → 78 天）"),     # 变少 = 历史被清理过
+        ((70.0, "real_iv_63d"), (40.0, "hv_proxy"), False, "两次的口径不同，不比"),
+        ((70.0, "hv_proxy"), (40.0, "hv_proxy"), True, None),
+        ((70.0, "real_iv_84d"), (None, None), False, "上一次没有 IV Rank"),
+        ((None, None), (40.0, "real_iv_83d"), False, "这次没有 IV Rank"),
+    ])
+    def test_iv_rank_pairs(self, today, prev, ok, note):
+        t, p = (OC.day_view(_res(ivr=v, src=s)) for v, s in (today, prev))
+        d = OC.compare(t, p)
+        assert d["iv_rank_comparable"] is ok and d["iv_rank"] == (30.0 if ok else None)
+        assert (d["iv_rank_note"] is None) if note is None else (note in d["iv_rank_note"])
+        if not ok and today[0] is not None:                   # 单票页「逐项解读」写的是同一个原因，不另写一句
+            assert next(r for r in OC.readings(t, p, d) if r["key"] == "iv_rank")["change"] == d["iv_rank_note"]
+        assert [a["key"] for a in OC.alerts(t, p, d) if a["key"] == "iv_rank"] == (["iv_rank"] if ok else [])
+
+    @pytest.mark.parametrize("today,prev,src,ok", [
+        ("cboe", "yfinance", "real_iv_84d", False), ("yfinance", "cboe", "real_iv_84d", False), ("cboe", "cboe", "real_iv_84d", True),
+        ("cboe", None, "real_iv_84d", True),                        # 老记录没写来源：照比
+        ("cboe", "yfinance", "hv_proxy", True)])                    # 拿已实现波动率排的，与期权链来自哪家无关
+    def test_iv_rank_is_not_compared_across_chain_sources(self, today, prev, src, ok):
+        """Yahoo 的 IV 系统性高于 CBOE：2026-12-10 换回 CBOE 那天，17 只比得了的里 13 只「单日变化 ≥ 20 点」，全是换源造成的。"""
+        t, p = (OC.day_view(_res(ivr=v, src=src, **({"chain_source": c} if c else {}))) for v, c in ((70.0, today), (40.0, prev)))
+        d = OC.compare(t, p)
+        assert d["iv_rank_comparable"] is ok and bool([a for a in OC.alerts(t, p, d) if a["key"] == "iv_rank"]) is ok
+        assert ok or ("期权链换了来源" in d["iv_rank_note"] and "CBOE" in d["iv_rank_note"] and "Yahoo" in d["iv_rank_note"])
+
+    def test_real_iv_labels_from_consecutive_scans_all_compare(self):
+        """连着 30 个扫描日的真实写法：一对都不许判成「口径不同」。"""
+        views = [OC.day_view(_res(ivr=50.0, src=f"real_iv_{n}d")) for n in range(64, 94)]
+        assert all(OC.compare(b, a)["iv_rank_comparable"] for a, b in zip(views, views[1:]))
+
+    def test_page_shows_the_servers_reason(self):
+        js = (STATIC / "pages" / "compare.js").read_text(encoding="utf-8")
+        assert js.count("iv_rank_note") == 2 and "两天口径不同，不比" not in js, "原因由服务端给，页面不另写一句"
+
     @pytest.mark.parametrize("kw,key,hit", [
         ({"score": 7.5}, "score", True), ({"score": 7.49}, "score", False),
         ({"fput": 7250}, "full_pc_ratio", True), ({"fput": 7245}, "full_pc_ratio", False),     # 同一批合约上 P/C 1.20 → 1.45 / 1.449

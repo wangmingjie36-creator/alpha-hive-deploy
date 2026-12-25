@@ -65,6 +65,28 @@ class TestRowsFromHistory:
         assert PO.rows_from_history(None) == {}
 
 
+class TestDividends:
+    @staticmethod
+    def _hist():
+        nan = float("nan")
+        return pd.DataFrame({"Open": [99.0, 99.0, nan], "High": [100.5, 100.5, nan], "Low": [98.5, 98.5, nan], "Close": [100.0, 100.0, nan],
+                             "Volume": [1000, 1000, 0], "Dividends": [0.0, 0.25, 0.26], "Stock Splits": [0.0, 0.0, 0.0]},
+                            index=pd.to_datetime(["2026-11-05", "2026-11-06", "2026-11-09"]).tz_localize("America/New_York"))
+
+    def test_dates_and_amounts_through_the_real_entry(self):
+        """走 `fetch_ohlc`（不直接喂纯函数）：除息当天开盘前那一行「价格全空、股息有数」会先被 `yf_daily.history` 剔掉 ⇒ 股息记录只到
+        上一场。`to` 必须跟着停在那天——页面与 `price_events.build` 靠它知道「今天的还不知道」，由扫描记录补。"""
+        hist = self._hist()
+        yf = type("Y", (), {"Ticker": lambda self, t: type("T", (), {"history": lambda s, **k: hist.copy()})()})()
+        rows, info = PO.fetch_ohlc("NVDA", yf_module=yf)
+        assert set(rows) == {"2026-11-05", "2026-11-06"}
+        assert info["dividends"] == {"rows": {"2026-11-06": 0.25}, "from": "2026-11-05", "to": "2026-11-06"}
+
+    def test_no_column_is_unknown_not_empty(self):
+        assert PO.dividends_from_history(pd.DataFrame({"Close": [1.0]}, index=pd.to_datetime(["2026-11-05"]))) is None
+        assert PO.dividends_from_history(None) is None
+
+
 class _FakeYF:
     def __init__(self, hist=None, exc=None):
         self.hist, self.exc, self.calls = hist, exc, []
@@ -90,7 +112,8 @@ class TestFetch:
                              "Dividends": [0.0], "Stock Splits": [0.0]}, index=pd.to_datetime(["2026-11-05"]))
         fake = _FakeYF(hist)
         rows, info = PO.fetch_ohlc("NVDA", yf_module=fake)
-        assert info == {"n": 1, "reason": None} and rows["2026-11-05"]["open"] == 99.0
+        assert info == {"n": 1, "reason": None, "dividends": {"rows": {}, "from": "2026-11-05", "to": "2026-11-05"}}
+        assert rows["2026-11-05"]["open"] == 99.0
         # 主干（Twelve Data）不做分红复权 ⇒ 这里必须是未做分红复权的那套价，否则除息日前的收盘全对不上
         assert fake.calls == [("NVDA", {"period": PO.PERIOD, "auto_adjust": False})]
         assert "alphabot_price_ohlc" in yf_daily.SOURCES

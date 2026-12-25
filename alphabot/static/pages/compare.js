@@ -14,7 +14,7 @@ const cell = (val, delta, deltaText) => h("span", {}, val,
   isNum(delta) && delta !== 0 ? h("div", { class: `sub ${tone(delta)}` }, deltaText) : null);
 const ivrCell = (r, dv) => h("span", {}, isNum(r.iv_rank) ? num(r.iv_rank, 0) : "—",
   r.iv_rank_source === "hv_proxy" ? h("span", { class: "chip warn", title: "这一天没有足够的 IV 历史，用历史波动率的分位顶替——不是真正的 IV Rank" }, "HV 代") : null,
-  dv && dv.available && dv.iv_rank_comparable === false ? h("div", { class: "sub" }, "两天口径不同，不比")
+  dv && dv.available && dv.iv_rank_comparable === false ? (isNum(r.iv_rank) ? h("div", { class: "sub" }, dv.iv_rank_note || "两次比不了") : null)
     : (dv && isNum(dv.iv_rank) && dv.iv_rank !== 0 ? h("div", { class: `sub ${tone(dv.iv_rank)}` }, signed(dv.iv_rank, 0)) : null));
 const oiShort = (v) => (isNum(v) ? (v >= 1e6 ? `${num(v / 1e6, 2)}M` : v >= 1e3 ? `${num(v / 1e3, 0)}K` : num(v, 0)) : "—");
 const prevNote = (r) => (r.prev_date ? `对比 ${r.prev_date}` + (r.scans_between ? `（中间有 ${r.scans_between} 个扫描日没有这只票）` : "") : "之前没有记录");
@@ -116,7 +116,7 @@ function drawTicker(root, d, pick) {
     kpi("全链 OI", oiShort(t.full_oi), isNum(dl.grid_oi_pct) ? `${signedPct(dl.grid_oi_pct, 1)}（${gridNote}）` : null, tone(dl.grid_oi_pct)),
     kpi("IV Rank", h("span", {}, isNum(t.iv_rank) ? num(t.iv_rank, 0) : "—",
       t.iv_rank_source === "hv_proxy" ? h("span", { class: "chip warn", title: "用历史波动率的分位顶替，不是真正的 IV Rank" }, "HV 代") : null),
-      dl.available && dl.iv_rank_comparable === false ? "两天口径不同，不比" : (isNum(dl.iv_rank) ? `${signed(dl.iv_rank, 0)}（${was(p.iv_rank, 0)}）` : null), tone(dl.iv_rank)),
+      dl.available && dl.iv_rank_comparable === false ? (dl.iv_rank_note || "两次比不了") : (isNum(dl.iv_rank) ? `${signed(dl.iv_rank, 0)}（${was(p.iv_rank, 0)}）` : null), tone(dl.iv_rank)),
     kpi("IV / RV30", `${isNum(t.iv_current) ? num(t.iv_current, 1) : "—"} / ${isNum(t.rv_30d) ? num(t.rv_30d, 1) : "—"}`,
       isNum(dl.iv_current) ? `IV ${signed(dl.iv_current, 2)}` : null, tone(dl.iv_current)),
     kpi("IV Skew（虚值 put ÷ call）", num(t.skew, 3), isNum(dl.skew) ? `${signed(dl.skew, 3)}（${was(p.skew, 3)}）` : null, tone(dl.skew)),

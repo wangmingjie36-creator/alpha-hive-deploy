@@ -126,6 +126,12 @@ _BETA_SENS_REASONS = {"ledger_unreadable": "对冲账本读不了，没法对照
 #: 只在 Alpha Bot 里存在：不进 WATCHLIST、不进卖权账本 / 预注册（样本定义不变）。
 INDEX_TICKERS = {"_SPX": {"label": "SPX", "am_root": "SPX"}, "_XSP": {"label": "XSP", "am_root": None}}
 INDEX_ALIASES = {f"{p}{x}": f"_{x}" for x in ("SPX", "XSP") for p in ("", "^", "$")}
+#: 已知没有财报的**宽基 / 板块** ETF（标的页「卖权」的财报状态写「不适用」，不写黄色的「未知」，v0.45.883）：本机常看的几只 +
+#: 「资金」页那 12 只 SPDR。不在这里、又不在扫描名单里的票判不了是不是 ETF ⇒ 仍写「未知」，别猜
+NO_EARNINGS_ETFS = frozenset({"QQQ", "IWM", "DIA"}) | frozenset(MF.ETFS)
+#: 单只股票的杠杆 ETF → 正股：正股财报那天它按倍数跟着跳 ⇒ 财报看正股的。⚠️ 别放进上面那份「没有财报」里
+#: （NVDL 是用户常看的自选；写成「不适用」会把 NVDA 财报前的提醒整个拿掉，v0.45.883 复查查出）
+SINGLE_STOCK_ETFS = {"NVDL": "NVDA"}
 INDEX_HOWTO_NOTE = ("指数期权：欧式、现金结算——不会被提前指派，到期按结算价差额现金交割、不会接货或交出股票；"
                     "下面讲「接货 / 持有 100 股 / 提前行权 / 备兑」的步骤不适用。名义 = 指数 × 100 / 张"
                     "（SPX 约为 SPY 的 10 倍；XSP = SPX ÷ 10）。SPX 月度合约在到期日开盘结算，当天不计入。")
@@ -377,6 +383,9 @@ class AlphaBotService:
         self.ohlc_fn = ohlc_fn
         self._ohlc_default = ohlc_fn is None and bars_fn is None and not demo
         self._ohlc_cache: Dict[tuple, dict] = {}
+        self._ohlc_divs: Dict[tuple, Optional[dict]] = {}      # 键同上：`price_ohlc.dividends_from_history` 的结果；None = 不知道
+        #: 本机此刻的 UTC 偏移：扫描记录推不出当时时区时才用它（`price_events.day_shift`）
+        self.scan_utcoffset_fn: Callable[[], Optional[timedelta]] = lambda: datetime.now().astimezone().utcoffset()
         # 价格页盘中 1 分钟 K 线（v0.45.763）：`minute_fn(标的, 日期, 美东此刻) -> (分钟线, {n, reason, …})`。缺省接线规则同 `ohlc_fn`
         # （注入了日线而没给它 ⇒ 不取，免得测试出网；演示 ⇒ 合成）。`{(标的, 日期): (取到的时刻, 分钟线, 是否已定, 取的时候在不在盘中)}`
         self.minute_fn = minute_fn
@@ -455,6 +464,8 @@ class AlphaBotService:
         self._fut_fail: Dict[tuple, tuple] = {}
         self._fut_close_basis: Dict[tuple, dict] = {}
         self._fut_close_pending: set = set()      # 收盘基差还等着期货线走过收盘那一分钟的对：这几对改按短间隔重取
+        self._fut_contracts: Dict[str, dict] = {}         # 各股指期货上次见到的具体合约 `{key: {symbol, expiry}}`（`resolve_contract` 用）
+        self._fut_contract_warned: Dict[str, tuple] = {}  # 同一种认不出的写法只记一次日志（页面每分钟问一次）
         self._futures_lock = threading.Lock()
         # 「暗池」页（v0.45.857）：`darkpool_post_fn(数据集, 请求体, 超时) -> (行, 响应头)`（FINRA 公开接口）、
         # `darkpool_volume_fn(代码) -> ({"volume": {日期: 股数}, "splits": [...]}, meta)`（Yahoo 日线成交量）。
@@ -574,7 +585,7 @@ class AlphaBotService:
                       "flow_stock_fetches": 0, "flow_etf_fetches": 0, "flow_cache_hits": 0, "flow_failures": 0,
                       "vprofile_fetches": 0, "vprofile_failures": 0,
                       "wheel_live_failures": 0, "wheel_hedge_failures": 0, "price_events_failures": 0, "price_events_unreadable": 0,
-                      "rs_failures": 0, "futures_fetches": 0, "futures_cache_hits": 0, "futures_failures": 0,
+                      "rs_failures": 0, "futures_fetches": 0, "futures_cache_hits": 0, "futures_failures": 0, "futures_contract_odd": 0,
                       "darkpool_fetches": 0, "darkpool_cache_hits": 0, "darkpool_failures": 0,
                       "occ_fetches": 0, "occ_failures": 0, "occ_store_failures": 0,
                       "night_fetches": 0, "night_cache_hits": 0, "night_failures": 0}
@@ -603,18 +614,23 @@ class AlphaBotService:
                 self.stats["live_cache_hits"] += 1
                 return self._stamp(hit)
             base_fetch = self._live_fetch(t)
-            got_raw = []
+            got_raw = []                               # 这次现算取到的链属于哪一天（取到几次记几个）
+            earn: dict = {}
+
+            def upcoming(_ticker):
+                earn.update(self._live_earnings(t, got_raw[-1] if got_raw else None))
+                return None if earn["status"] == "unknown" else {"earnings_date": earn["date"], "source": "sell_strike_ledger"}
 
             def fetch(ticker, *, as_of=None):
                 raw, reason = base_fetch(ticker, as_of=as_of)
                 if raw is not None:
-                    got_raw.append(True)
+                    got_raw.append(raw.get("as_of") or raw.get("vintage_date"))
                     self._keep_raw(t, raw)
                     if _on_raw is not None:
                         _on_raw(raw)
                 return raw, reason
             try:
-                res = clean_json(R.compute_live_detail(t, fetch_fn=fetch, state_dir=self.ledger_dir))
+                res = clean_json(R.compute_live_detail(t, fetch_fn=fetch, upcoming_fn=upcoming, state_dir=self.ledger_dir))
             finally:
                 # 这次现算没取到链 ⇒ 之前留的链不许冒充这次的（成交榜如实说没有）。取到之前不清：现算进行中别的请求
                 # 读到的仍是上一次那份（与此刻 live 缓存里的结果是同一次），清早了只会让它们以为链被挤掉、再多打一次取数
@@ -626,6 +642,7 @@ class AlphaBotService:
             if not ok and res.get("reason") == "yf_rate_limited" and ru is not None:
                 res["retry_until_clock"] = ru                # `_stamp` 折成 retry_after_sec（缓存命中时也按「现在」重算）
             if ok:
+                res["earnings"] = clean_json(earn)      # 财报日从哪来、判不了的原因；「到期前 / 后」在各期限那一行的 earnings_status
                 res["howto"] = self._howto(t, res)
                 if t in INDEX_TICKERS:
                     res["index"] = {"label": INDEX_TICKERS[t]["label"],
@@ -637,6 +654,30 @@ class AlphaBotService:
                 _log.warning("[%s] 现算不可得：%s", t, res.get("reason"))
             self._cache[t] = (self.clock(), res)
             return self._stamp(self._cache[t])
+
+    def _live_earnings(self, t: str, as_of: Optional[str]) -> dict:
+        """现算行用的财报日（v0.45.883；此前没接 ⇒ 每只票恒为黄色「未知」，到期前真有财报也不提醒）。
+        与「溢价」页同一来源、同一判法：卖权账本里最近一次有效扫描记的 ChronosBee 日期（`_premium_earnings`），**不打网**。
+        ⚠️ 只给日期，「到期前 / 到期后」由 `compute_live_detail` 对**此刻选中的到期日**现判——照抄账本那行的状态会错
+        （到期日换过之后：META 12-23 那行到期 01-22 判「到期后」，12-28 现算到期换成 01-29 就该是「到期前」）。
+        → `{status: known / none / unknown / not_applicable, date, scan_date, reason, reason_zh, of}`；`of` = 看的是哪只正股
+        （`SINGLE_STOCK_ETFS`），看自己时为 None。"""
+        out = {"status": "unknown", "date": None, "scan_date": None, "reason": None, "reason_zh": None, "of": None}
+        if self.demo:                              # 演示模式不读本地数据（与溢价页同一句原因）
+            return out | {"reason": "demo_mode", "reason_zh": PM.REASONS["demo_mode"]}
+        if t in INDEX_TICKERS or t in NO_EARNINGS_ETFS:
+            return out | {"status": "not_applicable", "reason_zh": "指数没有财报" if t in INDEX_TICKERS else "ETF 没有财报"}
+        look = SINGLE_STOCK_ETFS.get(t, t)
+        out["of"] = look if look != t else None
+        try:
+            st = self._premium_earnings(look, as_of, self._premium_deps())
+        except Exception as exc:  # noqa: BLE001 - 判不了如实写未知 + 原因，不拖垮整页水平
+            _log.warning("[%s] 现算行的财报日判不了：%s: %s", t, type(exc).__name__, exc)
+            st = {"status": "unknown", "reason": f"exception:{type(exc).__name__}"}
+        code, _, detail = str(st.get("reason") or "").partition(":")
+        zh = PM.REASONS.get(code)
+        return out | {k: st.get(k) for k in ("status", "date", "scan_date", "reason")} | {
+            "reason_zh": zh.replace("{}", detail) if zh else (st.get("reason") or None)}
 
     def _keep_raw(self, t: str, raw: dict) -> None:
         with self._locks_guard:                   # 轮询线程与页面请求会同时现算不同的票
@@ -869,8 +910,9 @@ class AlphaBotService:
         return clean_json(WH.build_overview(state, rules=rules))
 
     # ── 接货页「此刻浮动」（v0.45.801，只读）：账本持仓 × 现取 CBOE 报价，只显示、不写账本
-    #: 同一只票的报价最多用多久（盘中 / 盘外）；「立即刷新」也至少隔 `WHEEL_LIVE_MIN_SEC`。CBOE 文件本身是延迟报价、
-    #: 进程缓存 120 秒——这里再短也拿不到更新的数，只会多下载（每只约 1.5MB）
+    #: 同一只票的报价最多用多久（盘中 / 盘外）；「立即刷新」也至少隔 `WHEEL_LIVE_MIN_SEC`。到点真取时**先清进程内 CBOE 缓存**
+    #: （`_wheel_quote`）：那份缓存自 v0.45.123 起只要是当天的文件就能留 4 小时，不清的话续刷和「立即刷新」都换不到新报价，
+    #: 页面却写着刚取的时刻（v0.45.883；原注释写「进程缓存 120 秒」，前提早就变了）。请求量由这几个常量封顶
     WHEEL_LIVE_TTL_SEC = 90.0
     WHEEL_LIVE_IDLE_TTL_SEC = 900.0
     WHEEL_LIVE_MIN_SEC = 20.0
@@ -898,6 +940,7 @@ class AlphaBotService:
             return {"available": False, "reason": "no_fetcher", "quotes": {s: None for s in symbols}}
         elif symbols:
             import cboe_options
+            R._invalidate_cached_payload(t)          # 不清就会拿 4 小时内的旧文件冒充「此刻」（见 WHEEL_LIVE_TTL_SEC 上面的说明）
             q = {**cboe_options.quote_held(t, symbols), "source": "cboe"}
         else:
             q = None
@@ -1354,7 +1397,7 @@ class AlphaBotService:
                 out = {"price": q.get("price"), "prev_close": q.get("prev_close"), "change": chg, "change_pct": chg_pct,
                        "last_trade_et": FU.utc_iso(q.get("time")), "state": q.get("state"), "delay_min": q.get("delay_min"),
                        "name": q.get("name"), "contract": q.get("contract"), "contract_symbol": q.get("contract_symbol"),
-                       "expiry": q.get("expiry")}
+                       "contract_from": q.get("contract_from"), "expiry": q.get("expiry")}
                 if status:
                     out.update(FU.quote_status(q, now_ts))
                 if q.get("expiry"):
@@ -1368,6 +1411,18 @@ class AlphaBotService:
             for f in FU.INDEX_FUTURES:
                 q, cq = quotes.get(f["symbol"]), quotes.get(f["cash"])
                 is_sel = f["key"] == sel
+                if q:
+                    # Yahoo 偶尔把合约写成不带月份的 `ES.CME`（v0.45.883）：按到期日推 / 沿用上次那张；推不出就如实没有
+                    csrc, why = FU.resolve_contract(q, f["key"], self._fut_contracts.get(f["key"]), sess["date_et"])
+                    if why != "quote":
+                        self.stats["futures_contract_odd"] += 1
+                        if self._fut_contract_warned.get(f["key"]) != (q.get("contract_raw"), csrc):
+                            self._fut_contract_warned[f["key"]] = (q.get("contract_raw"), csrc)
+                            _log.warning("[%s] 期指报价的合约写法认不出（%r，到期 %s）：%s", f["key"], q.get("contract_raw"), q.get("expiry"),
+                                         f"改用 {csrc}（{why}）" if csrc else "没有可用合约，不取分钟线")
+                    q = {**q, "contract_symbol": csrc, "contract": csrc.split(".")[0] if csrc else None, "contract_from": why}
+                    if csrc and why == "quote" and q.get("expiry"):
+                        self._fut_contracts[f["key"]] = {"symbol": csrc, "expiry": q["expiry"]}
                 row = {**{k: f[k] for k in ("key", "symbol", "name", "cash", "cash_name")}, "selected": is_sel,
                        "quote": qblock(q), "cash_quote": qblock(cq, status=False)}
                 csym = (q or {}).get("contract_symbol")
@@ -1447,7 +1502,8 @@ class AlphaBotService:
                              "session_start_et": sl[0]["et"] if sl else None,
                              "ref": ({"price": ref["fut_price"], "fut_et": ref["fut_et"], "cash_date": ref["cash_date"],
                                       "cash_close": ref["cash_close"]} if ref and ref.get("reason") is None else None),
-                             "reason": None if sl else "no_bars"}
+                             # 没有可用合约就根本没去取分钟线：别写成「没取到」（像是重试会好）
+                             "reason": None if sl else "no_bars" if csym else "no_contract"}
                 rows.append(row)
 
             others = [{**f, "quote": qblock(quotes.get(f["symbol"]))} for f in FU.OTHER_FUTURES]
@@ -2310,7 +2366,8 @@ class AlphaBotService:
             if not perr and isinstance(praw.get(t), dict):
                 prev, prev_date = praw[t], d
                 break
-        return clean_json(DR.build(t, target, cur, rank, prev=prev, prev_date=prev_date) | {"dates": dates[-90:], "tickers": names})
+        return clean_json(DR.build(t, target, cur, rank, prev=prev, prev_date=prev_date, shift_day=PE.shift_day,
+                                   div_shift=PE.day_shift(target, raw, self.scan_utcoffset_fn())) | {"dates": dates[-90:], "tickers": names})
 
     # ── 接货 · 筛选（v0.45.722，只读）：我们手工做过的那张表——30 只标的里「卖 put 好不好做」的客观事实
     WHEEL_CLOSES_TTL = 6 * 3600.0
@@ -3102,6 +3159,7 @@ class AlphaBotService:
                 self.stats["ohlc_failures"] += 1
                 return {**res, "ohlc": {"available": False, "source": PO.SOURCE, **info}}
             self._ohlc_cache[key] = rows
+            self._ohlc_divs[key] = info.get("dividends")        # 同一份日线自带的股息记录，给事件标记用（`price_events`）
         merged, n = PO.merge(bars, self._ohlc_cache[key])
         ok = n["matched"] > 0
         if not ok:
@@ -3130,7 +3188,7 @@ class AlphaBotService:
                         raw = json.loads(path.read_text(encoding="utf-8"))
                         if not isinstance(raw, dict):
                             raise ValueError("顶层不是对象")
-                        ent = (key, PE.day_observations(raw, EC.from_swarm_entry))
+                        ent = (key, PE.day_observations(raw, EC.from_swarm_entry, PE.day_shift(d, raw, self.scan_utcoffset_fn())))
                         self._events_obs[d] = ent
                 except Exception as exc:  # noqa: BLE001 - 原因原样给页面
                     _log.warning("价格页事件：扫描结果读不了（%s）：%s: %s", d, type(exc).__name__, exc)
@@ -3185,7 +3243,8 @@ class AlphaBotService:
 
     def price_events(self, ticker) -> dict:
         """价格页日 K 线上的事件标记（v0.45.834）：财报 / 除息（读每日扫描记录）、FOMC / CPI / 非农 / GDP（`economic_calendar`
-        官方日程表）、月度期权到期（第三个周五，休市往前挪）。**不打网**；与 `/api/bars` 分开——这块失败不影响 K 线。"""
+        官方日程表）、月度期权到期（第三个周五，休市往前挪）。**不打网**；与 `/api/bars` 分开——这块失败不影响 K 线。
+        已经过去的除息日读 `/api/bars` 刚取回来的那份日线（页面先要 K 线、再要这块）；那份没取到就退回扫描记录，不在这里补取。"""
         t = norm_ticker(ticker)
         b = self._plain_bars(t)
         if not b.get("available"):
@@ -3213,7 +3272,8 @@ class AlphaBotService:
                 macro_reason = "macro_failed"
             out = PE.build(bar_dates=bar_dates, today=today, scan_days=scan_days, ticker=t, macro=macro,
                            is_open=lambda d: ITD.is_trading_day(d)[0], scan_reason=scan_reason, unreadable=bad,
-                           macro_reason=macro_reason, macro_health=health)
+                           macro_reason=macro_reason, macro_health=health,
+                           dividends=self._ohlc_divs.get((t, now_et().date().isoformat())))
         except Exception as exc:  # noqa: BLE001 - 事件块失败不拖垮价格页
             self.stats["price_events_failures"] += 1
             _log.warning("[%s] 价格页事件不可得：%s: %s", t, type(exc).__name__, exc)
