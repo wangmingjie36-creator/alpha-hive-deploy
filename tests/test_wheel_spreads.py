@@ -392,7 +392,9 @@ def test_manual_put_respects_spread_collateral(cfg, monkeypatch):
     run(D0, BULL_PUT)                                  # 现金 100,400、价差担保 2,000、最大亏损 1,600
     run(D0, BULL_PUT, phase="mark")
     kw = dict(price_source="t", price_date=D0, note="t")
-    sym = lambda k: opt("P", k, 1, 1, BP_EXP)["symbol"]
+
+    def sym(k):
+        return opt("P", k, 1, 1, BP_EXP)["symbol"]
     with pytest.raises(ValueError, match="现金不够担保"):
         W.manual_sell_put(D0, "AAA", sym(990), 990.0, BP_EXP, 1.0, **kw)      # 只看 put 担保是够的：100,500 ≥ 99,000
     assert W.manual_sell_put(D0, "AAA", sym(80), 80.0, BP_EXP, 1.0, **kw)["cap_check"]["held_before"] == 1600.0
