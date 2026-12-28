@@ -49,6 +49,13 @@ class TestDealer:
         assert "约 144 万股" in text and "每变动 1% 约 410 百万美元" in text
         assert "翻转位 165" in text and "下方 2.3%，离得近" in text
 
+    def test_the_flip_level_is_not_sold_as_where_hedging_reverses(self):
+        """v0.45.883：扫描的翻转位是「相邻行权价的净 GEX 变号」里离现价最近的一档，不是全链净 gamma 的零点——拿存档链在那个
+        价位重算，约九成总和没有变号。原先写「越过它，上面说的对冲方向会反过来」，是把它当成了零点。"""
+        for r in (_res(), _res(_gex(regime="positive_gex", total_gex=120.0))):
+            text = next(f for f in OC.dealer_view(r)["facts"] if f.startswith("翻转位"))
+            assert "会反过来" not in text and "不是总净 gamma 归零的价位" in text and "Zero Gamma" in text
+
     def test_positive_gamma_reads_the_other_way(self):
         text = " ".join(OC.dealer_view(_res(_gex(regime="positive_gex", total_gex=120.0)))["facts"])
         assert "上涨时做市商要卖出股票、下跌时要买入" in text and "压住波动" in text and "放大波动" not in text

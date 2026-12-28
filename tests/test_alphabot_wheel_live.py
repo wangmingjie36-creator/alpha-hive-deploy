@@ -193,6 +193,75 @@ class TestService:
         assert d["available"] is False and d["state_reason"] == "demo"
 
 
+class TestRefreshReallyRefetches:
+    """v0.45.883：`cboe_options` 的进程缓存自 v0.45.123 起只要是当天的文件就能留 4 小时。接货页取价前不清它 ⇒ 自动续刷和
+    「立即刷新」都拿到同一份旧文件，页面却写着刚取的时刻。上面那些测试都注入了报价函数，看不见这一层。"""
+
+    @pytest.fixture
+    def cboe(self, monkeypatch):
+        import io
+        import json
+
+        import cboe_options as CB
+        served = {"n": 0, "bid": 1.0}
+
+        def _open(req, timeout=None):
+            served["n"] += 1
+            sym = req.full_url.rsplit("/", 1)[-1].replace(".json", "")
+            opts = [{"option": {"AAA": PUT, "BBB": CALL}.get(sym, PUT), "bid": served["bid"], "ask": served["bid"] + 0.2,
+                     "open_interest": 10, "volume": 1, "last_trade_time": "2026-12-03T10:45:00"}]
+            body = {"data": {"options": opts, "current_price": 101.0, "close": 100.0,
+                             "last_trade_time": f"2026-12-03T10:{30 + served['n']:02d}:00"}}
+            return io.BytesIO(json.dumps(body).encode())
+        monkeypatch.setattr(CB.urllib.request, "urlopen", _open)
+        monkeypatch.setattr(CB, "_SNAPSHOT_PROVIDER", None)
+        monkeypatch.setattr(CB, "_expected_vintage_date", lambda: "2026-12-03")
+        monkeypatch.setattr(CB, "_et_now", lambda: NOW_ET)
+        CB.invalidate_payload_cache()
+        yield served
+        CB.invalidate_payload_cache()
+
+    @staticmethod
+    def _put(d):
+        return next(r for r in d["rows"] if r["ticker"] == "AAA")["put"]
+
+    def test_a_new_quote_replaces_the_cached_file(self, monkeypatch, cboe, tmp_path):
+        monkeypatch.setattr(W, "load_state", lambda: _st())
+        clk = _Clock()
+        s = AlphaBotService(state_dir=tmp_path, clock=clk, now_fn=lambda: NOW_ET)      # 不注入 bars_fn ⇒ 走生产取数
+        first = s.wheel_live()
+        assert self._put(first)["mid"] == pytest.approx(1.1) and cboe["n"] == 2          # 两只有持仓的票各一次
+        cboe["bid"] = 3.0
+        clk.t += AlphaBotService.WHEEL_LIVE_MIN_SEC + 1
+        again = s.wheel_live(force=True)
+        assert cboe["n"] == 4, "「立即刷新」没有真的去取"
+        assert self._put(again)["mid"] == pytest.approx(3.1), "页面还在用旧文件里的报价"
+        clk.t += AlphaBotService.WHEEL_LIVE_TTL_SEC + 1
+        cboe["bid"] = 5.0
+        assert self._put(s.wheel_live())["mid"] == pytest.approx(5.1), "自动续刷同理"
+
+    def test_a_midday_file_after_the_close_is_named(self, monkeypatch, cboe, tmp_path):
+        """收盘后 CBOE 有时仍给盘中生成的那份（重新下载也还是它）：价格来源要带到页面，不能让状态行写「报价是最近一次收盘的」。"""
+        import cboe_options as CB
+        monkeypatch.setattr(W, "load_state", lambda: _st())
+        after = NOW_ET.replace(hour=17, minute=30)
+        monkeypatch.setattr(CB, "_et_now", lambda: after)
+        q = AlphaBotService(state_dir=tmp_path, clock=_Clock(), now_fn=lambda: after).wheel_live()["quotes"]["AAA"]
+        assert q["session_live"] is False and q["underlying_price_source"] == CB.STALE_INTRADAY_SOURCE
+        js = (STATIC / "pages" / "wheel_live.js").read_text(encoding="utf-8")
+        assert f'"{CB.STALE_INTRADAY_SOURCE}"' in js and "不是收盘的" in js
+
+    def test_request_count_stays_capped_by_the_page_ttl(self, monkeypatch, cboe, tmp_path):
+        monkeypatch.setattr(W, "load_state", lambda: _st())
+        clk = _Clock()
+        s = AlphaBotService(state_dir=tmp_path, clock=clk, now_fn=lambda: NOW_ET)
+        s.wheel_live()
+        n = cboe["n"]
+        for _ in range(5):
+            s.wheel_live(); s.wheel_live(force=True)
+        assert cboe["n"] == n, "清缓存只发生在真取的那一次，间隔之内仍不发请求"
+
+
 class TestWiring:
     def test_route_and_page(self):
         page = (STATIC / "pages" / "wheel.js").read_text(encoding="utf-8")

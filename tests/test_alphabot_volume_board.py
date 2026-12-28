@@ -4,6 +4,7 @@
   · 排名：按成交量从高到低、只收有成交的、筛→排→截断、汇总不受截断影响（`TestSelect`）；
   · 不当 0：缺成交量 / 认不出的合约单独计数、OI 为 0 时比值写空、没有中间价时约成交额写空（`TestNoFakeZero`）；
   · 不另取链：标的页刚现算过 ⇒ 成交榜不多打一次取数；这次现算没取到链 ⇒ 不拿上一次的链冒充（`TestReusesLiveChain`）；
+  · 收盘后当天到期的合约照样计入总量与排名，但不拿收盘后的报价估它们的时间价值（`TestExpiredToday`）；
   · 参数先验：错参数 ⇒ 400 + 参数名、不白拉链（`TestParams`）；
   · 纯度、接线（子页 tab、帮助页章节、规则常量出自 /api/method）（`TestPurityAndWiring`）。
 """
@@ -137,6 +138,65 @@ class TestNoFakeZero:
         full = VB.build(raw)
         assert full == {"data_available": False, "reason": reason}
         assert reason in VB.REASONS
+
+
+class TestExpiredToday:
+    """v0.45.883：取链层为了算 gamma 把当天到期、已收盘的合约从 `contracts` 剔除，成交榜此前直接沿用 ⇒ 总成交量少三到七成，
+    页面还写「其中当天到期占 0%」（2026-12-24 收盘后 NVDA：页面 161 万张，实际 327 万张）。"""
+    GONE = [_c("C", 101, 900, oi=100, bid=0.0, ask=0.01, exp=AS_OF, dte=0), _c("P", 99, 300, bid=0.1, ask=0.07, exp=AS_OF, dte=0)]
+    LEFT = [_c("C", 105, 200, bid=1.0, ask=1.0), _c("P", 95, 100, bid=1.0, ask=1.0)]
+
+    def _out(self, p=P):
+        return VB.select(VB.build(_raw(self.LEFT) | {"session_live": False, "expired_today": self.GONE}), p)
+
+    def test_they_count_in_totals_and_ranking(self):
+        o = self._out()
+        s = o["summary"]
+        assert (s["total_volume"], s["call_volume"], s["put_volume"]) == (1500, 1100, 400)
+        assert [r["volume"] for r in o["rows"]] == [900, 300, 200, 100] and [r["expired"] for r in o["rows"]] == [True, True, False, False]
+        assert (s["expired_volume"], s["expired_volume_pct"], s["n_expired_traded"]) == (1200, 80.0, 2)
+        assert AS_OF in o["expiries"], "到期日下拉里要选得到"
+
+    def test_after_close_quotes_are_not_used_and_share_is_unknown_not_zero(self):
+        o = self._out()
+        top = o["rows"][0]
+        assert all(top[k] is None for k in ("bid", "ask", "mid", "time_value", "tv_notional_est", "iv", "delta"))
+        assert top["vol_oi"] == 9.0, "成交量与 OI 是真的，比值照给"
+        s = o["summary"]
+        assert s["zero_dte_tv_share_pct"] is None, "估不出来就是不知道，不能写成 0%"
+        assert s["call_tv_notional_est"] == 200 * 1.0 * 100 and s["put_tv_notional_est"] == 100 * 1.0 * 100
+
+    def test_filter_to_that_expiry(self):
+        o = self._out(VB.parse_params({"expiry": AS_OF, "side": "put"}))
+        assert [r["volume"] for r in o["rows"]] == [300] and o["summary"]["expired_volume_pct"] == 100.0
+
+    def test_a_side_nobody_can_estimate_is_unknown_not_zero(self):
+        only = self._out(VB.parse_params({"expiry": AS_OF}))["summary"]
+        assert only["call_tv_notional_est"] is None and only["put_tv_notional_est"] is None, "表里每行都是「—」，合计不能写 $0"
+        calls = self._out(VB.parse_params({"side": "call"}))["summary"]
+        assert calls["call_tv_notional_est"] == 200 * 100 and calls["put_tv_notional_est"] == 0, "没有合约落在范围里：就是 0"
+
+    def test_in_session_nothing_changes(self):
+        s = VB.select(VB.build(_raw([_c("C", 105, 100, bid=1.0, ask=1.0, dte=0)] + self.LEFT)), P)["summary"]
+        assert s["zero_dte_tv_share_pct"] == 25.0 and s["expired_volume"] == 0 and s["n_expired_traded"] == 0
+
+    def test_only_expired_contracts_left_is_still_a_board(self):
+        o = VB.select(VB.build(_raw([]) | {"expired_today": self.GONE}), P)
+        assert o["data_available"] and o["summary"]["total_volume"] == 1200
+
+    def test_the_live_chain_carries_them_to_the_board_but_not_into_gamma(self):
+        def fetch(t, as_of=None):
+            raw, why = syn.demo_fetch(t, as_of=AS_OF)
+            gone = [{**c, "expiry": AS_OF, "dte": 0, "volume": 5000.0, "oi": 1e7, "gamma": 9.0} for c in raw["contracts"][:4]]
+            return {**raw, "expired_today": gone}, why
+        plain, svc = _svc(), _svc(fetch)
+        assert svc.live("NVDA")["views"] == plain.live("NVDA")["views"], "GEX 那边一点都不能变"
+        a, b = plain.volume_board("NVDA")["summary"], svc.volume_board("NVDA")["summary"]
+        assert b["total_volume"] == a["total_volume"] + 20000 and b["expired_volume"] == 20000
+
+    def test_page_says_so(self):
+        js = (STATIC / "pages" / "volume.js").read_text(encoding="utf-8")
+        assert "s.expired_volume" in js and "当天到期、已收盘的" in js and "x.expired" in js and "估不出来，不在内" in js
 
 
 class TestReusesLiveChain:

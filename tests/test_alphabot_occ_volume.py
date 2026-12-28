@@ -333,7 +333,8 @@ class TestSameDayExpiry:
 class TestServiceExpiry:
     @staticmethod
     def _archive(root, day, exps, raw=None):
-        import gzip, json as _j
+        import gzip
+        import json as _j
         p = root / "intraday" / day / "NVDA.chain.json.gz"
         p.parent.mkdir(parents=True, exist_ok=True)
         body = raw if raw is not None else _j.dumps({"contracts": [{"expiry": e, "cp": "C"} for e in exps]}).encode()
@@ -508,7 +509,8 @@ class TestExpiryTier:
         assert r["expiry_info"]["tier"]["2026-12-11"] == "major"
 
     def test_archive_oi_sum_and_none(self, tmp_path):
-        import gzip, json as _j
+        import gzip
+        import json as _j
         hz = Harness(tmp_path)
         p = hz.dir / "intraday" / "2026-12-08" / "NVDA.chain.json.gz"
         p.parent.mkdir(parents=True, exist_ok=True)

@@ -181,7 +181,19 @@ class TestCautions:
         assert "earnings_before_expiry" in self._codes(_detail(_ladder(), earnings="before_expiry"), "short_put")
         assert "earnings_unknown" in self._codes(_detail(_ladder(), earnings="unknown"), "short_put")
         lv = {c["code"]: c["level"] for c in _build(_detail(_ladder(), earnings="unknown"))["tenors"]["monthly"]["short_put"]["route"]["cautions"]}
-        assert lv["earnings_unknown"] == "info", "现算恒为 unknown：恒亮的黄色警告没有信息量"
+        assert lv["earnings_unknown"] == "info", "真判不了的多半是临时查的票：说明就够，不升成警告"
+        txt = next(c["text"] for c in _build(_detail(_ladder(), earnings="unknown"))["tenors"]["monthly"]["short_put"]["route"]["cautions"]
+                   if c["code"] == "earnings_unknown")
+        assert "不查财报日" not in txt and "核实" in txt, "v0.45.883 起现算行会查，别再写成「不查」"
+
+    def test_unknown_reason_and_underlying_come_from_the_live_block(self):
+        """同一页的页头写着判不了的原因：这里照抄那一句，不另编一套（扫描太旧时原先写成「不在名单里」）。"""
+        det = _detail(_ladder(), earnings="unknown") | {"earnings": {"status": "unknown", "reason_zh": "最近一次有效扫描落后 7 个交易日", "of": None}}
+        texts = {c["code"]: c["text"] for c in _build(det)["tenors"]["monthly"]["short_put"]["route"]["cautions"]}
+        assert "（最近一次有效扫描落后 7 个交易日）" in texts["earnings_unknown"] and "扫描名单" not in texts["earnings_unknown"]
+        det = _detail(_ladder(), earnings="before_expiry") | {"earnings": {"status": "known", "of": "NVDA"}}
+        texts = {c["code"]: c["text"] for c in _build(det)["tenors"]["monthly"]["short_put"]["route"]["cautions"]}
+        assert "到期前有财报（NVDA 的，它按倍数跟着跳）" in texts["earnings_before_expiry"]
         lv = {c["code"]: c["level"] for c in _build(_detail(_ladder(), earnings="before_expiry"))["tenors"]["monthly"]["short_put"]["route"]["cautions"]}
         assert lv["earnings_before_expiry"] == "warn"
         for ok in ("none", "after_expiry"):

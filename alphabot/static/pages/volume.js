@@ -67,12 +67,14 @@ export async function volume(body, d, t, routeAlive) {
     const kpi = (k, v, sub) => h("div", { class: "kpi" }, h("div", { class: "k" }, k), h("div", { class: "v" }, v),
       sub ? h("div", { class: "small muted" }, sub) : null);
     const kpis = h("div", { class: "kpis" },
-      kpi("总成交量", num(s.total_volume, 0), `${num(s.n_traded, 0)} 个合约有成交`),
+      kpi("总成交量", num(s.total_volume, 0), `${num(s.n_traded, 0)} 个合约有成交`
+        + (s.expired_volume ? `；其中当天到期、已收盘的 ${num(s.expired_volume, 0)} 张（${num(s.expired_volume_pct, 1)}%）` : "")),
       kpi("Call / Put 成交量", `${num(s.call_volume, 0)} / ${num(s.put_volume, 0)}`,
         isNum(s.call_pct) ? `Call 占 ${num(s.call_pct, 1)}%` : null),
       kpi("Put ÷ Call（成交量）", isNum(s.put_call_volume) ? num(s.put_call_volume, 2) : "—", "当日成交，不是 OI"),
       kpi("约时间价值额 Call / Put", `${usdShort(s.call_tv_notional_est)} / ${usdShort(s.put_tv_notional_est)}`,
-        "已扣内在价值" + (isNum(s.zero_dte_tv_share_pct) ? `；其中当天到期占 ${num(s.zero_dte_tv_share_pct, 0)}%（按此刻价算，偏差最大）` : "")),
+        "已扣内在价值" + (isNum(s.zero_dte_tv_share_pct) ? `；其中当天到期占 ${num(s.zero_dte_tv_share_pct, 0)}%（按此刻价算，偏差最大）`
+          : s.n_expired_traded ? "；当天到期的已经收盘、估不出来，不在内" : "")),
       kpi("列出的占比", isNum(s.top_volume_share_pct) ? `${num(s.top_volume_share_pct, 1)}%` : "—",
         `列出的 ${num(s.n_listed, 0)} 个合约占这个范围总成交量`));
 
@@ -81,7 +83,8 @@ export async function volume(body, d, t, routeAlive) {
       { label: "侧", render: (x) => h("span", { class: `chip ${x.side === "call" ? "pos" : "neg"}` }, x.side === "call" ? "CALL" : "PUT"),
         csv: (x) => x.side },
       { label: "行权价", cls: "r", render: (x) => num(x.strike, 2), csv: (x) => x.strike },
-      { label: "到期", render: (x) => h("span", {}, x.expiry, isNum(x.dte) ? h("span", { class: "sub" }, ` ${num(x.dte, 0)} 天`) : null),
+      { label: "到期", render: (x) => h("span", {}, x.expiry, x.expired ? h("span", { class: "sub" }, " 已到期")
+        : isNum(x.dte) ? h("span", { class: "sub" }, ` ${num(x.dte, 0)} 天`) : null),
         csv: (x) => x.expiry },
       { label: "虚值 %（负 = 实值）", cls: "r", render: (x) => signedPct(x.otm_pct, 1), csv: (x) => x.otm_pct },
       { label: "成交量", cls: "r", render: (x) => h("b", {}, num(x.volume, 0)), csv: (x) => x.volume },

@@ -333,7 +333,7 @@ def live_view(state: dict, quotes: Dict[str, dict], *, today: Optional[str] = No
             spreads_value += value
     nav = round(cash + shares_value - liability + spreads_value, 2) if (cash is not None and not missing) else None
     sessions = {tk: {k: (q or {}).get(k) for k in ("available", "reason", "session_live", "vintage_date",
-                                                     "payload_last_trade_time", "underlying_price", "expected_date",
+                                                     "payload_last_trade_time", "underlying_price", "underlying_price_source", "expected_date",
                                                      "source", "cboe_reason", "cboe_vintage_date", "fallback")}
                 for tk, q in (quotes or {}).items()}
     return {"available": True, "as_of": meta.get("last_run_date") or last.get("date"), "rows": rows, "spreads": spread_rows, "missing": missing,

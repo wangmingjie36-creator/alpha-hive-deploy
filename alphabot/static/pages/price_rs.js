@@ -1,6 +1,6 @@
 // 相对 SPY 强弱线（v0.45.839）：价格页日线下面一块。（个股 ÷ 起点）÷（SPY ÷ 起点）× 100，复权日线、按日期交集对齐。
 // 另一个请求：取不到只在这一块写原因，不影响 K 线。文字（怎么读 / 没扣 β / 复权口径）由服务端给。
-import { api, h, num, isNum, panel, table, fill } from "../lib.js";
+import { api, tickerSignal, h, num, isNum, panel, table, fill } from "../lib.js";
 import { lines, C } from "../charts.js";
 
 const signed = (v, unit = "%") => (isNum(v) ? `${v > 0 ? "+" : v < 0 ? "−" : ""}${num(Math.abs(v), 2)}${unit}` : "—");
@@ -8,7 +8,7 @@ const signed = (v, unit = "%") => (isNum(v) ? `${v > 0 ? "+" : v < 0 ? "−" : "
 export async function rsPanel(box, t, alive) {
   fill(box, panel("相对 SPY 强弱", {}, h("div", { class: "empty" }, "正在取复权日线（个股与 SPY）…")));
   let r;
-  try { r = await api(`/api/relative-strength/${encodeURIComponent(t)}`); } catch (e) { r = { available: false, reason: `exception:${e.message}` }; }
+  try { r = await api(`/api/relative-strength/${encodeURIComponent(t)}`, { signal: tickerSignal(t) }); } catch (e) { r = { available: false, reason: `exception:${e.message}` }; }
   if (!alive() || !box.isConnected) return;
   const reasons = r.reasons || {};
   if (!r.available) {

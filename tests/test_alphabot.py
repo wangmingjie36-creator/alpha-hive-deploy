@@ -406,6 +406,43 @@ class TestStaticAssets:
             assert r.returncode == want, (p, r.returncode)
 
 
+class TestTopBar:
+    """v0.45.883：16 个导航项在 1440 宽的窗口里把两个字的标签挤成上下两行。改成标签不折行、一行放不下时整排挪到第二行。"""
+    NAV_ONE_ROW_PX = 706          # WebKit 实测：1401 宽时导航 699px、还余 7px
+
+    @staticmethod
+    def _css():
+        return (PKG / "static" / "alphabot.css").read_text(encoding="utf-8")
+
+    @staticmethod
+    def _px(label):
+        return sum(14.0 if ord(c) > 0x2E80 else 9.0 for c in label)
+
+    def test_labels_never_wrap(self):
+        nav_a = re.search(r"\n\.nav a \{(.*?)\}", self._css(), re.S).group(1)
+        assert "white-space: nowrap" in nav_a
+
+    def test_nav_moves_to_a_second_row_before_it_overflows(self):
+        css = self._css()
+        block = css.split("@media (max-width: 1400px)")[1].split("@media")[0]
+        assert "flex-wrap: wrap" in block and "order: 3" in block and "width: 100%" in block
+        html = (PKG / "static" / "index.html").read_text(encoding="utf-8")
+        labels = re.findall(r'data-nav="\w+">([^<]+)</a>', html)
+        pad = int(re.search(r"\n\.nav a \{.*?padding: \d+px (\d+)px", css, re.S).group(1))
+        gap = int(re.search(r"\n\.nav \{ display: flex; gap: (\d+)px", css).group(1))
+        width = sum(self._px(x) + 2 * pad for x in labels) + gap * (len(labels) - 1)
+        # 导航两边的间距也占宽：顶栏 4 个间隔（标志｜导航｜搜索｜时段｜按钮）从 16px 改大多少，留给导航的就少多少
+        bar_gap = int(re.search(r"\n\.topbar \{[^}]*?gap: (\d+)px", css, re.S).group(1))
+        width += 4 * (bar_gap - 16)
+        assert len(labels) >= 16 and width <= self.NAV_ONE_ROW_PX, \
+            f"导航约 {width:.0f}px，1401~1440 宽时一行放不下：重量一次，把折行的断点（1400px）和 --topbar-h 一起挪"
+
+    def test_sidebar_sticks_below_the_bar_in_both_layouts(self):
+        css = self._css()
+        assert re.search(r"\.side \{[^}]*top: calc\(var\(--topbar-h\)", css)
+        assert len(re.findall(r"--topbar-h: \d+px", css)) == 2, "一行、两行各有一个高度"
+
+
 class TestHelpPage:
     """程序内「帮助」页（v0.45.411）：说明写在前端里，最容易出的两种事故是——
     ① 页面里的「怎么读这页」链接指向一个已被改名 / 删掉的章节（点了落到「快速上手」，看着像正常）；

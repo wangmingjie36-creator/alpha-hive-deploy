@@ -568,6 +568,8 @@ class TestToolsSeeOnlyWhatPagesSee:
         for t, tv in got["tenors"].items():
             assert {"route", "ladder", "env"} <= set(tv), (t, set(tv))
         assert set(C._LIVE_HEADER) - {"reason"} <= set(live), set(C._LIVE_HEADER) - set(live)
+        # NVDL 的财报看的是 NVDA：不带上「看谁的」，模型会把 NVDA 的日子说成 NVDL 自己发财报
+        assert C._compact_live(live | {"earnings": {"status": "known", "of": "NVDA"}}, "le_45dte")["earnings"]["of"] == "NVDA"
 
 
 class TestWireWithTheRealSdk:

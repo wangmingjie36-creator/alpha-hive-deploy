@@ -334,18 +334,21 @@ def _levels(structure: str, legs: List[dict], breakevens: List[float], spot, em:
     return out
 
 
-def _cautions(structure: str, legs: List[dict], row: Mapping[str, Any]) -> List[dict]:
+def _cautions(structure: str, legs: List[dict], row: Mapping[str, Any], earnings: Optional[Mapping[str, Any]] = None) -> List[dict]:
+    """`earnings` = 现算结果里的 `earnings` 块（`service._live_earnings`）：判不了的原因、看的是哪只正股都照它写，这里不另编一套
+    （v0.45.883 复查：原先把原因写死成两种，扫描太旧、账本读不了时说的都不是实情，还和同页页头打架）。"""
     out: List[dict] = []
-    es = row.get("earnings_status")
+    es, earn = row.get("earnings_status"), earnings or {}
+    of = f"（{earn['of']} 的，它按倍数跟着跳）" if earn.get("of") else ""
     if es == "before_expiry":
         out.append({"level": "warn", "code": "earnings_before_expiry",
-                    "text": "到期前有财报：IV 含事件溢价，但财报跳空是卖方最典型的一次性亏损来源。"
+                    "text": f"到期前有财报{of}：IV 含事件溢价，但财报跳空是卖方最典型的一次性亏损来源。"
                             "要做就在财报前平仓，或只做带保护腿的结构。"})
     elif es == "unknown":
-        # 现算不查财报日（`compute_live_detail` 没传 upcoming_fn），所以现算行恒为 unknown——
-        # 恒亮的黄色警告没有信息量，降成说明；真要判断财报风险得自己去核实
+        # 到这里的是真的判不了，多半是临时查的票 ⇒ 仍是说明、不升成警告
+        why = f"（{earn['reason_zh']}）" if earn.get("reason_zh") else ""
         out.append({"level": "info", "code": "earnings_unknown",
-                    "text": "本页的现算不查财报日（ETF 没有财报；个股请先去券商 / 公司公告核实到期前有没有财报，再决定做不做）。"})
+                    "text": f"到期前有没有财报判不了{why}：个股请先去券商 / 公司公告核实，再决定做不做；宽基和板块 ETF 没有财报。"})
     rt = row.get("route") or {}
     neg = any(str(r).startswith("negative_gamma_at_spot") for r in (rt.get("reasons") or []))
     if neg and structure in UNBOUNDED_CALL:
@@ -370,7 +373,7 @@ def _cautions(structure: str, legs: List[dict], row: Mapping[str, Any]) -> List[
 # ─────────────────────────────── 主入口
 
 def _tier(structure: str, rungs: Mapping[str, Any], row: Mapping[str, Any], tenor: str, spot, em, zg, majors,
-          quote_fn: Callable[[dict, str, Any], dict]) -> Optional[dict]:
+          quote_fn: Callable[[dict, str, Any], dict], earnings: Optional[Mapping[str, Any]] = None) -> Optional[dict]:
     rung = _rung_for(structure, rungs)
     ladder = row.get("ladder")
     if rung is None or not isinstance(ladder, dict):
@@ -378,7 +381,7 @@ def _tier(structure: str, rungs: Mapping[str, Any], row: Mapping[str, Any], teno
     q = quote_fn(ladder, structure, rung)
     legs = [_leg_view(lg, ladder, spot) for lg in (q.get("legs") or [])]
     base = {"rungs": {k: rungs.get(k) for k in ("put", "call")}, "quotable": bool(q.get("quotable")),
-            "reason": q.get("reason"), "legs": legs, "cautions": _cautions(structure, legs, row)}
+            "reason": q.get("reason"), "legs": legs, "cautions": _cautions(structure, legs, row, earnings)}
     if not q.get("quotable"):
         return base
     natural = _num(q.get("credit"))
@@ -432,6 +435,7 @@ def build(detail: Mapping[str, Any], quote_fn: Callable[[dict, str, Any], dict],
     views = detail.get("views") or {}
     rv = views.get("le_45dte") or {}
     zg, majors = rv.get("zero_gamma") or {}, rv.get("majors") or {}
+    earn = detail.get("earnings") if isinstance(detail.get("earnings"), Mapping) else None
     # 说明文字与规则常量随载荷一起给（同一个 `public_rules()`，前端不抄、也不另取一次）
     out: Dict[str, Any] = {"available": True, "tenors": {}, **public_rules()}
     for tenor, row in (detail.get("tenors") or {}).items():
@@ -445,8 +449,8 @@ def build(detail: Mapping[str, Any], quote_fn: Callable[[dict, str, Any], dict],
         per: Dict[str, Any] = {}
         for st in STRUCTURES:
             per[st] = {
-                "route": _tier(st, route_rungs, row, tenor, spot, em, zg, majors, quote_fn),
-                "base": _tier(st, base_rungs, row, tenor, spot, em, zg, majors, quote_fn),
+                "route": _tier(st, route_rungs, row, tenor, spot, em, zg, majors, quote_fn, earn),
+                "base": _tier(st, base_rungs, row, tenor, spot, em, zg, majors, quote_fn, earn),
             }
         out["tenors"][tenor] = per
     return out

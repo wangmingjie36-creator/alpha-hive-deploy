@@ -1,7 +1,7 @@
 // 标的 · 资金（v0.45.795）：个股按单笔金额分档的资金流（东方财富）+ SPY 与 11 只板块 SPDR 的申购赎回（道富）。
 // 数都由 /api/money-flow 算好（口径见帮助页 #/help/flow）；合计、按周都在服务端，这里只排版、上色。
 // 两半各自取、各自失败：一半取不到不影响另一半。请求量的上限在服务端（缓存 + 失败冷却），本页不定时续刷。
-import { api, h, num, isNum, panel, seg, table, downloadCSV, pref, setPref, fill, loading, timeAgo, usdShort, signedPct } from "../lib.js";
+import { api, tickerSignal, h, num, isNum, panel, seg, table, downloadCSV, pref, setPref, fill, loading, timeAgo, usdShort, signedPct } from "../lib.js";
 import { columns } from "../charts.js";
 
 const PREF_KEY = "flow.tier";
@@ -16,7 +16,7 @@ export async function flow(body, d, t, routeAlive, force) {
   let r;
   fill(body, loading("取资金流…"));
   try {
-    r = await api(`/api/money-flow/${encodeURIComponent(t)}${force ? "?refresh=1" : ""}`);
+    r = await api(`/api/money-flow/${encodeURIComponent(t)}${force ? "?refresh=1" : ""}`, { signal: tickerSignal(t) });
   } catch (e) {
     if (!alive()) return;
     fill(body, h("div", { class: "empty err" }, `资金页取不到：${e.message}`));
@@ -35,7 +35,10 @@ export async function flow(body, d, t, routeAlive, force) {
     const chartEl = h("div", { class: "chart short" });
     const days = [...(s.days || [])].reverse();             // 图按时间正序
     const draw = () => columns(chartEl, { x: days.map((x) => x.date.slice(5) + (x.partial ? "*" : "")), values: days.map((x) => x[tier]) });
-    const tierSeg = seg(Object.entries(TIER), tier, (v) => { tier = v; setPref(PREF_KEY, v); draw(); }, "档位");
+    // 按钮要跟着重画：`seg` 只在建的时候记住「现在是哪一档」，不重建的话高亮停在打开时那一档、点它也没反应（v0.45.883）
+    const segBox = h("div", {});
+    const drawSeg = () => fill(segBox, seg(Object.entries(TIER), tier, (v) => { tier = v; setPref(PREF_KEY, v); drawSeg(); draw(); }, "档位"));
+    drawSeg();
     const tot = s.totals || {};
     const kpi = (k, v, sub) => h("div", { class: "kpi" }, h("div", { class: "k" }, k), h("div", { class: "v" }, v),
       sub ? h("div", { class: "small muted" }, sub) : null);
@@ -64,7 +67,7 @@ export async function flow(body, d, t, routeAlive, force) {
     },
     rf ? h("p", { class: "callout warn" }, `刷新失败（${rf.reason_zh}），下面是 ${timeAgo(s.age_sec)} 取的那一份`) : null,
     kpis,
-    h("div", { class: "controls" }, tierSeg), chartEl,
+    h("div", { class: "controls" }, segBox), chartEl,
     h("h3", {}, "按周"), table(wkCols, s.weeks || [], { class: "flow" }),
     h("details", {}, h("summary", {}, "逐日"), table(dayCols, s.days || [], { class: "flow" })));
     return [el, draw];

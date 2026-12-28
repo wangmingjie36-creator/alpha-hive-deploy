@@ -87,6 +87,14 @@ def _fetch_closes(yf_module, ticker: str, ensure: Callable[[], None]) -> Dict[st
     return _closes_from_history(hist)
 
 
+#: 限流闸自己抛的「排队等令牌超过 60 秒」（`yf_gate._gated`）：是本机给 Yahoo 限了速、一次要的太多，不是被 Yahoo 拒绝
+_QUEUE_TIMEOUT_TEXT = "等待 yfinance 限流令牌"
+
+
+def _queue_timed_out(exc: BaseException) -> bool:
+    return _QUEUE_TIMEOUT_TEXT in str(exc)
+
+
 def _rate_limited(exc: BaseException) -> bool:
     try:
         import yf_gate

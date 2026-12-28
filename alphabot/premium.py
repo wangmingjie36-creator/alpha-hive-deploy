@@ -129,6 +129,7 @@ EXTERNAL_REASONS = {
     # v0.45.862 起溢价页也走 Yahoo 备用链（CBOE 陈旧时）：备用源自己失败的码原样透传。`stale_vintage` 两边同名同义
     # （Yahoo 的最新成交也不是这一场），上面那条已登记
     "yf_rate_limited": ("alphabot/yf_chain.py", "CBOE 文件陈旧，Yahoo 备用源正在限流"),
+    "yf_queue_timeout": ("alphabot/yf_chain.py", "CBOE 文件陈旧，等 Yahoo 备用源排队超过 60 秒（本机自己限速，不是被拒绝）"),
     "yf_oi_stale": ("alphabot/yf_chain.py", "CBOE 文件陈旧，Yahoo 备用链的未平仓量不是这一场的（整份拒收）"),
     "yf_oi_unjudgeable": ("alphabot/yf_chain.py", "CBOE 文件陈旧，Yahoo 备用链近期成交太少、判不了未平仓量（整份拒收）"),
     "yf_no_expiries": ("alphabot/yf_chain.py", "CBOE 文件陈旧，Yahoo 也没有这只票的到期日"),

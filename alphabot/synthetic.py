@@ -115,7 +115,7 @@ def demo_payload(ticker: str, as_of: Optional[str] = None, *, spot: Optional[flo
             "underlying_price": round(S, 2), "underlying_price_source": "demo",
             "session_live": False, "fetched_at": f"{d0.isoformat()}T16:20:00",
             "payload_last_trade_time": f"{d0.isoformat()}T16:00:00", "iv30": round(base_iv * 100, 2),
-            "contracts": contracts, "n_raw": len(contracts), "n_dropped_unparseable": 0,
+            "contracts": contracts, "expired_today": [], "n_raw": len(contracts), "n_dropped_unparseable": 0,
             "n_expired_excluded": 0, "n_expiring_today_excluded": 0}
 
 

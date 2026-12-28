@@ -1,8 +1,9 @@
 """Alpha Bot 价格页日 K 线事件标记（v0.45.834）的守卫。全部离线：扫描结果写进 tmp 目录，日线 / 今天注入。
 
 每组回答一句「谁会红」：
-  · 财报 / 除息只认「事前最后一次写了日期的观测」：挪走了的旧估计不画；空表（Yahoo 提前拿掉）不算改期；
+  · 财报 / 除息只认「事前最后一次写了日期的观测」：挪走了的旧估计不画；空表（扫描当过期丢掉 / 那天没取到）不算改期；
     离事件太远的观测不算（`TestConfirmed`）；
+  · 除息日不早一天：过去的以日线自带的股息记录为准，还没到的把扫描少记的那一天加回；财报日不加（`TestExdivDay`）；
   · 月度到期：第三个周五、休市往前挪（2026-06-19 六月节是真例子）、季度月标出（`TestMonthlyExpiry`）；
   · 判不了 ≠ 没有：不在扫描名单的票、没有扫描文件、读不了的文件、记录比 K 线短、宏观表坏了（`TestUnknownIsNotNone`）；
   · 不悄悄丢：窗口内没有 K 线那天的事件计数列出；今天之后的只进「接下来」（`TestPlacement`）；
@@ -57,9 +58,9 @@ def _write(root: Path, day: str, tickers: dict):
     (root / f".swarm_results_{day}.json").write_text(json.dumps(tickers), encoding="utf-8")
 
 
-def _days(spec):
+def _days(spec, shift=0):
     """{扫描日: {票: 观测}} → build 要的 `[(日期, day_observations)]`。"""
-    return [(d, PE.day_observations(v, EC.from_swarm_entry)) for d, v in sorted(spec.items())]
+    return [(d, PE.day_observations(v, EC.from_swarm_entry, shift)) for d, v in sorted(spec.items())]
 
 
 # ─────────────────────────────── 事前最后一次观测
@@ -130,8 +131,8 @@ MACRO = [{"type": "fomc", "date": "2026-09-16", "event": "FOMC"}, {"type": "cpi"
          {"type": "nfp", "date": "2026-12-31", "event": "far"}]
 
 
-def _build(scan=None, ticker="AAA", **kw):
-    args = dict(bar_dates=BARS, today=TODAY, scan_days=_days(scan or {}), ticker=ticker, macro=MACRO, is_open=_open)
+def _build(scan=None, ticker="AAA", shift=0, **kw):
+    args = dict(bar_dates=BARS, today=TODAY, scan_days=_days(scan or {}, shift), ticker=ticker, macro=MACRO, is_open=_open)
     args.update(kw)
     return PE.build(**args)
 
@@ -208,15 +209,143 @@ class TestUnknownIsNotNone:
         assert PE.latest_upcoming([("2026-08-14", [])], "2026-08-14") == ("2026-08-14", [])
 
 
+# ─────────────────────────────── 除息日（v0.45.883：此前每一个都早一天）
+
+class TestExdivDay:
+    @pytest.mark.parametrize("hours,want", [(-8, 1), (-7, 1), (-5, 1), (0, 0), (8, 0)])
+    def test_only_west_of_utc_is_a_day_early(self, hours, want):
+        assert PE.exdiv_shift(timedelta(hours=hours)) == want
+        assert PE.exdiv_shift(None) == 0
+
+    @pytest.mark.parametrize("tz", ["America/Vancouver", "America/New_York", "UTC", "Asia/Shanghai"])
+    def test_against_yfinances_own_parser(self, monkeypatch, tz):
+        """直接跑 yfinance 的解析代码：喂 Yahoo 真给过的数（T：2027-01-11 的 UTC 零点），在各时区里「它的结果 + 加回」都得是 01-11。
+        yfinance 哪天改成不看本机时区 ⇒ 西边的时区这条变红，到时把 `exdiv_shift` 拿掉。"""
+        import time
+
+        from yfinance.scrapers.quote import Quote
+        q = Quote.__new__(Quote)
+        q._fetch = lambda modules: {"quoteSummary": {"result": [{"calendarEvents": {
+            "exDividendDate": 1799625600, "dividendDate": 1801440000, "earnings": {}}}]}}
+        monkeypatch.setenv("TZ", tz)
+        time.tzset()
+        try:
+            q._fetch_calendar()
+            shift = PE.exdiv_shift(datetime.now().astimezone().utcoffset())
+        finally:
+            monkeypatch.undo()
+            time.tzset()
+        got = {k: PE.shift_day(q._calendar[k].isoformat(), shift) for k in ("Ex-Dividend Date", "Dividend Date")}
+        assert got == {"Ex-Dividend Date": "2027-01-11", "Dividend Date": "2027-02-01"}
+
+    SCAN = {"2026-09-10": {"AAA": _entry(earn=["2026-09-18"], exdiv=["2026-09-13"])},          # 真除息日 09-14（周一），扫描记成周日
+            "2026-09-29": {"AAA": _entry(earn=["2026-10-20"], exdiv=["2026-10-05"])}}           # 真除息日 10-06
+
+    def test_scan_dates_are_moved_back_a_day_but_earnings_are_not(self):
+        out = _build(self.SCAN, shift=1)
+        assert _kinds_on(out, "2026-09-14") == ["exdiv"] and not _kinds_on(out, "2026-09-13")
+        assert "earnings" in _kinds_on(out, "2026-09-18"), "Yahoo 给财报的是带钟点的时刻，换完日期不变，不能跟着挪"
+        up = {i["kind"]: (i["date"], i["detail"]) for i in out["upcoming"]}
+        assert up["exdiv"][0] == "2026-10-06" and PE.EXDIV_SHIFT_NOTE in up["exdiv"][1] and up["earnings"][0] == "2026-10-20"
+
+    def test_an_ex_date_equal_to_today_or_the_first_bar_is_not_lost(self):
+        """先换成真日期再比：今天除息的那只，扫描记的是昨天；窗口第一根同理。"""
+        out = _build({"2026-09-28": {"AAA": _entry(exdiv=["2026-09-29"])}, "2026-07-01": {"AAA": _entry(exdiv=["2026-06-30"])}}, shift=1)
+        assert "exdiv" in _kinds_on(out, TODAY)
+        first = _build({"2026-06-26": {"AAA": _entry(exdiv=["2026-06-30"])}}, shift=1)
+        assert "exdiv" in _kinds_on(first, BARS[0])
+
+    DIV = {"rows": {"2026-07-10": 0.27, "2026-09-15": 0.3}, "from": "2025-09-30", "to": TODAY}
+
+    def test_daily_bars_win_for_the_past(self):
+        """日线管到哪天就以日线为准：扫描说 09-14、日线说 09-15 ⇒ 只画 09-15；日线之后的仍取扫描。"""
+        out = _build(self.SCAN, dividends=self.DIV, shift=1)
+        assert [e["date"] for e in out["on_chart"] for i in e["items"] if i["kind"] == "exdiv"] == ["2026-07-10", "2026-09-15"]
+        det = next(i["detail"] for e in out["on_chart"] if e["date"] == "2026-07-10" for i in e["items"] if i["kind"] == "exdiv")
+        assert det == "日线自带的股息记录：每股 0.27 美元"
+        assert [i["date"] for i in out["upcoming"] if i["kind"] == "exdiv"] == ["2026-10-06"]
+        assert "gap_note" not in out["status"]["exdiv"] and "gap_note" in out["status"]["earnings"], "日线覆盖整段 ⇒ 除息没有判不了的一截"
+
+    def test_ticker_outside_the_scan_still_gets_its_past_ex_dates(self):
+        out = _build({"2026-09-10": {"BBB": _entry()}}, dividends=self.DIV | {"to": "2026-09-29"})
+        assert "exdiv" in _kinds_on(out, "2026-07-10")
+        st = out["status"]
+        assert st["exdiv"]["ok"] and "（到 2026-09-29），之后的判不了" in st["exdiv"]["horizon_note"], "写明管到哪天：今天除不除息也不知道"
+        assert st["earnings"]["ok"] is False and st["earnings"]["reason"] == "not_in_scan"
+
+    def test_no_dividend_record_is_unknown_not_none(self):
+        out = _build({"2026-09-10": {"BBB": _entry()}}, dividends=None)
+        assert out["status"]["exdiv"]["ok"] is False
+
+    def test_a_date_that_lands_on_a_closed_day_is_flagged(self):
+        out = _build({"2026-09-29": {"AAA": _entry(exdiv=["2026-10-09"])}}, shift=1)      # 加回后是周六
+        x = next(i for i in out["upcoming"] if i["kind"] == "exdiv")
+        assert x["date"] == "2026-10-10" and "日期存疑" in x["detail"]
+
+
+def _stamped(entry, local, aware):
+    """给一只票的结果加上 OracleBee 同一刻写下的两个时刻。"""
+    entry["agent_details"]["OracleBeeEcho"] = {"details": {"_snapshot_timestamp": local, "quote_set": {"fetched_at": aware}}}
+    return entry
+
+
+class TestShiftIsPerScanDay:
+    """v0.45.883 复查查出：拿「看页面这一刻的时区」给所有日子一律加一天，会把本来就对的记录加错（2026-10-12 那份是次日重放的、
+    5 月底到 7 月初这台电脑在东八区），机器再换一次时区还会整批翻转。"""
+    WEST, EAST = timedelta(hours=-7), timedelta(hours=8)
+
+    @pytest.mark.parametrize("local,aware,want", [
+        ("2026-12-24T15:05:12.533196", "2026-12-24T17:05:12.532714-05:00", timedelta(hours=-7)),
+        ("2026-06-16T04:05:12", "2026-06-15T16:05:12-04:00", timedelta(hours=8)),
+        ("2026-12-24T15:05:12", "2026-12-24T17:05:12", None),                    # 后一个没带时区：推不出
+        ("2026-12-24T15:05:12", None, None), (None, "2026-12-24T17:05:12-05:00", None),
+        ("2026-12-26T15:05:12", "2026-12-24T17:05:12-05:00", None)])             # 差了两天：不是同一刻写的
+    def test_offset_from_the_record_itself(self, local, aware, want):
+        assert PE.scan_utcoffset({"AAA": _stamped(_entry(), local, aware)}) == want
+
+    def test_majority_wins_and_junk_is_ignored(self):
+        day = {f"T{i}": _stamped(_entry(), "2026-12-24T15:05:12", "2026-12-24T17:05:12-05:00") for i in range(3)}
+        day |= {"ODD": _stamped(_entry(), "2026-12-24T05:50:00", "2026-12-24T17:05:12-05:00"), "X": None, "_meta": 3,
+                "ERR": {"agent_details": {"OracleBeeEcho": {"error": "x"}}}, "STR": {"agent_details": {"OracleBeeEcho": {"details": "x"}}}}
+        assert PE.scan_utcoffset(day) == self.WEST
+        assert PE.scan_utcoffset({}) is None and PE.scan_utcoffset(None) is None
+
+    def test_a_trip_does_not_flip_old_or_new_records(self):
+        west = {"AAA": _stamped(_entry(), "2026-12-24T15:05:12", "2026-12-24T17:05:12-05:00")}
+        east = {"AAA": _stamped(_entry(), "2027-06-16T04:05:12", "2027-06-15T16:05:12-04:00")}
+        for now in (self.WEST, self.EAST, timedelta(0), None):
+            assert PE.day_shift("2026-12-24", west, now) == 1 and PE.day_shift("2027-06-15", east, now) == 0
+
+    def test_known_days_recorded_right_are_left_alone(self):
+        plain = {"AAA": _entry()}
+        for day in ("2026-05-28", "2026-06-15", "2026-07-06", "2026-10-12"):
+            assert PE.day_shift(day, plain, self.WEST) == 0, day
+        for day in ("2026-05-27", "2026-07-07", "2026-10-09", "2026-10-13"):
+            assert PE.day_shift(day, plain, self.WEST) == 1, day
+        # 记录里还没有那个时刻的老日子：逐日比对过、电脑都在美洲 ⇒ 固定加一天，不随本机此刻的时区翻转
+        for day in ("2026-05-27", "2026-07-07", "2026-08-10", "2026-09-03"):
+            assert PE.day_shift(day, plain, self.EAST) == 1, day
+        assert PE.day_shift("2026-09-24", plain, self.EAST) == 0, "之后仍推不出、又没登记：只能按本机此刻的时区"
+
+    def test_the_note_only_appears_where_a_day_was_added(self):
+        days = _days({"2026-09-10": {"AAA": _entry(exdiv=["2026-09-13"])}}, 1) + _days({"2026-09-29": {"AAA": _entry(exdiv=["2026-10-06"])}}, 0)
+        out = _build(scan_days=days)
+        past = next(i for e in out["on_chart"] if e["date"] == "2026-09-14" for i in e["items"] if i["kind"] == "exdiv")
+        up = next(i for i in out["upcoming"] if i["kind"] == "exdiv")
+        assert PE.EXDIV_SHIFT_NOTE in past["detail"] and up["date"] == "2026-10-06" and PE.EXDIV_SHIFT_NOTE not in up["detail"]
+
+
 # ─────────────────────────────── 接口
 
 class TestService:
-    def _svc(self, tmp_path, bars=None, **kw):
+    def _svc(self, tmp_path, bars=None, ohlc=None, offset=0, **kw):
         bars = BARS if bars is None else bars
-        return AlphaBotService(bars_fn=lambda t: {"available": True, "source": "test",
+        svc = AlphaBotService(bars_fn=lambda t: {"available": True, "source": "test",
                                                   "bars": [{"date": d, "close": 100.0} for d in bars]},
-                               ohlc_fn=lambda t: ({}, {"n": 0}), compare_root=tmp_path,
+                               ohlc_fn=ohlc or (lambda t: ({}, {"n": 0})), compare_root=tmp_path,
                                now_fn=lambda: datetime.fromisoformat(f"{TODAY}T15:00:00"), **kw)
+        svc.scan_utcoffset_fn = lambda: timedelta(hours=offset)        # 别读跑测试这台机器的时区
+        return svc
 
     def test_reads_scan_files_and_counts_unreadable(self, tmp_path):
         _write(tmp_path, "2026-09-10", {"AAA": _entry(earn=["2026-09-18"], exdiv=["2026-09-14"])})
@@ -226,6 +355,48 @@ class TestService:
         assert out["available"] and _kinds_on(out, "2026-09-18") == ["earnings", "opex"]
         assert _kinds_on(out, "2026-09-14") == ["exdiv"]
         assert list(out["unreadable"]) == ["2026-09-11"] and svc.stats["price_events_unreadable"] == 1
+
+    def test_machine_west_of_utc_adds_the_day_back(self, tmp_path):
+        _write(tmp_path, "2026-09-10", {"AAA": _entry(earn=["2026-09-18"], exdiv=["2026-09-13"])})
+        out = self._svc(tmp_path, offset=-7).price_events("AAA")
+        assert _kinds_on(out, "2026-09-14") == ["exdiv"] and "earnings" in _kinds_on(out, "2026-09-18")
+
+    def test_each_file_uses_its_own_offset(self, tmp_path):
+        _write(tmp_path, "2026-09-10", {"AAA": _stamped(_entry(exdiv=["2026-09-14"]), "2026-09-11T05:15:00", "2026-09-10T17:15:00-04:00")})
+        _write(tmp_path, "2026-09-29", {"AAA": _stamped(_entry(exdiv=["2026-10-05"]), "2026-09-29T14:15:00", "2026-09-29T17:15:00-04:00")})
+        out = self._svc(tmp_path, offset=8).price_events("AAA")
+        assert _kinds_on(out, "2026-09-14") == ["exdiv"], "那次在东八区跑的：记的就是对的"
+        assert [i["date"] for i in out["upcoming"] if i["kind"] == "exdiv"] == ["2026-10-06"], "这次在西边跑的：加回一天"
+
+    @pytest.mark.parametrize("tz,sign", [("America/Vancouver", -1), ("UTC", 0), ("Asia/Shanghai", 1)])
+    def test_default_offset_is_this_machines(self, tmp_path, monkeypatch, tz, sign):
+        """上面都注入了偏移；生产里靠这个缺省值，写错了除息日就全部退回早一天。"""
+        import time
+        monkeypatch.setenv("TZ", tz)
+        time.tzset()
+        try:
+            got = AlphaBotService(bars_fn=lambda t: {}, compare_root=tmp_path).scan_utcoffset_fn()
+        finally:
+            monkeypatch.undo()
+            time.tzset()
+        assert (got > timedelta(0)) - (got < timedelta(0)) == sign
+
+    def test_dividends_from_the_same_daily_request_are_used(self, tmp_path):
+        """过去的除息日随日线一起回来，不另发请求；按「票 + 当天」记，换一只票不串。
+        页面先要 K 线、再要事件；K 线还没取过时退回扫描记录（事件接口自己不打网）。"""
+        calls = []
+
+        def ohlc(t):
+            calls.append(t)
+            return {BARS[0]: {"open": 100.0, "high": 101.0, "low": 99.0, "close": 100.0}}, {
+                "n": 1, "reason": None, "dividends": {"rows": {"2026-07-10": 0.27} if t == "AAA" else {}, "from": BARS[0], "to": TODAY}}
+        svc = self._svc(tmp_path, ohlc=ohlc, offset=-7)
+        _write(tmp_path, "2026-09-10", {"AAA": _entry(exdiv=["2026-09-13"])})
+        assert _kinds_on(svc.price_events("AAA"), "2026-09-14") == ["exdiv"] and calls == []
+        svc.bars("AAA"), svc.bars("BBB")
+        a, b = svc.price_events("AAA"), svc.price_events("BBB")
+        assert _kinds_on(a, "2026-07-10") == ["exdiv"] and not _kinds_on(a, "2026-09-14"), "日线管得到的日子以日线为准"
+        assert not _kinds_on(b, "2026-07-10") and calls == ["AAA", "BBB"]
 
     def test_cache_rereads_only_changed_files(self, tmp_path):
         _write(tmp_path, "2026-09-10", {"AAA": _entry(earn=["2026-09-18"])})

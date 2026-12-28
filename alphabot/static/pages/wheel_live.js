@@ -66,7 +66,10 @@ export function renderWheelLive(host, routeAlive) {
 
   function statusLine(r) {
     const s = r.session || {};
-    const bits = [s.live ? "盘中" : `不在交易时段（${s.trading_day ? "今天已收盘或未开盘" : "今天不是交易日"}）：报价是最近一次收盘的`];
+    // 收盘后 CBOE 有时仍给盘中生成的那份文件（重新下载也还是它）：报价不是收盘的，照实写
+    const midday = (q) => q?.underlying_price_source === "cboe_stale_intraday";
+    const odd = Object.values(r.quotes || {}).some(midday);
+    const bits = [s.live ? "盘中" : `不在交易时段（${s.trading_day ? "今天已收盘或未开盘" : "今天不是交易日"}）：报价是最近一次收盘的${odd ? "（下面写明的除外）" : ""}`];
     for (const [tk, f] of Object.entries(r.fetched || {})) {
       const q = (r.quotes || {})[tk] || {};
       if (f.source === "nasdaq") {
@@ -76,7 +79,8 @@ export function renderWheelLive(host, routeAlive) {
         continue;
       }
       const src = f.source === "yahoo_quote" ? "Yahoo 报价（只有标的价）" : "CBOE 延迟报价";
-      bits.push(`${tk}：${src}，取于 ${etTime(f.fetched_at)} ET${q.payload_last_trade_time ? `，文件里最后成交 ${String(q.payload_last_trade_time).slice(11, 16)}` : ""}`);
+      bits.push(`${tk}：${src}，取于 ${etTime(f.fetched_at)} ET${q.payload_last_trade_time ? `，文件里最后成交 ${String(q.payload_last_trade_time).slice(11, 16)}` : ""}`
+        + (midday(q) ? "——CBOE 给的还是盘中那份文件，这是盘中报价，不是收盘的" : ""));
     }
     return h("p", { class: "small muted" }, bits.join(" · "));
   }

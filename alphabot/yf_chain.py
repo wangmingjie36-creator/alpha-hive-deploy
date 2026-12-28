@@ -52,6 +52,12 @@ def _is_rate_limited(exc: BaseException) -> bool:
         return type(exc).__name__ in ("YFRateLimited", "YFRateLimitError")
 
 
+def _is_queue_timeout(exc: BaseException) -> bool:
+    """限流闸自己抛的「排队等令牌超过 60 秒」（`yf_gate._gated`）：本机给 Yahoo 限了速、一次要的太多，不是被 Yahoo 拒绝。
+    日线开高低那边（`price_ohlc`）有同一判据的另一份；两处都用闸门真抛的异常测（`tests/test_alphabot_price_ohlc.py`）。"""
+    return "等待 yfinance 限流令牌" in str(exc)
+
+
 def _num(v) -> Optional[float]:
     try:
         f = float(v)
@@ -100,7 +106,7 @@ def fetch_yf_raw_contracts(ticker: str, *, as_of: Optional[str] = None, now_et: 
                            yf_module=None) -> Tuple[Optional[dict], Optional[str]]:
     """返回 `(结果, None)` 或 `(None, 原因)`——与 CBOE 那个取数函数同一契约，永不抛。
     原因：`stale_vintage` / `vintage_mismatch` / `yf_no_expiries` / `yf_price_unavailable` / `yf_no_contracts` /
-    `yf_oi_stale` / `yf_oi_unjudgeable` / `yf_rate_limited` / `yf_exception:<类名>`。`yf_module` 只给测试注入。
+    `yf_oi_stale` / `yf_oi_unjudgeable` / `yf_rate_limited` / `yf_queue_timeout` / `yf_exception:<类名>`。`yf_module` 只给测试注入。
 
     **`yf_rate_limited`**（v0.45.675）：Yahoo 限流——闸门冷却中的 `YFRateLimited`，或一次真实的 429。不是「取数坏了」：调用方
     （`service._chain_fetch`）据此告诉页面「约 N 秒后再试」，并在日志里记下是第几次。Alpha Bot 在 2026-10-27 / 28 两个清晨的
@@ -162,18 +168,24 @@ def fetch_yf_raw_contracts(ticker: str, *, as_of: Optional[str] = None, now_et: 
         if oi_check["stale"]:
             return None, "yf_oi_stale"
         session_live = CB._raw_session_live(vintage, now)
+        # 已到期 = 到期日就是这份链所属的那一场、而且收了。⚠️ 别只看 dte == 0：剩余天数从日历今天算起，链可能还是上一场的
+        # （开盘前就是），今天才到期、还没开盘的合约不能标「已到期」（v0.45.883 复查）
+        expired_today = [c for c in contracts if c["expiry"] == vintage and not session_live]
         kept = [c for c in contracts if not (c["dte"] == 0 and not session_live)]
         if not kept:
             return None, "yf_no_contracts"
         return {
             "ticker": ticker, "as_of": as_of or vintage, "vintage_date": vintage, "underlying_price": S,
             "underlying_price_source": SOURCE, "session_live": session_live, "fetched_at": now.isoformat(),
-            "payload_last_trade_time": newest, "iv30": None, "contracts": kept, "n_raw": len(contracts),
+            "payload_last_trade_time": newest, "iv30": None, "contracts": kept, "expired_today": expired_today,
+            "n_raw": len(contracts),
             "n_dropped_unparseable": 0, "n_expired_excluded": 0, "n_expiring_today_excluded": len(contracts) - len(kept),
             "data_source": "yfinance", "oi_check": oi_check,
             "n_iv_missing": sum(1 for c in kept if c["iv"] is None),
         }, None
     except Exception as exc:  # noqa: BLE001 - 取数层的任何异常都是「这次取不到」，如实报原因
+        if _is_queue_timeout(exc):
+            return None, "yf_queue_timeout"
         if _is_rate_limited(exc):
             return None, "yf_rate_limited"
         return None, f"yf_exception:{type(exc).__name__}"

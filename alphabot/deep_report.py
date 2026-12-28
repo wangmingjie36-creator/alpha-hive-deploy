@@ -30,7 +30,7 @@ from __future__ import annotations
 
 import math
 import re
-from typing import List, Optional
+from typing import Callable, List, Optional, Sequence
 
 from alphabot import options_compare as OC
 
@@ -56,6 +56,8 @@ _SYMBOLS = re.compile("[\u2600-\u27bf\U0001f300-\U0001faff\ufe0f]")
 _ACCURACY = re.compile(r"准确率|历史\s*\d+\s*条")
 #: 模型预期收益的片段（「预期 7d -12.49%」「30d -18.73%」「ML预测7日回报-12.5%」）：未证实有预测力，不上页面
 _MODEL = re.compile(r"ML\s*预测|^\s*预期\s*\d+d|^\s*\d+d\s*[-+−]")
+_NEAREST = re.compile(r"最近：.*天后）")          # 催化剂蜂的「最近：财报发布（33天后）」
+_NEAR_DAYS = re.compile(r"(催化剂\s*)(\d+)(\s*天内到来)")     # 反对蜂的「催化剂5天内到来」
 
 #: VIX 期限结构标签 → (展示名, 这个标签是什么意思)（v0.45.769）。扫描只记标签、不记两个月份的点位，所以页面不写点位与价差；
 #: 说明只讲这个形态是什么，不讲「卖方策略有利」之类的操作结论。不认识的标签原样显示、不配说明
@@ -121,10 +123,11 @@ def clean_text(v) -> Optional[str]:
 
 
 def findings(discovery) -> List[str]:
-    """一只蜂的「发现」（竖线拼接的一长串）→ 逐条。丢掉引用历史准确率的片段；其余只做 `clean_text`。"""
+    """一只蜂的「发现」（竖线拼接的一长串）→ 逐条。丢掉引用历史准确率的片段，与「最近：某事（N天后）」那段——N 是扫描取整少算的天数，
+    催化剂表里有按日期算对的，两处并排会互相矛盾（v0.45.883）；其余只做 `clean_text`。"""
     out = []
     for part in str(discovery or "").split("|"):
-        if _ACCURACY.search(part) or _MODEL.search(part):
+        if _ACCURACY.search(part) or _MODEL.search(part) or _NEAREST.search(part):
             continue
         c = clean_text(part)
         if c and c not in out:
@@ -294,15 +297,26 @@ def _resonance(r: dict) -> dict:
             "arbitration_flipped": bool(r.get("arbitration_flipped"))}
 
 
-def _catalysts(r: dict, spot: Optional[float]) -> dict:
+def _catalysts(r: dict, spot: Optional[float], scan_date: Optional[str] = None, div_shift: int = 0,
+               shift_day: Optional[Callable[[str, int], str]] = None) -> dict:
+    """`div_shift` / `shift_day`（v0.45.883）：扫描记的除息日、派息日早一天（yfinance 按本机时区换算，见 `price_events.exdiv_shift`），
+    展示时加回。「还有几天」一律用日期相减：扫描记的 `days_until` 是「那天零点 − 扫描那一刻」取整，天天少一天。
+    两处都只改展示，不动扫描的记录（它在 Chronos 分的上游）。"""
     c, rv = _details(r, "ChronosBeeHorizon"), _details(r, "RivalBeeVanguard")
-    events = [{"event": e.get("event"), "date": e.get("date"), "days_until": _num(e.get("days_until")),
-               "type": e.get("type"), "severity": e.get("severity")}
-              for e in (c.get("catalysts") if isinstance(c.get("catalysts"), list) else []) if isinstance(e, dict)]
+
+    def row(e: dict) -> dict:
+        day = e.get("date")
+        if div_shift and shift_day and e.get("type") == "dividend" and OC._day_number(day) is not None:
+            day = shift_day(str(day)[:10], div_shift)
+        a, b = OC._day_number(day), OC._day_number(scan_date)
+        return {"event": e.get("event"), "date": day, "type": e.get("type"), "severity": e.get("severity"),
+                "days_until": float(a - b) if a is not None and b is not None else _num(e.get("days_until"))}
+    events = [row(e) for e in (c.get("catalysts") if isinstance(c.get("catalysts"), list) else []) if isinstance(e, dict)]
     at = c.get("analyst_targets") if isinstance(c.get("analyst_targets"), dict) else {}
     targets = {k: _num(at.get(f"target_{k}")) for k in ("mean", "median", "low", "high")}
     eps = rv.get("eps_revision") if isinstance(rv.get("eps_revision"), dict) else {}
-    return {"events": events, "analyst_targets": targets if any(v is not None for v in targets.values()) else None,
+    return {"events": events, "dividend_shifted": bool(div_shift) and any(e["type"] == "dividend" for e in events),
+            "analyst_targets": targets if any(v is not None for v in targets.values()) else None,
             "target_upside_pct": _dist(targets["mean"], spot),
             "analysts": _num(eps.get("num_analyst_opinions")), "recommendation_mean": _num(eps.get("recommendation_mean")),
             "forward_eps": _num(eps.get("forward_eps")), "trailing_eps": _num(eps.get("trailing_eps")),
@@ -381,7 +395,15 @@ def _levels(r: dict, opt: dict, cat: dict, optx: dict) -> dict:
     return {"spot": spot, "implied": implied, "rows": rows}
 
 
-def _risks(r: dict) -> dict:
+def _near_days(text: str, r: dict, events: Sequence[dict]) -> str:
+    """反对蜂的「催化剂 N 天内到来」：N 照抄扫描取整少算的天数，和同页催化剂表对不上 ⇒ 换成表里同一件事的天数
+    （只换数、不改话；对不上号就原样留着）。"""
+    raw = [_num(e.get("days_until")) for e in (_details(r, "ChronosBeeHorizon").get("catalysts") or []) if isinstance(e, dict)]
+    right = {int(a): e["days_until"] for a, e in zip(raw, events) if a is not None and e["days_until"] is not None}
+    return _NEAR_DAYS.sub(lambda m: f"{m.group(1)}{right[int(m.group(2))]:.0f}{m.group(3)}" if int(m.group(2)) in right else m.group(0), text)
+
+
+def _risks(r: dict, events: Sequence[dict] = ()) -> dict:
     be, s = _details(r, "BearBeeContrarian"), _details(r, "ScoutBeeNova")
     ins = s.get("insider") if isinstance(s.get("insider"), dict) else {}
     trades = [{"insider": t.get("insider"), "action": t.get("code_desc"), "shares": _num(t.get("shares")),
@@ -396,7 +418,7 @@ def _risks(r: dict) -> dict:
         breaks.append({"level": 2 if "2" in str(e.get("level")) else 1, "label": e.get("label"),
                        "machine": bool(e.get("machine")), "fired": fired, "field": e.get("field"), "op": e.get("op"),
                        "value": _num(e.get("value")), "actual": _num(e.get("actual"))})
-    signals = [c for c in (clean_text(x) for x in _texts(be.get("bearish_signals")) if not _MODEL.search(x)) if c]
+    signals = [_near_days(c, r, events) for c in (clean_text(x) for x in _texts(be.get("bearish_signals")) if not _MODEL.search(x)) if c]
     return {
         "bear_score": _num(be.get("bear_score")), "bearish_signals": signals,
         "enough_bear_points": len(signals) >= int(RULES["min_bear_points"]),
@@ -412,18 +434,19 @@ def _risks(r: dict) -> dict:
     }
 
 
-def build(ticker: str, date: str, result, rank: Optional[dict] = None, prev=None, prev_date: Optional[str] = None) -> dict:
+def build(ticker: str, date: str, result, rank: Optional[dict] = None, prev=None, prev_date: Optional[str] = None,
+          div_shift: int = 0, shift_day: Optional[Callable[[str, int], str]] = None) -> dict:
     """一只票某天的扫描结果 → 各板块。`result` 不是对象 ⇒ `ticker_not_scanned`。`rank` = `rank_of(那天全部结果, ticker)`。
     `prev` / `prev_date`（v0.45.771）：这只票上一次有记录的扫描结果与日期，只给「做市商与大额成交」板块做隔日对比；没有 ⇒ 那部分写明做不了。"""
     base = {"available": False, "ticker": ticker, "date": date, "rules": public_rules()}
     opt = OC.day_view(result)
     if opt is None:
         return base | {"reason": "ticker_not_scanned", "reason_zh": reason_zh("ticker_not_scanned")}
-    cat = _catalysts(result, opt["spot"])
+    cat = _catalysts(result, opt["spot"], date, div_shift, shift_day)
     optx = _options(result, opt)
     return base | {"available": True, "reason": None, "reason_zh": None,
                    "summary": _summary(result, opt) | {"rank": rank or {"rank": None, "of": None}},
-                   "risks": _risks(result), "catalysts": cat, "options": optx, "macro": _macro(result),
+                   "risks": _risks(result, cat["events"]), "catalysts": cat, "options": optx, "macro": _macro(result),
                    "positioning": {"prev_date": prev_date if isinstance(prev, dict) else None,
                                    "dealer": OC.dealer_view(result, prev),
                                    "big": OC.big_trades(result, prev, date, prev_date)},

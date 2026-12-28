@@ -234,8 +234,9 @@ def test_forensics_logged_once_per_failed_attempt_on_refused_port():
     assert len(lines) == 4, stdout
     assert "次全部失败" in stdout and "no_proxy=*" in stdout
     assert any("解释器连代理端口 ConnectionRefusedError" in ln and "连对照端口 通" in ln for ln in lines), lines
-    assert any("nc 连代理端口 不通 rc=1" in ln and "连对照端口 通" in ln.split("nc 连代理端口")[1]
-               for ln in lines), lines
+    if sys.platform == "darwin":           # nc 的 `-G`（连接超时）只有 macOS 认；Linux 的 nc 连对照端口也报 rc=1
+        assert any("nc 连代理端口 不通 rc=1" in ln and "连对照端口 通" in ln.split("nc 连代理端口")[1]
+                   for ln in lines), lines
     for ln in lines:
         if sys.platform == "darwin":
             assert "监听队列 无此端口" in ln and "无进程监听" in ln, ln
@@ -270,8 +271,9 @@ def test_forensics_names_the_listener_and_its_queue(tmp_path):
     lines = _forensics_lines(stdout)
     assert len(lines) == 4, stdout
     # 至少有一行两下都连通（单次撞上回环卡顿不该让这条红）
-    assert any(re.search(r"解释器连代理端口 通 \d+ms（0.5s 后再连 通 \d+ms）、连对照端口 通 \d+ms；"
-                         r"nc 连代理端口 通 \d+ms、连对照端口 通 \d+ms", ln) for ln in lines), lines
+    nc = r"nc 连代理端口 通 \d+ms、连对照端口 通 \d+ms" if sys.platform == "darwin" else r"nc 连代理端口 "   # `-G` 只有 macOS 认
+    assert any(re.search(r"解释器连代理端口 通 \d+ms（0.5s 后再连 通 \d+ms）、连对照端口 通 \d+ms；" + nc, ln)
+               for ln in lines), lines
     if sys.platform == "darwin":
         for ln in lines:
             assert re.search(r"监听队列 \d+/\d+/16(；| )", ln), ln
@@ -300,13 +302,14 @@ def test_forensics_crash_never_changes_the_verdict(tmp_path):
 
 
 def _fake_tools(tmp_path, netstat_anv: str, waketime: str):
-    """在 PATH 最前面放假的 netstat / sysctl（取证按 PATH 找命令）。别的命令照常走真的。"""
+    """在 PATH 最前面放假的 netstat / sysctl / pmset（取证按 PATH 找命令；后两个 Linux 上没有或读不出）。别的命令照常走真的。"""
     d = tmp_path / "bin"
     d.mkdir(exist_ok=True)
     (d / "netstat").write_text(
         "#!/bin/bash\n"
         'case "$*" in *-anv*) cat <<\'EOF\'\n' + netstat_anv + "\nEOF\n;; *) echo 'Listen  Local Address';; esac\n")
     (d / "sysctl").write_text("#!/bin/bash\necho '" + waketime + "'\n")
+    (d / "pmset").write_text("#!/bin/bash\necho \"Now drawing from 'AC Power'\"\n")
     for f in d.iterdir():
         f.chmod(0o755)
     return {"PATH": f"{d}:{os.environ.get('PATH', '/usr/bin:/bin')}"}

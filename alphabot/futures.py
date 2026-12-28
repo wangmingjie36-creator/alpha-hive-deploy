@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 import urllib.request
 from datetime import datetime, timedelta, timezone
 from typing import Callable, Dict, Iterable, List, Optional, Tuple
@@ -81,6 +82,7 @@ RULES = {
     "close_pending_max_min": 45,    # 收盘后这么久还判不了 ⇒ 改报 close_unconfirmed、回到闲时间隔（不整晚每分钟重取）
     "close_basis_window_min": 5,    # 期货在收盘前一分钟没成交时，最多往前找几分钟
     "session_open_et": "18:00",     # CME 股指期货一场从美东 18:00 开始
+    "last_seen_min_days": 10,       # 报价没写合约月份也没写到期日时，沿用上次那张合约至少要离到期这么多天（主力合约约在到期前 8 天换月）
 }
 
 REASONS = {
@@ -121,14 +123,52 @@ def all_symbols() -> List[str]:
         + [f["symbol"] for f in OTHER_FUTURES] + [VIX_SPOT]
 
 
+#: 具体合约的写法：根 + 月份字母 + 两位年份 + 交易所（`ESZ26.CME`）
+_CONTRACT_RE = re.compile(r"^([A-Z]{1,3})([FGHJKMNQUVXZ])(\d{2})\.([A-Z]+)$")
+#: 股指期货只有季月合约、到期月就是合约月。⚠️ 只给 `INDEX_FUTURES` 用：CL 的到期月比合约月早一个月（实测 CLG27 到期 2027-01-20）
+_QUARTER_CODE = {3: "H", 6: "M", 9: "U", 12: "Z"}
+
+
+def contract_ok(symbol, root: str) -> bool:
+    """是不是 `root` 的一张具体合约（带月份与年份）。"""
+    m = _CONTRACT_RE.match(str(symbol or ""))
+    return bool(m) and m.group(1) == root
+
+
+def resolve_contract(row: Optional[dict], root: str, seen: Optional[dict], today: str) -> Tuple[Optional[str], Optional[str]]:
+    """股指期货这一行该用哪张合约取分钟线 → `(合约代码, 来源)`；来源 `quote` / `expiry` / `last_seen`，都没有 ⇒ `(None, None)`。
+
+    Yahoo 有时把 `underlyingSymbol` 写成不带月份的 `ES.CME`（2026-12-04 收盘后到 12-06，四只都是，v0.45.883）——拿它去取分钟线
+    必然失败，四对的升贴水、隐含现货和走势图会整页空着。认不出月份时：
+      · 报价里有到期日 ⇒ 按到期月推（股指期货只有季月）；
+      · 到期日也没有 ⇒ 沿用本进程上次见到的那张，**只在它离到期还远时**（> `last_seen_min_days` 天）：临近到期那几天
+        报价可能已经换月，拿旧合约的收盘基差去配新合约的价，隐含现货会凭空差出一个季度的持有成本（约 0.8%）；
+      · 都没有 ⇒ None，页面写「没写当前合约」，不发注定失败的请求。
+    `seen` = 上次见到的 `{"symbol", "expiry"}`。"""
+    if not row:
+        return None, None
+    if row.get("contract_symbol"):
+        return row["contract_symbol"], "quote"
+    exp, raw = row.get("expiry"), str(row.get("contract_raw") or "")
+    if exp and exp >= today and _QUARTER_CODE.get(int(exp[5:7])) and re.match(rf"^{root}\.[A-Z]+$", raw):
+        return f"{root}{_QUARTER_CODE[int(exp[5:7])]}{exp[2:4]}.{raw.split('.')[1]}", "expiry"
+    if not exp and seen and seen.get("expiry"):
+        left = (datetime.fromisoformat(seen["expiry"]) - datetime.fromisoformat(today)).days
+        if left > RULES["last_seen_min_days"]:
+            return seen["symbol"], "last_seen"
+    return None, None
+
+
 def quote_row(q: dict) -> dict:
-    """Yahoo 报价的一项 → 页面要的字段。合约写法去掉交易所后缀（`ESZ26.CME` → `ESZ26`），原样另存（取分钟线用）。"""
-    contract = q.get("underlyingSymbol") if q.get("quoteType") == "FUTURE" else None
+    """Yahoo 报价的一项 → 页面要的字段。合约写法去掉交易所后缀（`ESZ26.CME` → `ESZ26`），原样另存（取分钟线用）。
+    只认带月份的具体合约；写成 `ES.CME` 这种的不当合约，原文留在 `contract_raw`（由 `resolve_contract` 决定怎么办）。"""
+    raw = q.get("underlyingSymbol") if q.get("quoteType") == "FUTURE" else None
+    contract = raw if raw and contract_ok(raw, str(q.get("symbol") or "").upper().split("=")[0]) else None
     delay = _num(q.get("exchangeDataDelayedBy"), positive=False)
     return {"price": _num(q.get("regularMarketPrice")), "prev_close": _num(q.get("regularMarketPreviousClose")),
             "time": _num(q.get("regularMarketTime")), "state": q.get("marketState"),
             "delay_min": delay, "name": q.get("shortName") or q.get("longName"),
-            "contract_symbol": contract, "contract": contract.split(".")[0] if contract else None,
+            "contract_symbol": contract, "contract": contract.split(".")[0] if contract else None, "contract_raw": raw,
             "expiry": str(q.get("expireIsoDate") or "")[:10] or None, "exchange": q.get("exchange"),
             "type": q.get("quoteType")}
 

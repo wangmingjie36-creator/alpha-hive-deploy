@@ -128,6 +128,41 @@ class TestBuild:
         assert [x["label"] for x in m["layers"]] == ["大盘", "个股"]            # 板块那层没记录 ⇒ 不出空行
         assert m["calendar"] == ["月末再平衡窗口"] and m["days_to_opex"] == 10.0   # 只列真命中的窗口
 
+    def test_catalyst_dates_and_days(self):
+        """v0.45.883：除息 / 派息日加回早掉的那一天（财报不加）；「还有几天」按日期相减，不用扫描记的（它天天少一天）。"""
+        from alphabot import price_events as PE
+        cats = [{"event": "Ex-Dividend Date", "date": "2026-11-15", "days_until": 2, "type": "dividend"},
+                {"event": "财报发布", "date": "2026-11-17", "days_until": 5, "type": "earnings"},
+                {"event": "Dividend Date", "date": "2026-11-29", "days_until": 16, "type": "dividend"},
+                {"event": "日期写坏了", "date": "soon", "days_until": 9, "type": "dividend"}]
+        r = _res()
+        r["agent_details"]["ChronosBeeHorizon"]["details"]["catalysts"] = cats
+        c = DR.build("NVDA", "2026-11-11", r, div_shift=1, shift_day=PE.shift_day)["catalysts"]
+        assert [(e["date"], e["days_until"]) for e in c["events"]] == \
+            [("2026-11-16", 5.0), ("2026-11-17", 6.0), ("2026-11-30", 19.0), ("soon", 9.0)]
+        assert c["dividend_shifted"] is True
+        same = DR.build("NVDA", "2026-11-11", r)["catalysts"]                # 本机不在 UTC 以西 ⇒ 不加
+        assert same["events"][0]["date"] == "2026-11-15" and same["dividend_shifted"] is False
+        assert cats[0] == {"event": "Ex-Dividend Date", "date": "2026-11-15", "days_until": 2, "type": "dividend"}, "只改展示，不动扫描的记录"
+
+    def test_the_scans_own_day_count_is_not_repeated(self):
+        """催化剂蜂的要点里带着扫描少算的天数（「最近：财报发布（33天后）」），和上面催化剂表按日期算对的并排就互相矛盾：只留表里那份。"""
+        got = DR.findings("催化剂 3 个 | 最近：Ex-Dividend Date（16天后） | PEAD 数据不足 | IV 34.5")
+        assert got == ["催化剂 3 个", "PEAD 数据不足", "IV 34.5"]
+
+    def test_the_bear_bees_day_count_matches_the_table(self):
+        """「风险」里「催化剂 5 天内到来」照抄了扫描少算的天数，同页表里是 7 天（DE 2026-12-24）：换成表里同一件事的天数，话不改。"""
+        from alphabot import price_events as PE
+        r = _res()
+        r["agent_details"]["ChronosBeeHorizon"]["details"]["catalysts"] = [
+            {"event": "Ex-Dividend Date", "date": "2026-12-30", "days_until": 5, "type": "dividend"},
+            {"event": "财报发布", "date": "2027-02-18", "days_until": 55, "type": "earnings"}]
+        bear = r["agent_details"]["BearBeeContrarian"]["details"]
+        bear["bearish_signals"] = ["催化剂5天内到来，波动性风险↑", "催化剂9天内到来，对不上号", "5日下跌 -15.6%"]
+        d = DR.build("DE", "2026-12-24", r, div_shift=1, shift_day=PE.shift_day)
+        assert d["catalysts"]["events"][0]["days_until"] == 7.0
+        assert d["risks"]["bearish_signals"] == ["催化剂7天内到来，波动性风险↑", "催化剂9天内到来，对不上号", "5日下跌 -15.6%"]
+
     def test_risks(self):
         r = DR.build("NVDA", D3, _res())["risks"]
         assert r["bearish_signals"] == ["内幕大额抛售 $306,933,627（买入仅 $0）", "IV Rank 100", "5日下跌 -15.6%"]
@@ -342,6 +377,32 @@ class TestService:
         assert svc.deep("NVDA", D2)["summary"]["score"] == 5.0
         assert svc.deep("brk.b")["ticker"] == "BRK-B" and svc.deep("brk.b")["available"]
         assert self._svc(tmp_path / "e" if (tmp_path / "e").mkdir() is None else tmp_path, {}).deep("NVDA")["reason"] == "no_scan_files"
+
+    def test_dividend_dates_follow_this_machines_offset(self, tmp_path):
+        from datetime import timedelta
+        r = _res()
+        r["agent_details"]["ChronosBeeHorizon"]["details"]["catalysts"] = [
+            {"event": "Ex-Dividend Date", "date": "2026-12-13", "days_until": 1, "type": "dividend"}]
+        svc = self._svc(tmp_path, {D3: {"NVDA": r}})
+        for hours, want in ((-7, "2026-12-14"), (0, "2026-12-13")):
+            svc.scan_utcoffset_fn = lambda h=hours: timedelta(hours=h)
+            c = svc.deep("NVDA")["catalysts"]
+            assert (c["events"][0]["date"], c["dividend_shifted"]) == (want, hours < 0)
+        assert "c.dividend_shifted" in (STATIC / "pages" / "deep.js").read_text(encoding="utf-8")
+
+    def test_a_day_recorded_right_is_not_moved(self, tmp_path):
+        """2026-10-12 那份是次日重放写回的，记的就是真日期（DELL 除息真值 10-20）：一律加一天会把对的改错，还写「已加回」。"""
+        from datetime import timedelta
+
+        def day(ex):
+            r = _res()
+            r["agent_details"]["ChronosBeeHorizon"]["details"]["catalysts"] = [{"event": "Ex-Dividend Date", "date": ex, "days_until": 7, "type": "dividend"}]
+            return {"DELL": r}
+        svc = self._svc(tmp_path, {"2026-10-09": day("2026-10-19"), "2026-10-12": day("2026-10-20"), "2026-10-13": day("2026-10-19")})
+        svc.scan_utcoffset_fn = lambda: timedelta(hours=-7)
+        got = {d: (c["events"][0]["date"], c["dividend_shifted"]) for d in ("2026-10-09", "2026-10-12", "2026-10-13")
+               for c in [svc.deep("DELL", d)["catalysts"]]}
+        assert got == {"2026-10-09": ("2026-10-20", True), "2026-10-12": ("2026-10-20", False), "2026-10-13": ("2026-10-20", True)}
 
     def test_each_failure_has_its_own_reason(self, tmp_path):
         svc = self._svc(tmp_path, {D2: "{bad", D3: {"NVDA": _res()}})

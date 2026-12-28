@@ -3,7 +3,7 @@
 // 口径全在服务端 `alphabot/volume_profile.py`（坏 K 线判据、逐日对账、分档、POC / 价值区 / HVN / LVN 阈值），
 // 常量随返回值的 `rules` 来，这里只排版、不写死数字。原因码只翻译服务端给的 `reason_labels` / `day_reason_labels`。
 // 不自动刷新、没有定时器：被限流就写明，等用户点「重新拉取」（服务端另有限频，过去的日子取到一次就不再取）。
-import { api, h, num, isNum, panel, seg, fill, table, pref, setPref } from "../lib.js";
+import { api, tickerSignal, h, num, isNum, panel, seg, fill, table, pref, setPref } from "../lib.js";
 import { strikeBars, C } from "../charts.js";
 
 const WINDOW_KEY = "price.profile.window";
@@ -22,7 +22,7 @@ export async function profilePanel(host, t, routeAlive) {
     const sw = seg(WINDOW_OPTS, win, (v) => { win = v; setPref(WINDOW_KEY, v); draw(); }, "分布窗口");
     fill(host, panel("价格档成交分布", { right: sw, sub: `加载中（第一次打开要从 Yahoo 取，${LOADING[win] || "约十几秒"}）…` }));
     let p;
-    try { p = await api(`/api/volume-profile/${encodeURIComponent(t)}?window=${encodeURIComponent(win)}`); } catch (e) { p = { available: false, reason: e?.message || "请求失败" }; }
+    try { p = await api(`/api/volume-profile/${encodeURIComponent(t)}?window=${encodeURIComponent(win)}`, { signal: tickerSignal(t) }); } catch (e) { p = { available: false, reason: e?.message || "请求失败" }; }
     if (!alive()) return;
     fill(host, render(p, sw, draw));
   };

@@ -8,7 +8,7 @@
 //   · 被 Yahoo 限流 ⇒ 停掉续刷，交给共用的 retry_gate：每一轮限流最多自动重试一次，仍被限流就停下、交给用户点「再试」
 //     （连着撞只会多挨几条 429，还会连累 Alpha Bot 里别的走 Yahoo 的功能）；
 //   · 定时器只有一个心跳（setInterval），到点才取数；页面不在了它自己清掉。
-import { api, h, num, signedPct, panel, isNum, fill, pathSourceNote } from "../lib.js";
+import { api, tickerSignal, h, num, signedPct, panel, isNum, fill, pathSourceNote } from "../lib.js";
 import { candles, priceRange, release, C } from "../charts.js";
 import { state } from "../app.js";
 import { createRetryGate } from "../retry_gate.js";
@@ -32,7 +32,8 @@ const RETRY_NOTE = {
   none: "",
 };
 
-export async function minutePrice(body, d, t, routeAlive, makeSwitch) {
+// `chain.d`：期权链的现算结果，还没到 / 拿不到时是 null（v0.45.883：这一页不再等它）；到了经 `chain.onArrive` 通知一次
+export async function minutePrice(body, chain, t, routeAlive, makeSwitch) {
   const host = h("div", {}, h("div", { class: "empty" }, "加载分钟线…"));
   fill(body, host);
   const alive = () => routeAlive() && host.isConnected;
@@ -40,6 +41,9 @@ export async function minutePrice(body, d, t, routeAlive, makeSwitch) {
   const retry = createRetryGate();
   const KEY = `minute:${t}`;
   let day = null, chart = null, busy = false, again = false, nextAt = null, watch = null, watchAt = null, liveToday = false;
+  let drawn = null;            // 最近一次画的 `[数据, 重试状态]`：期权链后到时照它重画一次
+  // 只有「今天、又没有盘中快照」时才用得着期权链的此刻水平；别的情形水平来自快照，不用重画
+  chain.onArrive(() => { if (alive() && drawn && drawn[0].is_today && !(drawn[0].level_path || []).length) draw(drawn[0], true, drawn[1]); });
   const dates = await api(`/api/intraday-dates/${encodeURIComponent(t)}`).catch(() => ({ dates: [] }));
   if (!alive()) return;
   const today = state.meta?.session?.date_et;
@@ -64,7 +68,7 @@ export async function minutePrice(body, d, t, routeAlive, makeSwitch) {
     retry.begin(KEY);
     let m;
     try {
-      try { m = await api(`/api/minute-bars/${encodeURIComponent(t)}${day ? `?date=${day}` : ""}`); }
+      try { m = await api(`/api/minute-bars/${encodeURIComponent(t)}${day ? `?date=${day}` : ""}`, { signal: tickerSignal(t) }); }
       catch (e) { m = { available: false, reason: "exception", detail: String(e.message || e), bars: [], level_path: [] }; }
       // 盯盘：看的是今天、在交易时段 ⇒ 续期；离开这页没人续，服务端自己到期停
       liveToday = !!(m.is_today && m.session_live);
@@ -82,6 +86,7 @@ export async function minutePrice(body, d, t, routeAlive, makeSwitch) {
   }
 
   function draw(m, isRefresh, plan) {
+    drawn = [m, plan];
     let zoom;
     if (isRefresh && chart) {
       try { const z = chart.getOption()?.dataZoom?.[0]; if (z) zoom = { start: z.start, end: z.end }; } catch { /* 图已被释放：按缺省缩放重画 */ }
@@ -112,13 +117,15 @@ export async function minutePrice(body, d, t, routeAlive, makeSwitch) {
     ];
     const hasPath = lp.length > 0;
     if (m.is_today && !hasPath) {       // 这只票今天没有盘中快照 ⇒ 只有此刻这一组水平，画成横线
-      const v = d.views?.le_45dte || {}; const zg = v.zero_gamma || {}; const mj = v.majors || {};
+      const v = chain.d?.views?.le_45dte || {}; const zg = v.zero_gamma || {}; const mj = v.majors || {};
       if (isNum(zg.nearest)) hmarks.push({ value: zg.nearest, label: `ZG ${num(zg.nearest)}`, color: c.ink3 });
       if (isNum(mj.net_major_pos_strike)) hmarks.push({ value: mj.net_major_pos_strike, label: `Major+ ${num(mj.net_major_pos_strike, 0)}`, color: c.pos, type: "dotted" });
       if (isNum(mj.net_major_neg_strike)) hmarks.push({ value: mj.net_major_neg_strike, label: `Major− ${num(mj.net_major_neg_strike, 0)}`, color: c.neg, type: "dotted" });
-      notes.push(h("p", { class: "note" }, watch?.active
-        ? "这只票今天还没有盘中快照，水平先画成此刻这一组横线；盯盘已开始，一两分钟后就有随时间变的路径。"
-        : "这只票今天没有盘中快照，水平只有此刻这一组，画成横线。"));
+      notes.push(h("p", { class: "note" }, !chain.d
+        ? "这只票今天没有盘中快照，此刻的水平要靠期权链（还没拿到，见页头），先只画价格。"
+        : watch?.active
+          ? "这只票今天还没有盘中快照，水平先画成此刻这一组横线；盯盘已开始，一两分钟后就有随时间变的路径。"
+          : "这只票今天没有盘中快照，水平只有此刻这一组，画成横线。"));
     } else if (!hasPath) {
       notes.push(h("p", { class: "note" }, "这一天没有这只票的盘中快照，所以不叠水平：今天的水平不画在过去的价格上。"));
     } else {

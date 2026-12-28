@@ -432,7 +432,8 @@ def _top_strikes(rows, n: int = 12) -> list:
 
 _LIVE_HEADER = ("data_available", "reason", "source", "ticker", "as_of", "vintage_date", "underlying_price",
                 "underlying_price_source", "payload_last_trade_time", "session_live", "iv30", "fetched_at",
-                "cache_age_sec", "units", "sign_convention", "route_view", "expected_move", "expiries", "demo")
+                "cache_age_sec", "units", "sign_convention", "route_view", "expected_move", "expiries", "demo",
+                "earnings")            # 财报日从哪次扫描来、判不了的原因、看的是哪只正股（NVDL 看 NVDA 的，别说成它自己的）
 _TENOR_KEEP = ("tenor", "status", "unavailable_reason", "expiry", "dte", "earnings_date", "earnings_status", "env",
                "route", "ladder", "ladder_quotes", "structures")
 

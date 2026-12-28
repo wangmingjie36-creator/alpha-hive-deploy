@@ -32,6 +32,7 @@
   --data: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Noto Sans SC", "Helvetica Neue", Arial, sans-serif;
   --radius: 8px;
   --gutter: 28px;
+  --topbar-h: 74px;          /* 顶栏实高（窗口用的 WebKit 量的；Chrome 里矮 4px）：侧栏吸顶位置照它算。折成两行的宽度段里另设（见文末 @media） */
 }
 
 * { box-sizing: border-box; }
@@ -49,16 +50,18 @@ button, input, select { font: inherit; color: inherit; }
 :focus-visible { outline: 2px solid var(--clay); outline-offset: 2px; border-radius: 4px; }
 
 /* ── 顶栏 */
+/* 导航有 16 项（v0.45.883）：标签一律不折行；一行放得下的最窄宽度约 1394（WebKit 实测，盘外文案最长），窗口缺省 1440 放得下。
+   再窄就把导航整排放到第二行（文末 @media 1400），16 项都看得见、不收进菜单——加导航项之后要重量这个宽度 */
 .topbar {
-  position: sticky; top: 0; z-index: 10; display: flex; align-items: center; gap: 28px;
+  position: sticky; top: 0; z-index: 10; display: flex; align-items: center; gap: 16px;
   padding: 14px var(--gutter); background: var(--paper); border-bottom: 1px solid var(--line);
 }
 .brand { display: flex; align-items: center; gap: 9px; text-decoration: none; }
-.brand-name { font: 500 19px/1 var(--serif); letter-spacing: .01em; }
-.nav { display: flex; gap: 4px; }
+.brand-name { font: 500 19px/1 var(--serif); letter-spacing: .01em; white-space: nowrap; }
+.nav { display: flex; gap: 2px; }
 .nav a {
-  font: 500 14px/1 var(--sans); color: var(--ink-3); text-decoration: none;
-  padding: 8px 12px; border-radius: 8px;
+  font: 500 14px/1 var(--sans); color: var(--ink-3); text-decoration: none; white-space: nowrap;
+  padding: 8px 7px; border-radius: 8px;
 }
 .nav a:hover { color: var(--ink); background: var(--sunk); }
 .nav a[aria-current="page"] { color: var(--ink); background: var(--sunk); }
@@ -116,8 +119,11 @@ h3 { font: 600 13px/1.3 var(--sans); margin: 0 0 8px; color: var(--ink-2); lette
 .sector-legend i { display: inline-block; width: 46px; height: 14px; }
 .sector-legend span { margin: 0 8px; }
 
+/* 深度页目录点过去的板块：让到顶栏下面（顶栏折成两行时更高） */
+[id^="deep-"] { scroll-margin-top: calc(var(--topbar-h) + 6px); }
+
 /* ── 侧栏标的列表 */
-.side { position: sticky; top: 76px; align-self: start; max-height: calc(100vh - 100px); overflow: auto; padding-right: 4px; }
+.side { position: sticky; top: calc(var(--topbar-h) + 6px); align-self: start; max-height: calc(100vh - var(--topbar-h) - 30px); overflow: auto; padding-right: 4px; }
 .side h3 { margin-top: 4px; }
 .side a { display: flex; justify-content: space-between; text-decoration: none; padding: 5px 9px; border-radius: 7px; font: 500 13.5px/1.4 var(--sans); color: var(--ink-2); }
 .side a:hover { background: var(--sunk); color: var(--ink); }
@@ -260,6 +266,12 @@ details.sd-why p { font-size: 13px; color: var(--ink-2); margin: 6px 0 0; }
 .band .lbl { position: absolute; top: 24px; font-size: 11px; color: var(--ink-3); transform: translateX(-50%); white-space: nowrap; }
 .band .lbl.s { top: -10px; color: var(--ink); font-weight: 600; }
 
+/* 一行放不下 16 个导航项 ⇒ 导航整排挪到第二行 */
+@media (max-width: 1400px) {
+  :root { --topbar-h: 112px; }
+  .topbar { flex-wrap: wrap; row-gap: 8px; }
+  .nav { order: 3; width: 100%; }
+}
 @media (max-width: 1100px) {
   .grid.two, .grid.halves { grid-template-columns: 1fr; }
   .with-side { grid-template-columns: 1fr; }
@@ -268,8 +280,8 @@ details.sd-why p { font-size: 13px; color: var(--ink-2); margin: 6px 0 0; }
 }
 @media (max-width: 760px) {
   :root { --gutter: 16px; }
-  .topbar { flex-wrap: wrap; gap: 10px 16px; }
-  .nav { order: 3; width: 100%; overflow-x: auto; }
+  .topbar { gap: 10px 16px; }
+  .nav { overflow-x: auto; }
   .search input { width: 150px; }
   .session { display: none; }
   h1 { font-size: 25px; }
