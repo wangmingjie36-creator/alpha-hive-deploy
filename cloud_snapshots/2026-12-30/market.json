@@ -1,0 +1,55 @@
+{
+ "schema_version": 1,
+ "fetched_at_utc": "2026-12-30T21:11:27.729225+00:00",
+ "cboe": {
+  "pcce": {
+   "total_pc_ratio": 1.275,
+   "call_volume": 8785351,
+   "put_volume": 11203756,
+   "date": "2026-12-30",
+   "signal": "fear",
+   "source": "synthetic_cboe_options",
+   "tickers_used": [
+    "SPY",
+    "QQQ",
+    "IWM"
+   ]
+  },
+  "vix_term": {
+   "vix_spot": 15.0,
+   "vix_1m": 15.75,
+   "vix_3m": 16.5,
+   "term_structure": "contango",
+   "contango_pct": 5.0,
+   "source": "default_fallback",
+   "error": "VX 期货数据不足（spot=16.88, futures=0 点）"
+  },
+  "skew": {
+   "skew_value": 149.95,
+   "signal": "elevated",
+   "date": "2026-12-29",
+   "source": "cboe_cdn"
+  },
+  "vvix": {
+   "vvix_value": 81.0,
+   "signal": "normal",
+   "date": "2026-12-29",
+   "source": "cboe_cdn"
+  },
+  "macro_score": 5.47,
+  "macro_sentiment": "neutral",
+  "timestamp": "2026-12-30T21:11:31.752765"
+ },
+ "fear_greed": {
+  "value": 44,
+  "classification": "Fear",
+  "sentiment_score": 4.4,
+  "is_real_data": true,
+  "source": "cnn",
+  "timestamp": "2026-12-30T21:11:31.876620",
+  "observation": "c6218edaa28763db29cacf8012cbee53175891506ed82b635ffec1cd27284ae3"
+ },
+ "degraded_sections": {
+  "vix_term": "explicit_default_fallback"
+ }
+}
